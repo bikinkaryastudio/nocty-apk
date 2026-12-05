@@ -1,3 +1,6 @@
+import java.io.File
+import java.net.URI
+
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
@@ -119,6 +122,8 @@ dependencies {
   implementation(libs.androidx.media3.exoplayer)
   implementation(libs.androidx.media3.session)
   implementation(libs.androidx.media3.common)
+  // Apple iOS Emoji Support (Open-Source)
+  implementation(libs.vanniktech.emoji.ios)
   // Coil 3
   implementation(libs.coil3.compose)
   implementation(libs.coil3.network.okhttp)
@@ -157,3 +162,34 @@ dependencies {
   ksp(libs.androidx.room.compiler)
   // "ksp"(libs.moshi.kotlin.codegen)
 }
+
+val downloadPlusJakartaSansFonts by tasks.registering {
+  val fontDirFile = layout.projectDirectory.dir("src/main/res/font").asFile
+  val weights = mapOf(
+    "Regular" to "plus_jakarta_sans_regular.ttf",
+    "Medium" to "plus_jakarta_sans_medium.ttf",
+    "SemiBold" to "plus_jakarta_sans_semibold.ttf",
+    "Bold" to "plus_jakarta_sans_bold.ttf",
+    "ExtraBold" to "plus_jakarta_sans_extrabold.ttf"
+  )
+  onlyIf { weights.values.any { !File(fontDirFile, it).exists() } }
+  doLast {
+    if (!fontDirFile.exists()) fontDirFile.mkdirs()
+    weights.forEach { (weight, targetName) ->
+      val outFile = File(fontDirFile, targetName)
+      if (!outFile.exists() || outFile.length() < 10_000L) {
+        val url = URI(
+          "https://raw.githubusercontent.com/tokotype/PlusJakartaSans/master/fonts/ttf/PlusJakartaSans-$weight.ttf"
+        ).toURL()
+        url.openStream().use { input ->
+          outFile.outputStream().use { output -> input.copyTo(output) }
+        }
+      }
+    }
+  }
+}
+
+tasks.named("preBuild").configure {
+  dependsOn(downloadPlusJakartaSansFonts)
+}
+

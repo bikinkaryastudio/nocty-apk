@@ -53,7 +53,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Logout
-import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BatteryChargingFull
@@ -130,10 +129,11 @@ import com.example.data.model.Track
 import com.example.data.model.UserProfile
 import com.example.i18n.LocalNoctyStrings
 import com.example.i18n.NoctyLanguage
-import com.example.player.NoctyAccessibilityHelper
 import com.example.system.AppUpdateInfo
 import com.example.system.DeviceCapabilityDetector
 import com.example.system.DeviceIslandInfo
+import com.example.system.NoctyPermissionStatus
+import com.example.system.PermissionCheckerHelper
 import com.example.ui.components.AtmosphericMeshGlow
 import com.example.ui.components.ConcaveNotchShape
 import com.example.ui.components.FullArtLiveNotificationCard
@@ -151,37 +151,8 @@ import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import kotlin.math.roundToInt
 
-private data class PermissionStatusSnapshot(
-    val notificationGranted: Boolean,
-    val accessibilityGranted: Boolean,
-    val audioGranted: Boolean,
-    val batteryUnrestricted: Boolean
-) {
-    val activeCount: Int
-        get() = listOf(
-            notificationGranted,
-            accessibilityGranted,
-            audioGranted,
-            batteryUnrestricted
-        ).count { it }
-}
-
-private fun readPermissionSnapshot(context: Context): PermissionStatusSnapshot {
-    val notifOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.POST_NOTIFICATIONS
-        ) == PackageManager.PERMISSION_GRANTED
-    } else {
-        true
-    }
-    return PermissionStatusSnapshot(
-        notificationGranted = notifOk,
-        accessibilityGranted = NoctyAccessibilityHelper.isServiceEnabled(context),
-        audioGranted = LocalAudioScanner.hasAudioScanPermission(context),
-        batteryUnrestricted = DeviceCapabilityDetector.isBatteryUnrestricted(context)
-    )
-}
+private fun readPermissionSnapshot(context: Context): NoctyPermissionStatus =
+    PermissionCheckerHelper.checkAll(context)
 
 @Composable
 fun SettingsScreen(
@@ -353,7 +324,8 @@ fun SettingsScreen(
                             settings = settings,
                             currentTrack = currentTrack,
                             deviceIslandInfo = deviceIslandInfo,
-                            accessibilityEnabled = permSnapshot.accessibilityGranted,
+                            permSnapshot = permSnapshot,
+                            onRefreshPermissions = { permRefreshTick++ },
                             onSetFloatingDynamicIsland = onSetFloatingDynamicIsland,
                             onTestNotificationMorph = onTestNotificationMorph,
                             onUpdateSettings = onUpdateSettings
@@ -377,7 +349,7 @@ fun SettingsScreen(
 
 @Composable
 private fun SettingsCategoriesHomeList(
-    permSnapshot: PermissionStatusSnapshot,
+    permSnapshot: NoctyPermissionStatus,
     appUpdateInfo: AppUpdateInfo?,
     onOpenPermissionCenter: () -> Unit,
     onSelectCategory: (SettingsCategory) -> Unit
@@ -433,7 +405,7 @@ private fun SettingsCategoriesHomeList(
             LiquidGlassSurface(
                 shape = RoundedCornerShape(26.dp),
                 elevated = true,
-                accentBorderColor = if (permSnapshot.activeCount == 4) NoctyPalette.SuccessMint else colors.textPrimary.copy(alpha = 0.45f),
+                accentBorderColor = if (permSnapshot.coreGrantedCount == 4) NoctyPalette.SuccessMint else colors.textPrimary.copy(alpha = 0.45f),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("settings_header_status_card")
@@ -463,14 +435,14 @@ private fun SettingsCategoriesHomeList(
                         }
                         Surface(
                             shape = CircleShape,
-                            color = if (permSnapshot.activeCount == 4) {
+                            color = if (permSnapshot.coreGrantedCount == 4) {
                                 NoctyPalette.SuccessMint.copy(alpha = 0.20f)
                             } else {
                                 NoctyPalette.WarmAmberGlow.copy(alpha = 0.20f)
                             },
                             border = BorderStroke(
                                 1.dp,
-                                if (permSnapshot.activeCount == 4) {
+                                if (permSnapshot.coreGrantedCount == 4) {
                                     NoctyPalette.SuccessMint.copy(alpha = 0.50f)
                                 } else {
                                     NoctyPalette.WarmAmberGlow.copy(alpha = 0.50f)
@@ -478,9 +450,9 @@ private fun SettingsCategoriesHomeList(
                             )
                         ) {
                             Text(
-                                text = "${permSnapshot.activeCount}/4 ${strings.settingsPermissionsActiveSuffix}",
+                                text = "${permSnapshot.coreGrantedCount}/4 ${strings.settingsPermissionsActiveSuffix}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (permSnapshot.activeCount == 4) {
+                                color = if (permSnapshot.coreGrantedCount == 4) {
                                     NoctyPalette.SuccessMint
                                 } else {
                                     NoctyPalette.WarmAmberGlow
@@ -527,7 +499,7 @@ private fun SettingsCategoriesHomeList(
 
 @Composable
 private fun PermissionCenterSubPage(
-    permSnapshot: PermissionStatusSnapshot,
+    permSnapshot: NoctyPermissionStatus,
     onRefreshPermissions: () -> Unit,
     onScanLocalAudio: () -> Unit
 ) {
@@ -603,16 +575,12 @@ private fun PermissionCenterSubPage(
                 granted = permSnapshot.notificationGranted,
                 pulseScale = pulseScale,
                 onAction = {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                    ) {
                         notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                     } else {
-                        runCatching {
-                            context.startActivity(
-                                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                                }
-                            )
-                        }
+                        PermissionCheckerHelper.openAppNotificationSettings(context)
                     }
                 }
             )
@@ -621,16 +589,12 @@ private fun PermissionCenterSubPage(
         item {
             PermissionStepCard(
                 stepNumber = "2",
-                icon = Icons.Rounded.AccessibilityNew,
-                title = strings.settingsPermAccessibilityTitle,
-                description = strings.settingsPermAccessibilityDesc,
-                granted = permSnapshot.accessibilityGranted,
+                icon = Icons.Rounded.PhoneAndroid,
+                title = strings.settingsPermOverlayTitle,
+                description = strings.settingsPermOverlayDesc,
+                granted = permSnapshot.overlayGranted,
                 pulseScale = pulseScale,
-                onAction = {
-                    runCatching {
-                        context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                    }
-                }
+                onAction = { PermissionCheckerHelper.openOverlayPermissionSettings(context) }
             )
         }
 
@@ -640,7 +604,7 @@ private fun PermissionCenterSubPage(
                 icon = Icons.Rounded.LibraryMusic,
                 title = strings.settingsPermMediaAudioTitle,
                 description = strings.settingsPermMediaAudioDesc,
-                granted = permSnapshot.audioGranted,
+                granted = permSnapshot.audioScanGranted,
                 pulseScale = pulseScale,
                 onAction = {
                     val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -661,7 +625,7 @@ private fun PermissionCenterSubPage(
                 description = strings.settingsPermBatteryDesc,
                 granted = permSnapshot.batteryUnrestricted,
                 pulseScale = pulseScale,
-                onAction = { DeviceCapabilityDetector.openOemBatterySettings(context) }
+                onAction = { PermissionCheckerHelper.openBatteryOptimizationPrompt(context) }
             )
             Spacer(modifier = Modifier.height(20.dp))
         }
@@ -1218,7 +1182,8 @@ private fun DynamicIslandLockSubPage(
     settings: NoctySettingsState,
     currentTrack: Track?,
     deviceIslandInfo: DeviceIslandInfo,
-    accessibilityEnabled: Boolean,
+    permSnapshot: NoctyPermissionStatus,
+    onRefreshPermissions: () -> Unit,
     onSetFloatingDynamicIsland: (Boolean) -> Unit,
     onTestNotificationMorph: () -> Unit,
     onUpdateSettings: ((NoctySettingsState) -> NoctySettingsState) -> Unit
@@ -1227,6 +1192,10 @@ private fun DynamicIslandLockSubPage(
     val colors = NoctyTheme.colors
     val context = LocalContext.current
     val isIndonesian = strings.language == NoctyLanguage.INDONESIAN
+
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { onRefreshPermissions() }
 
     val previewTitle = currentTrack?.title ?: "About You"
     val previewArtist = currentTrack?.artist ?: "The 1975"
@@ -1276,48 +1245,23 @@ private fun DynamicIslandLockSubPage(
             }
         }
 
-        // Dynamic Island (AccessibilityService) + Model A/B + Material + Camera Calibration + Morph Test
+        // Dynamic Island (SYSTEM_ALERT_WINDOW Overlay) + Model A/B + Material + Camera Calibration + Morph Test
         item {
+            val hasOverlayPermission = permSnapshot.overlayGranted
             SettingsSectionCard(title = "Dynamic Island") {
-                SettingsSwitchRow(
+                SettingsPermissionSyncedSwitchRow(
                     label = strings.settingsDynamicIslandOverlay,
-                    checked = settings.floatingDynamicIslandEnabled,
+                    checked = settings.floatingDynamicIslandEnabled && hasOverlayPermission,
+                    isPermissionGranted = hasOverlayPermission,
                     onCheckedChange = { enabled ->
-                        onSetFloatingDynamicIsland(enabled)
+                        if (enabled && !hasOverlayPermission) {
+                            onSetFloatingDynamicIsland(true)
+                            PermissionCheckerHelper.openOverlayPermissionSettings(context)
+                        } else {
+                            onSetFloatingDynamicIsland(enabled)
+                        }
                     }
                 )
-
-                Button(
-                    onClick = {
-                        runCatching {
-                            context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                        }
-                    },
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (accessibilityEnabled) {
-                            NoctyPalette.SuccessMint.copy(alpha = 0.22f)
-                        } else {
-                            Color.White.copy(alpha = 0.16f)
-                        },
-                        contentColor = if (accessibilityEnabled) NoctyPalette.SuccessMint else colors.textPrimary
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("settings_accessibility_island_btn")
-                ) {
-                    Icon(Icons.Rounded.AccessibilityNew, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = if (accessibilityEnabled) {
-                            strings.settingsAccessibilityActiveBadge
-                        } else {
-                            strings.settingsAccessibilityEnableBtn
-                        },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
 
                 Text(strings.settingsIslandModelTitle, style = MaterialTheme.typography.labelLarge, color = colors.textSecondary)
                 Row(
@@ -1530,18 +1474,36 @@ private fun DynamicIslandLockSubPage(
         // Lock Screen 2 Live Visual Preview Cards + Background Keep-Alive
         item {
             SettingsSectionCard(title = strings.settingsLockStyleTitle) {
-                SettingsSwitchRow(
+                SettingsPermissionSyncedSwitchRow(
                     label = strings.settingsLockScreenWidget,
-                    checked = settings.lockScreenWidgetEnabled,
+                    checked = settings.lockScreenWidgetEnabled && permSnapshot.notificationGranted,
+                    isPermissionGranted = permSnapshot.notificationGranted,
                     onCheckedChange = { checked ->
-                        onUpdateSettings { it.copy(lockScreenWidgetEnabled = checked) }
+                        if (checked && !permSnapshot.notificationGranted) {
+                            onUpdateSettings { it.copy(lockScreenWidgetEnabled = true) }
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                            ) {
+                                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                PermissionCheckerHelper.openAppNotificationSettings(context)
+                            }
+                        } else {
+                            onUpdateSettings { it.copy(lockScreenWidgetEnabled = checked) }
+                        }
                     }
                 )
-                SettingsSwitchRow(
+                SettingsPermissionSyncedSwitchRow(
                     label = strings.settingsBackgroundKeepAlive,
-                    checked = settings.backgroundKeepAlive,
+                    checked = settings.backgroundKeepAlive && permSnapshot.batteryUnrestricted,
+                    isPermissionGranted = permSnapshot.batteryUnrestricted,
                     onCheckedChange = { checked ->
-                        onUpdateSettings { it.copy(backgroundKeepAlive = checked) }
+                        if (checked && !permSnapshot.batteryUnrestricted) {
+                            onUpdateSettings { it.copy(backgroundKeepAlive = true) }
+                            PermissionCheckerHelper.openBatteryOptimizationPrompt(context)
+                        } else {
+                            onUpdateSettings { it.copy(backgroundKeepAlive = checked) }
+                        }
                     }
                 )
 
@@ -2064,6 +2026,52 @@ private fun SettingsSwitchRow(
                 .weight(1f)
                 .padding(end = 12.dp)
         )
+        NoctyGlassSwitch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun SettingsPermissionSyncedSwitchRow(
+    label: String,
+    checked: Boolean,
+    isPermissionGranted: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val strings = LocalNoctyStrings.current
+    val colors = NoctyTheme.colors
+    val badgeColor = if (isPermissionGranted) NoctyPalette.SuccessMint else NoctyPalette.WarmAmberGlow
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) },
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.textPrimary
+            )
+            Surface(
+                shape = CircleShape,
+                color = badgeColor.copy(alpha = 0.16f),
+                border = BorderStroke(0.8.dp, badgeColor.copy(alpha = 0.45f))
+            ) {
+                Text(
+                    text = if (isPermissionGranted) strings.permStatusAllowedBadge else strings.permStatusNeededBadge,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = badgeColor,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                )
+            }
+        }
         NoctyGlassSwitch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }

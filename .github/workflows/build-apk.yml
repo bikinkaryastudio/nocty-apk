@@ -11,7 +11,7 @@ permissions:
   contents: write
 
 jobs:
-  build-apk:
+  build-android-apk:
     name: Build Debug APK & Publish Release
     runs-on: ubuntu-latest
 
@@ -28,36 +28,43 @@ jobs:
 
       - name: Accept Android SDK Licenses
         run: |
-          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null 2>&1 || true
+          set +o pipefail
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
 
-      - name: Generate Debug Keystore if Missing
-        run: |
-          if [ ! -f debug.keystore ]; then
-            keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-          fi
-
-      - name: Grant Execute Permission for Gradlew
+      - name: Grant Execute Permission for Gradle Wrapper
         run: chmod +x gradlew
 
-      - name: Build Android APK
-        run: ./gradlew assembleDebug --stacktrace
-
-      - name: Rename Output APK
+      - name: Generate Debug Keystore & Build APK
         run: |
-          APK_PATH=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)
-          cp "$APK_PATH" "NOCTY-v1.0-build-${{ github.run_number }}.apk"
+          if [ ! -f debug.keystore ]; then
+            if [ -f debug.keystore.base64 ]; then
+              base64 -d debug.keystore.base64 > debug.keystore
+            else
+              keytool -genkeypair -v \
+                -keystore debug.keystore \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
+          fi
+          ./gradlew assembleDebug --stacktrace
+          cp app/build/outputs/apk/debug/app-debug.apk "NOCTY-latest.apk"
 
-      - name: Upload APK Artifact
+      - name: Upload APK to GitHub Actions Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: NOCTY-Android-APK
-          path: NOCTY-v1.0-build-${{ github.run_number }}.apk
+          path: NOCTY-latest.apk
           retention-days: 30
 
-      - name: Publish GitHub Release
+      - name: Publish APK to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.${{ github.run_number }}
           name: NOCTY v1.0 (Build #${{ github.run_number }})
           make_latest: true
-          files: NOCTY-v1.0-build-${{ github.run_number }}.apk
+          files: NOCTY-latest.apk

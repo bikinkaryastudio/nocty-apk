@@ -11,12 +11,13 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -44,6 +45,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -53,11 +57,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.NoctyTheme
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
@@ -66,10 +73,10 @@ import dev.chrisbanes.haze.hazeEffect
 import kotlin.math.sin
 
 /**
- * Style 1: Glass Frosted Card (NIKI Reference Style)
+ * Style 1: Glass Frosted Card
  * Large rounded translucent frosted glass card, square rounded album cover on left,
- * bold title + artist, animated waveform on right, clean progress bar with elapsed & remaining
- * timestamps below, and transport controls (`<<`, `||`, `>>`, plus AirPlay/Audio Output).
+ * bold title + artist, animated waveform on right, interactive seekbar with tabular timestamps,
+ * and transport controls (`<<`, `||`, `>>`, plus Audio Output).
  */
 @Composable
 fun GlassFrostedLockScreenCard(
@@ -84,11 +91,14 @@ fun GlassFrostedLockScreenCard(
     isCompactPreview: Boolean = false,
     onTogglePlayPause: () -> Unit = {},
     onSkipPrevious: () -> Unit = {},
-    onSkipNext: () -> Unit = {}
+    onSkipNext: () -> Unit = {},
+    onSeekTo: (Long) -> Unit = {}
 ) {
     val safeDuration = durationMs.coerceAtLeast(1_000L)
-    val remaining = (safeDuration - positionMs).coerceAtLeast(0L)
-    val progress = (positionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
+    var dragPositionMs by remember(title) { mutableStateOf<Long?>(null) }
+    val displayPosMs = dragPositionMs ?: positionMs.coerceIn(0L, safeDuration)
+    val remaining = (safeDuration - displayPosMs).coerceAtLeast(0L)
+    val progress = (displayPosMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
     val cardShape = RoundedCornerShape(if (isCompactPreview) 24.dp else 32.dp)
     val intensity = NoctyTheme.glassIntensity
 
@@ -161,20 +171,38 @@ fun GlassFrostedLockScreenCard(
                 )
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(4.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.20f))
-                ) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (isCompactPreview) {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(progress)
+                            .fillMaxWidth()
                             .height(4.dp)
                             .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.92f))
+                            .background(Color.White.copy(alpha = 0.20f))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(progress)
+                                .height(4.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.92f))
+                        )
+                    }
+                } else {
+                    NoctyGlassSlider(
+                        value = displayPosMs.toFloat(),
+                        onValueChange = { nextVal ->
+                            dragPositionMs = nextVal.toLong().coerceIn(0L, safeDuration)
+                        },
+                        onValueChangeFinished = {
+                            dragPositionMs?.let { onSeekTo(it) }
+                            dragPositionMs = null
+                        },
+                        valueRange = 0f..safeDuration.toFloat(),
+                        activeColor = Color.White,
+                        trackHeight = 5.dp,
+                        showThumb = true,
+                        modifier = Modifier.testTag("lock_screen_glass_seekbar")
                     )
                 }
                 Row(
@@ -182,13 +210,19 @@ fun GlassFrostedLockScreenCard(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = formatDurationMs(positionMs),
-                        style = MaterialTheme.typography.labelMedium,
+                        text = formatDurationMs(displayPosMs),
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontFeatureSettings = "tnum"
+                        ),
                         color = Color.White.copy(alpha = 0.68f)
                     )
                     Text(
                         text = "-${formatDurationMs(remaining)}",
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontFeatureSettings = "tnum"
+                        ),
                         color = Color.White.copy(alpha = 0.68f)
                     )
                 }
@@ -206,7 +240,8 @@ fun GlassFrostedLockScreenCard(
                 ) {
                     IconButton(
                         onClick = onSkipPrevious,
-                        modifier = if (isCompactPreview) Modifier.size(32.dp) else Modifier.minimumInteractiveComponentSize()
+                        modifier = (if (isCompactPreview) Modifier.size(32.dp) else Modifier.minimumInteractiveComponentSize())
+                            .testTag("lock_screen_prev_button")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.FastRewind,
@@ -217,7 +252,8 @@ fun GlassFrostedLockScreenCard(
                     }
                     IconButton(
                         onClick = onTogglePlayPause,
-                        modifier = if (isCompactPreview) Modifier.size(36.dp) else Modifier.minimumInteractiveComponentSize()
+                        modifier = (if (isCompactPreview) Modifier.size(36.dp) else Modifier.minimumInteractiveComponentSize())
+                            .testTag("lock_screen_play_pause_button")
                     ) {
                         Icon(
                             imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
@@ -228,7 +264,8 @@ fun GlassFrostedLockScreenCard(
                     }
                     IconButton(
                         onClick = onSkipNext,
-                        modifier = if (isCompactPreview) Modifier.size(32.dp) else Modifier.minimumInteractiveComponentSize()
+                        modifier = (if (isCompactPreview) Modifier.size(32.dp) else Modifier.minimumInteractiveComponentSize())
+                            .testTag("lock_screen_next_button")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.FastForward,
@@ -250,10 +287,10 @@ fun GlassFrostedLockScreenCard(
 }
 
 /**
- * Style 2: Full-Art Live Notification (The 1975 Reference Style)
+ * Style 2: Full-Art Live Notification
  * Full-bleed album cover fills the entire card background with atmospheric scrim,
- * top-left output device pill ("Phone speaker"), bold title + artist, squiggly/wavy progress bar,
- * and transport controls (`Shuffle`, `|<`, `||`, `>|`, plus white circular Check/Like button).
+ * top-left output device pill ("Phone speaker"), bold title + artist, interactive squiggly/wavy
+ * progress bar, and transport controls (`Shuffle`, `|<`, `||`, `>|`, plus white circular Check/Like button).
  */
 @Composable
 fun FullArtLiveNotificationCard(
@@ -270,10 +307,13 @@ fun FullArtLiveNotificationCard(
     onTogglePlayPause: () -> Unit = {},
     onSkipPrevious: () -> Unit = {},
     onSkipNext: () -> Unit = {},
-    onToggleLike: () -> Unit = {}
+    onToggleLike: () -> Unit = {},
+    onSeekTo: (Long) -> Unit = {}
 ) {
     val safeDuration = durationMs.coerceAtLeast(1_000L)
-    val progress = (positionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
+    var dragPositionMs by remember(title) { mutableStateOf<Long?>(null) }
+    val displayPosMs = dragPositionMs ?: positionMs.coerceIn(0L, safeDuration)
+    val progress = (displayPosMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
     val cardShape = RoundedCornerShape(if (isCompactPreview) 24.dp else 30.dp)
 
     val waveTransition = rememberInfiniteTransition(label = "squiggly")
@@ -294,7 +334,6 @@ fun FullArtLiveNotificationCard(
             .background(Color(0xFF141519))
             .border(1.dp, Color.White.copy(alpha = 0.20f), cardShape)
     ) {
-        // Full-bleed background album art
         NoctyCoverArt(
             coverUrl = coverUrl,
             contentDescription = title,
@@ -309,7 +348,6 @@ fun FullArtLiveNotificationCard(
                 modifier = Modifier.matchParentSize()
             )
         }
-        // Rich dark gradient scrim ensuring crisp legibility
         Box(
             modifier = Modifier
                 .matchParentSize()
@@ -328,7 +366,6 @@ fun FullArtLiveNotificationCard(
                 .padding(if (isCompactPreview) 14.dp else 18.dp),
             verticalArrangement = Arrangement.spacedBy(if (isCompactPreview) 10.dp else 14.dp)
         ) {
-            // Top-left Output Device Pill ("Phone speaker")
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -377,18 +414,44 @@ fun FullArtLiveNotificationCard(
                 )
             }
 
-            // Squiggly / wavy progress bar (Android Live Notification aesthetic)
+            val seekModifier = if (!isCompactPreview) {
+                Modifier
+                    .pointerInput(safeDuration) {
+                        detectTapGestures { offset ->
+                            val frac = (offset.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                            onSeekTo((frac * safeDuration).toLong())
+                        }
+                    }
+                    .pointerInput(safeDuration) {
+                        detectHorizontalDragGestures(
+                            onHorizontalDrag = { change, _ ->
+                                val frac = (change.position.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                                dragPositionMs = (frac * safeDuration).toLong()
+                                change.consume()
+                            },
+                            onDragEnd = {
+                                dragPositionMs?.let { onSeekTo(it) }
+                                dragPositionMs = null
+                            },
+                            onDragCancel = { dragPositionMs = null }
+                        )
+                    }
+                    .testTag("lock_screen_fullart_seekbar")
+            } else {
+                Modifier
+            }
+
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(if (isCompactPreview) 14.dp else 18.dp)
+                    .height(if (isCompactPreview) 14.dp else 22.dp)
+                    .then(seekModifier)
             ) {
                 val midY = size.height / 2f
                 val activeX = (size.width * progress).coerceIn(6f, size.width)
                 val amp = if (isPlaying) size.height * 0.24f else 0f
                 val freq = 0.14f
 
-                // Unplayed track
                 drawLine(
                     color = Color.White.copy(alpha = 0.30f),
                     start = Offset(activeX, midY),
@@ -397,7 +460,6 @@ fun FullArtLiveNotificationCard(
                     cap = StrokeCap.Round
                 )
 
-                // Played squiggly path
                 val path = Path().apply {
                     moveTo(0f, midY)
                     var x = 0f
@@ -413,15 +475,13 @@ fun FullArtLiveNotificationCard(
                     style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
                 )
 
-                // Playhead thumb
                 drawCircle(
                     color = Color.White,
-                    radius = 4.5.dp.toPx(),
+                    radius = 5.dp.toPx(),
                     center = Offset(activeX, midY)
                 )
             }
 
-            // Bottom Controls: Shuffle | |< | || | >| | White Circle Check/Like
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -436,7 +496,8 @@ fun FullArtLiveNotificationCard(
 
                 IconButton(
                     onClick = onSkipPrevious,
-                    modifier = if (isCompactPreview) Modifier.size(30.dp) else Modifier.minimumInteractiveComponentSize()
+                    modifier = (if (isCompactPreview) Modifier.size(30.dp) else Modifier.minimumInteractiveComponentSize())
+                        .testTag("lock_screen_fullart_prev")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.SkipPrevious,
@@ -457,6 +518,7 @@ fun FullArtLiveNotificationCard(
                         )
                         .clip(RoundedCornerShape(if (isCompactPreview) 12.dp else 16.dp))
                         .clickable(onClick = onTogglePlayPause)
+                        .testTag("lock_screen_fullart_play_pause")
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
@@ -470,7 +532,8 @@ fun FullArtLiveNotificationCard(
 
                 IconButton(
                     onClick = onSkipNext,
-                    modifier = if (isCompactPreview) Modifier.size(30.dp) else Modifier.minimumInteractiveComponentSize()
+                    modifier = (if (isCompactPreview) Modifier.size(30.dp) else Modifier.minimumInteractiveComponentSize())
+                        .testTag("lock_screen_fullart_next")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.SkipNext,
@@ -487,6 +550,7 @@ fun FullArtLiveNotificationCard(
                         .size(if (isCompactPreview) 26.dp else 34.dp)
                         .clip(CircleShape)
                         .clickable(onClick = onToggleLike)
+                        .testTag("lock_screen_fullart_like")
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(

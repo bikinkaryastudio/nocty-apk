@@ -8,7 +8,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.example.R
 
-val IosDisplayFontFamily = FontFamily(
+val NoctyFontFamily = FontFamily(
+    Font(R.font.plus_jakarta_sans_regular, FontWeight.Normal),
+    Font(R.font.plus_jakarta_sans_medium, FontWeight.Medium),
+    Font(R.font.plus_jakarta_sans_semibold, FontWeight.SemiBold),
+    Font(R.font.plus_jakarta_sans_bold, FontWeight.Bold),
+    Font(R.font.plus_jakarta_sans_extrabold, FontWeight.ExtraBold)
+)
+
+val PlusJakartaSansFontFamily = NoctyFontFamily
+
+val InterFontFamily = FontFamily(
     Font(R.font.inter, FontWeight.Normal),
     Font(R.font.inter, FontWeight.Medium),
     Font(R.font.inter, FontWeight.SemiBold),
@@ -16,112 +26,117 @@ val IosDisplayFontFamily = FontFamily(
     Font(R.font.inter, FontWeight.ExtraBold)
 )
 
+val JetBrainsMonoFontFamily = FontFamily(
+    Font(R.font.jetbrains_mono, FontWeight.Normal),
+    Font(R.font.jetbrains_mono, FontWeight.Medium),
+    Font(R.font.jetbrains_mono, FontWeight.SemiBold),
+    Font(R.font.jetbrains_mono, FontWeight.Bold)
+)
+
 /**
- * Native iOS 26 / SF Pro-aligned typography scale using local Inter `.ttf`.
- * - Screen Headers (`displayMedium`): 32.sp, ExtraBold (800), -0.9.sp tracking.
- * - NowPlaying Title (`headlineMedium`): 22.sp, Bold (700), -0.5.sp tracking.
- * - Artist / Secondary (`titleMedium` / `bodyLarge`): 15.sp, SemiBold (600).
- * - Durations & stats (`labelMedium`): 12.sp, SemiBold (600), `tnum` tabular figures.
- *
- * Strictly uses `.sp` (never `.em`) for all 15 Material 3 slots so `TextField` / `OutlinedTextField`
- * label interpolation (`lerp`) never throws `IllegalArgumentException: Cannot perform operation for Em and Sp`.
+ * Locked Apple iOS 26 / NOCTY typography using distinct static `.ttf` weights
+ * (`Regular` 400, `Medium` 500, `SemiBold` 600, `Bold` 700, `ExtraBold` 800) across all 15 M3 slots.
+ * Strictly uses `.sp` (never `.em`) so `TextField` label interpolation never crashes.
  */
 val NoctyTypography = Typography(
     displayLarge = TextStyle(
-        fontFamily = IosDisplayFontFamily,
+        fontFamily = NoctyFontFamily,
         fontWeight = FontWeight.ExtraBold,
         fontSize = 36.sp,
-        lineHeight = 40.sp,
-        letterSpacing = (-1.08f).sp
+        lineHeight = 42.sp,
+        letterSpacing = (-1.0f).sp
     ),
+    // Screen Headers & Greetings (30.sp, ExtraBold 800, -0.8.sp)
     displayMedium = TextStyle(
-        fontFamily = IosDisplayFontFamily,
+        fontFamily = NoctyFontFamily,
         fontWeight = FontWeight.ExtraBold,
-        fontSize = 32.sp,
+        fontSize = 30.sp,
         lineHeight = 36.sp,
-        letterSpacing = (-0.90f).sp
+        letterSpacing = (-0.80f).sp
     ),
     displaySmall = TextStyle(
-        fontFamily = IosDisplayFontFamily,
-        fontWeight = FontWeight.Bold,
+        fontFamily = NoctyFontFamily,
+        fontWeight = FontWeight.ExtraBold,
         fontSize = 27.sp,
-        lineHeight = 31.sp,
-        letterSpacing = (-0.75f).sp
+        lineHeight = 32.sp,
+        letterSpacing = (-0.70f).sp
     ),
     headlineLarge = TextStyle(
-        fontFamily = IosDisplayFontFamily,
-        fontWeight = FontWeight.Bold,
+        fontFamily = NoctyFontFamily,
+        fontWeight = FontWeight.ExtraBold,
         fontSize = 24.sp,
-        lineHeight = 28.sp,
-        letterSpacing = (-0.65f).sp
+        lineHeight = 29.sp,
+        letterSpacing = (-0.60f).sp
     ),
+    // Now Playing Track Title
     headlineMedium = TextStyle(
-        fontFamily = IosDisplayFontFamily,
+        fontFamily = NoctyFontFamily,
         fontWeight = FontWeight.Bold,
         fontSize = 22.sp,
-        lineHeight = 26.sp,
+        lineHeight = 27.sp,
         letterSpacing = (-0.50f).sp
     ),
     headlineSmall = TextStyle(
-        fontFamily = IosDisplayFontFamily,
+        fontFamily = NoctyFontFamily,
         fontWeight = FontWeight.Bold,
         fontSize = 19.sp,
-        lineHeight = 23.sp,
+        lineHeight = 24.sp,
         letterSpacing = (-0.40f).sp
     ),
     titleLarge = TextStyle(
-        fontFamily = IosDisplayFontFamily,
+        fontFamily = NoctyFontFamily,
         fontWeight = FontWeight.Bold,
         fontSize = 18.sp,
-        lineHeight = 22.sp,
+        lineHeight = 23.sp,
         letterSpacing = (-0.36f).sp
     ),
+    // Song Card & Primary List Titles (Bold 700)
     titleMedium = TextStyle(
-        fontFamily = IosDisplayFontFamily,
-        fontWeight = FontWeight.SemiBold,
+        fontFamily = NoctyFontFamily,
+        fontWeight = FontWeight.Bold,
         fontSize = 15.sp,
-        lineHeight = 19.sp,
+        lineHeight = 20.sp,
         letterSpacing = (-0.25f).sp
     ),
     titleSmall = TextStyle(
-        fontFamily = IosDisplayFontFamily,
-        fontWeight = FontWeight.SemiBold,
+        fontFamily = NoctyFontFamily,
+        fontWeight = FontWeight.Bold,
         fontSize = 14.sp,
         lineHeight = 18.sp,
         letterSpacing = (-0.20f).sp
     ),
     bodyLarge = TextStyle(
-        fontFamily = IosDisplayFontFamily,
-        fontWeight = FontWeight.Normal,
+        fontFamily = NoctyFontFamily,
+        fontWeight = FontWeight.SemiBold,
         fontSize = 15.sp,
         lineHeight = 21.sp,
         letterSpacing = (-0.20f).sp
     ),
     bodyMedium = TextStyle(
-        fontFamily = IosDisplayFontFamily,
+        fontFamily = NoctyFontFamily,
         fontWeight = FontWeight.Medium,
         fontSize = 13.5.sp,
         lineHeight = 18.sp,
         letterSpacing = (-0.18f).sp
     ),
     bodySmall = TextStyle(
-        fontFamily = IosDisplayFontFamily,
+        fontFamily = NoctyFontFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 12.sp,
         lineHeight = 16.sp,
         letterSpacing = (-0.15f).sp
     ),
     labelLarge = TextStyle(
-        fontFamily = IosDisplayFontFamily,
+        fontFamily = NoctyFontFamily,
         fontWeight = FontWeight.SemiBold,
         fontSize = 13.sp,
         lineHeight = 16.sp,
         letterSpacing = (-0.18f).sp,
         fontFeatureSettings = "tnum"
     ),
-    // Tabular figures (`tnum`) for track durations, streaks, and stats
+    // Track Durations, Counts & Tabular Figures
     labelMedium = TextStyle(
-        fontFamily = IosDisplayFontFamily,
+        fontFamily = NoctyFontFamily,
         fontWeight = FontWeight.SemiBold,
         fontSize = 12.sp,
         lineHeight = 15.sp,
@@ -129,11 +144,11 @@ val NoctyTypography = Typography(
         fontFeatureSettings = "tnum"
     ),
     labelSmall = TextStyle(
-        fontFamily = IosDisplayFontFamily,
+        fontFamily = NoctyFontFamily,
         fontWeight = FontWeight.Medium,
         fontSize = 11.sp,
         lineHeight = 14.sp,
-        letterSpacing = (-0.18f).sp,
+        letterSpacing = (-0.15f).sp,
         fontFeatureSettings = "tnum"
     )
 )

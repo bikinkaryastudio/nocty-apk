@@ -31,6 +31,7 @@ import com.example.data.model.Track
 import com.example.data.model.TrackDownloadStatus
 import com.example.data.remote.MusicCatalogApi
 import com.example.data.remote.ResolvedStream
+import com.example.data.remote.StreamCandidate
 import com.example.ui.theme.NoctyPalette
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
@@ -98,6 +99,9 @@ class NoctyPlayerManager(
     private var pendingResolveAndPlay: Pair<Track, List<Track>>? = null
     private var startPositionAfterPrepareMs: Long = 0L
     private var lastRetriedTrackId: String? = null
+    private var activeCandidates: List<StreamCandidate> = emptyList()
+    private var activeCandidateIndex: Int = 0
+    private var currentActiveUrl: String? = null
 
     private var onPlaybackChangedCallback: ((Track?, Boolean, Long) -> Unit)? = null
 
@@ -156,9 +160,41 @@ class NoctyPlayerManager(
 
         override fun onPlayerError(error: PlaybackException) {
             Log.e("NoctyAudio", "ExoPlayer onPlayerError code=${error.errorCodeName}: ${error.message}", error)
+            NoctyMediaCache.evictCachedUrl(context, currentActiveUrl)
             val cur = _state.value
             val track = cur.currentTrack
             val controller = mediaController
+
+            // Auto-rotate seamlessly through collected fallback candidates (InnerTube -> Piped -> Invidious -> JioSaavn)
+            if (track != null && controller != null && activeCandidateIndex + 1 < activeCandidates.size) {
+                activeCandidateIndex += 1
+                val nextCand = activeCandidates[activeCandidateIndex]
+                NoctyStreamHeaderBridge.rememberForUrl(
+                    url = nextCand.url,
+                    userAgent = nextCand.userAgent,
+                    useBrowserReferer = nextCand.useBrowserReferer
+                )
+                val updatedTrack = track.copy(
+                    streamUrl = if (track.isLocalAudio) track.streamUrl else nextCand.url,
+                    durationMs = nextCand.durationMs.takeIf { it > 30_000L } ?: track.durationMs
+                )
+                currentActiveUrl = nextCand.url
+                _state.update {
+                    it.copy(
+                        currentTrack = updatedTrack,
+                        isBuffering = true,
+                        isConnecting = true,
+                        resolvedBitrateKbps = nextCand.bitrateKbps.takeIf { k -> k > 0 } ?: it.resolvedBitrateKbps,
+                        streamCodecLabel = nextCand.codec.ifBlank { it.streamCodecLabel },
+                        streamSampleRateHz = nextCand.sampleRateHz.takeIf { hz -> hz > 0 } ?: it.streamSampleRateHz,
+                        playbackError = null
+                    )
+                }
+                Log.w("NoctyAudio", "Auto-fallback to candidate #$activeCandidateIndex (${nextCand.sourceLabel}) for ${track.title}")
+                prepareAndPlayMediaItem(controller, updatedTrack, nextCand.url, cur.positionMs)
+                return
+            }
+
             if (track != null && controller != null && lastRetriedTrackId != track.id) {
                 lastRetriedTrackId = track.id
                 musicCatalogApi.evictStreamCacheForTrack(track.id)
@@ -203,6 +239,9 @@ class NoctyPlayerManager(
         val effectiveQueue = if (queue.any { it.id == track.id }) queue else listOf(track) + queue
         startPositionAfterPrepareMs = startPositionMs.coerceAtLeast(0L)
         lastRetriedTrackId = null
+        activeCandidates = emptyList()
+        activeCandidateIndex = 0
+        currentActiveUrl = null
         mvResolveJob?.cancel()
         _state.update {
             it.copy(
@@ -284,8 +323,31 @@ class NoctyPlayerManager(
             }
 
             val (verifiedOfflineUri, resolved) = resolution
-            val streamUrl = normalizePlayableUrl(resolved.url)
-            if (streamUrl.isNullOrBlank()) {
+            val candidatePool = buildList {
+                val primaryUrl = normalizePlayableUrl(resolved.url)
+                if (!primaryUrl.isNullOrBlank()) {
+                    add(
+                        StreamCandidate(
+                            url = primaryUrl,
+                            userAgent = resolved.resolvedUserAgent,
+                            useBrowserReferer = resolved.useBrowserReferer,
+                            bitrateKbps = resolved.bitrateKbps,
+                            codec = resolved.codec,
+                            sampleRateHz = resolved.sampleRateHz,
+                            durationMs = resolved.durationMs,
+                            sourceLabel = "Primary"
+                        )
+                    )
+                }
+                resolved.fallbackCandidates.forEach { cand ->
+                    val normalized = normalizePlayableUrl(cand.url)
+                    if (!normalized.isNullOrBlank() && none { it.url == normalized }) {
+                        add(cand.copy(url = normalized))
+                    }
+                }
+            }
+
+            if (candidatePool.isEmpty()) {
                 Log.w("NoctyAudio", "No playable stream URL found for ${track.title}")
                 _state.update {
                     it.copy(
@@ -301,7 +363,19 @@ class NoctyPlayerManager(
                 return@launch
             }
 
-            NoctyStreamHeaderBridge.rememberForUrl(streamUrl, resolved.resolvedUserAgent)
+            activeCandidates = candidatePool
+            activeCandidateIndex = 0
+            val firstCand = candidatePool.first()
+            val streamUrl = firstCand.url
+            currentActiveUrl = streamUrl
+
+            candidatePool.forEach { cand ->
+                NoctyStreamHeaderBridge.rememberForUrl(
+                    url = cand.url,
+                    userAgent = cand.userAgent,
+                    useBrowserReferer = cand.useBrowserReferer
+                )
+            }
 
             val updatedTrack = track.copy(
                 streamUrl = if (track.isLocalAudio) track.streamUrl else streamUrl,
@@ -321,10 +395,10 @@ class NoctyPlayerManager(
                     isConnecting = false,
                     durationMs = updatedTrack.durationMs,
                     activeStreamTier = resolved.tier,
-                    resolvedBitrateKbps = resolved.bitrateKbps.takeIf { kbps -> kbps > 0 }
+                    resolvedBitrateKbps = firstCand.bitrateKbps.takeIf { kbps -> kbps > 0 }
                         ?: _state.value.audioQuality.targetKbps,
-                    streamCodecLabel = resolved.codec.ifBlank { "AAC" },
-                    streamSampleRateHz = resolved.sampleRateHz.takeIf { hz -> hz > 0 } ?: 44100,
+                    streamCodecLabel = firstCand.codec.ifBlank { "AAC" },
+                    streamSampleRateHz = firstCand.sampleRateHz.takeIf { hz -> hz > 0 } ?: 44100,
                     isCurrentTrackCachedOffline = isOfflineReady,
                     playbackError = null
                 )
@@ -404,7 +478,11 @@ class NoctyPlayerManager(
                 return@launch
             }
 
-            NoctyStreamHeaderBridge.rememberForUrl(sourceUrl, resolved.resolvedUserAgent)
+            NoctyStreamHeaderBridge.rememberForUrl(
+                url = sourceUrl,
+                userAgent = resolved.resolvedUserAgent,
+                useBrowserReferer = resolved.useBrowserReferer
+            )
             NoctyMediaCache.downloadTrackToOffline(context, track, sourceUrl)
                 .onSuccess { (path, size) ->
                     runCatching {

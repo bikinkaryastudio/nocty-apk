@@ -324,12 +324,13 @@ fun Ios26GlassPanel(
 ) {
     val colors = NoctyTheme.colors
     val intensity = NoctyTheme.glassIntensity
+    val blurTint = if (colors.isDark) Color(0x781C1C1E) else Color(0x8CEFF3FA)
     val hazeModifier = if (hazeState != null) {
         Modifier.hazeEffect(
             state = hazeState,
             style = HazeStyle(
-                backgroundColor = colors.dockSurface,
-                tint = HazeTint(colors.dockSurface),
+                backgroundColor = colors.canvas,
+                tint = HazeTint(blurTint),
                 blurRadius = (blurRadius.value * intensity).dp,
                 noiseFactor = 0.03f
             )
@@ -570,14 +571,14 @@ fun DynamicIslandWidget(
                             )
                         }
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
+                            IosEmojiText(
                                 text = notif?.sender ?: "NOCTY",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = Color.White,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            Text(
+                            IosEmojiText(
                                 text = notif?.message ?: "",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color.White.copy(alpha = 0.78f),
@@ -619,7 +620,7 @@ fun DynamicIslandWidget(
                                     color = Color.White
                                 )
                             }
-                            Text(
+                            IosEmojiText(
                                 text = track.title,
                                 style = MaterialTheme.typography.labelLarge,
                                 color = Color.White.copy(alpha = 0.88f),
@@ -635,7 +636,7 @@ fun DynamicIslandWidget(
                                     .clip(CircleShape)
                                     .background(Color.White.copy(alpha = 0.45f))
                             )
-                            Text(
+                            IosEmojiText(
                                 text = track.title,
                                 style = MaterialTheme.typography.labelLarge,
                                 color = Color.White.copy(alpha = 0.78f),
@@ -676,14 +677,14 @@ fun DynamicIslandWidget(
                             )
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
+                                IosEmojiText(
                                     text = track.title,
                                     style = MaterialTheme.typography.titleMedium,
                                     color = Color.White,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                Text(
+                                IosEmojiText(
                                     text = track.artist,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = Color.White.copy(alpha = 0.68f),
@@ -869,18 +870,34 @@ fun Ios26BottomDockAndSearchOrb(
     val animatedIndex by animateFloatAsState(
         targetValue = targetIndex.toFloat(),
         animationSpec = spring(
-            dampingRatio = 0.78f,
-            stiffness = Spring.StiffnessLow
+            dampingRatio = 0.84f,
+            stiffness = 420f
         ),
         label = "dockBubbleIndex"
     )
     val bubbleAlpha by animateFloatAsState(
         targetValue = if (isSearchOpen) 0f else 1f,
         animationSpec = spring(
-            dampingRatio = 0.85f,
-            stiffness = Spring.StiffnessMediumLow
+            dampingRatio = 0.84f,
+            stiffness = 420f
         ),
         label = "dockBubbleAlpha"
+    )
+    val searchOrbScale by animateFloatAsState(
+        targetValue = if (isSearchOpen) 1.08f else 1f,
+        animationSpec = spring(
+            dampingRatio = 0.84f,
+            stiffness = 420f
+        ),
+        label = "searchOrbScale"
+    )
+    val dockMorphScale by animateFloatAsState(
+        targetValue = if (isSearchOpen) 0.97f else 1f,
+        animationSpec = spring(
+            dampingRatio = 0.84f,
+            stiffness = 420f
+        ),
+        label = "dockMorphScale"
     )
 
     Row(
@@ -896,6 +913,10 @@ fun Ios26BottomDockAndSearchOrb(
             modifier = Modifier
                 .weight(1f)
                 .height(60.dp)
+                .graphicsLayer {
+                    scaleX = dockMorphScale
+                    scaleY = dockMorphScale
+                }
                 .testTag("bottom_dock_capsule")
         ) {
             BoxWithConstraints(
@@ -1028,6 +1049,10 @@ fun Ios26BottomDockAndSearchOrb(
             shape = CircleShape,
             modifier = Modifier
                 .size(60.dp)
+                .graphicsLayer {
+                    scaleX = searchOrbScale
+                    scaleY = searchOrbScale
+                }
                 .then(
                     if (isSearchOpen) {
                         Modifier.border(
@@ -1126,14 +1151,14 @@ fun FloatingMiniPlayer(
                 )
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
+                    IosEmojiText(
                         text = track.title,
                         style = MaterialTheme.typography.titleMedium,
                         color = colors.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Text(
+                    IosEmojiText(
                         text = when {
                             !playbackError.isNullOrBlank() -> playbackError
                             isBuffering -> strings.resolvingStreamLabel

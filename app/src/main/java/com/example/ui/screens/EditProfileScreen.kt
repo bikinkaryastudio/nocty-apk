@@ -97,6 +97,8 @@ import com.example.data.model.ProfileBackgroundMode
 import com.example.data.model.Track
 import com.example.data.model.UserProfile
 import com.example.i18n.LocalNoctyStrings
+import com.example.ui.components.IosEmojiInputField
+import com.example.ui.components.IosEmojiText
 import com.example.ui.components.LiquidGlassSurface
 import com.example.ui.components.NoctyGlassChip
 import com.example.ui.components.NoctyGlassSlider
@@ -468,43 +470,43 @@ fun EditProfileScreen(
                             }
                         }
 
-                        OutlinedTextField(
+                        IosEmojiInputField(
                             value = displayName,
                             onValueChange = { displayName = it },
-                            label = { Text(strings.displayNameLabel) },
-                            singleLine = true,
+                            label = strings.displayNameLabel,
+                            maxLines = 1,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("edit_profile_name_input")
                         )
 
-                        OutlinedTextField(
+                        IosEmojiInputField(
                             value = username,
                             onValueChange = { username = it.replace(" ", "").lowercase() },
-                            label = { Text(strings.usernameLabel) },
-                            prefix = { Text("@") },
-                            singleLine = true,
+                            label = strings.usernameLabel,
+                            prefix = "@",
+                            maxLines = 1,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("edit_profile_username_input")
                         )
 
-                        OutlinedTextField(
+                        IosEmojiInputField(
                             value = bio,
                             onValueChange = { bio = it },
-                            label = { Text(strings.bioLabel) },
+                            label = strings.bioLabel,
                             maxLines = 3,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("edit_profile_bio_input")
                         )
 
-                        OutlinedTextField(
+                        IosEmojiInputField(
                             value = moodStatus,
                             onValueChange = { moodStatus = it },
-                            label = { Text(strings.moodStatusLabel) },
-                            placeholder = { Text(strings.moodStatusHint) },
-                            singleLine = true,
+                            label = strings.moodStatusLabel,
+                            placeholder = strings.moodStatusHint,
+                            maxLines = 1,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("edit_profile_mood_status_input")
@@ -1097,7 +1099,7 @@ private fun EditProfileLivePreviewCard(
                 }
 
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
+                    IosEmojiText(
                         text = displayName.replace("\n", " "),
                         style = MaterialTheme.typography.headlineMedium.copy(
                             fontSize = 22.sp,
@@ -1123,7 +1125,7 @@ private fun EditProfileLivePreviewCard(
                                 .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
                                 .padding(horizontal = 10.dp, vertical = 3.dp)
                         ) {
-                            Text(
+                            IosEmojiText(
                                 text = moodStatus,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color.White,
@@ -1136,7 +1138,7 @@ private fun EditProfileLivePreviewCard(
             }
 
             if (bio.isNotBlank()) {
-                Text(
+                IosEmojiText(
                     text = bio,
                     style = MaterialTheme.typography.bodySmall,
                     color = Color.White.copy(alpha = 0.88f),

@@ -16,6 +16,8 @@ import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.text.TextUtils
 import android.transition.AutoTransition
@@ -31,7 +33,6 @@ import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
-import android.widget.TextView
 import androidx.core.content.ContextCompat
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -45,6 +46,7 @@ import com.example.data.model.DynamicIslandMaterial
 import com.example.data.model.DynamicIslandModel
 import com.example.ui.components.formatDurationMs
 import com.google.common.util.concurrent.ListenableFuture
+import com.vanniktech.emoji.EmojiTextView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -85,6 +87,7 @@ object NoctyAccessibilityHelper {
 class NoctyAccessibilityIslandService : AccessibilityService() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var windowManager: WindowManager? = null
     private var rootContainer: IslandSurfaceView? = null
     private var layoutParams: WindowManager.LayoutParams? = null
@@ -96,22 +99,24 @@ class NoctyAccessibilityIslandService : AccessibilityService() {
     // Compact views
     private var compactArt: ImageView? = null
     private var compactDot: View? = null
-    private var compactTimer: TextView? = null
+    private var compactTimer: EmojiTextView? = null
     private var compactWave: NativeEqualizerView? = null
 
     // Expanded views
     private var expArt: ImageView? = null
-    private var expTitle: TextView? = null
-    private var expArtist: TextView? = null
+    private var expTitle: EmojiTextView? = null
+    private var expArtist: EmojiTextView? = null
+    private var expLyric: EmojiTextView? = null
     private var expWave: NativeEqualizerView? = null
-    private var expElapsed: TextView? = null
+    private var expElapsed: EmojiTextView? = null
     private var expProgress: ProgressBar? = null
-    private var expRemaining: TextView? = null
+    private var expRemaining: EmojiTextView? = null
+    private var expLoveBtn: ImageButton? = null
     private var expPlayBtn: ImageButton? = null
 
     // Notification morph views
-    private var notifSender: TextView? = null
-    private var notifMessage: TextView? = null
+    private var notifSender: EmojiTextView? = null
+    private var notifMessage: EmojiTextView? = null
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
@@ -119,6 +124,8 @@ class NoctyAccessibilityIslandService : AccessibilityService() {
     private var notifClearJob: Job? = null
     private var isExpanded = false
     private var lastCoverUrl: String? = null
+    private var pendingTapRunnable: Runnable? = null
+    private var lastTapUpTimeMs = 0L
     private val imageLoader by lazy { ImageLoader.Builder(this).build() }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
@@ -235,10 +242,11 @@ class NoctyAccessibilityIslandService : AccessibilityService() {
                 setColor(Color.rgb(52, 211, 153))
             }
         }
-        val cTimer = TextView(this).apply {
+        val cTimer = EmojiTextView(this).apply {
             text = "0:00"
             setTextColor(Color.WHITE)
             textSize = 12f
+            setEmojiSize(dp(14), false)
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -290,18 +298,20 @@ class NoctyAccessibilityIslandService : AccessibilityService() {
             }
             setOnClickListener { openMainApp() }
         }
-        val eTitle = TextView(this).apply {
+        val eTitle = EmojiTextView(this).apply {
             text = "NOCTY"
             setTextColor(Color.WHITE)
             textSize = 15f
+            setEmojiSize(dp(16), false)
             typeface = Typeface.DEFAULT_BOLD
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
-        val eArtist = TextView(this).apply {
+        val eArtist = EmojiTextView(this).apply {
             text = "Liquid Glass"
             setTextColor(Color.argb(175, 255, 255, 255))
             textSize = 12.5f
+            setEmojiSize(dp(14), false)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
@@ -315,6 +325,22 @@ class NoctyAccessibilityIslandService : AccessibilityService() {
         topHeader.addView(eTextCol)
         topHeader.addView(eWave)
 
+        val eLyric = EmojiTextView(this).apply {
+            text = ""
+            setTextColor(Color.argb(220, 215, 232, 255))
+            textSize = 11.5f
+            setEmojiSize(dp(13), false)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(8)
+            }
+        }
+
         val progRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -322,11 +348,11 @@ class NoctyAccessibilityIslandService : AccessibilityService() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
-                topMargin = dp(12)
+                topMargin = dp(10)
                 bottomMargin = dp(10)
             }
         }
-        val eElapsed = TextView(this).apply {
+        val eElapsed = EmojiTextView(this).apply {
             text = "0:00"
             setTextColor(Color.argb(170, 255, 255, 255))
             textSize = 11f
@@ -343,7 +369,7 @@ class NoctyAccessibilityIslandService : AccessibilityService() {
                 setColor(Color.argb(50, 255, 255, 255))
             }
         }
-        val eRem = TextView(this).apply {
+        val eRem = EmojiTextView(this).apply {
             text = "-0:00"
             setTextColor(Color.argb(170, 255, 255, 255))
             textSize = 11f
@@ -354,8 +380,16 @@ class NoctyAccessibilityIslandService : AccessibilityService() {
 
         val ctrlRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
+            gravity = Gravity.CENTER_VERTICAL
         }
+        val loveBtn = ImageButton(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+            setBackgroundColor(Color.TRANSPARENT)
+            setImageResource(R.drawable.ic_notif_heart_outline)
+            contentDescription = "Favorite"
+            setOnClickListener { NoctyOverlayStateBridge.requestToggleFavorite() }
+        }
+        val spacerL = View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) }
         val prevBtn = ImageButton(this).apply {
             layoutParams = LinearLayout.LayoutParams(dp(44), dp(40))
             setBackgroundColor(Color.TRANSPARENT)
@@ -365,8 +399,8 @@ class NoctyAccessibilityIslandService : AccessibilityService() {
         }
         val playBtn = ImageButton(this).apply {
             layoutParams = LinearLayout.LayoutParams(dp(52), dp(42)).apply {
-                marginStart = dp(14)
-                marginEnd = dp(14)
+                marginStart = dp(10)
+                marginEnd = dp(10)
             }
             setBackgroundColor(Color.TRANSPARENT)
             setColorFilter(Color.WHITE)
@@ -385,21 +419,37 @@ class NoctyAccessibilityIslandService : AccessibilityService() {
             setImageResource(android.R.drawable.ic_media_ff)
             setOnClickListener { runCatching { mediaController?.seekToNextMediaItem() } }
         }
+        val spacerR = View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) }
+        val openBtn = ImageButton(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+            setBackgroundColor(Color.TRANSPARENT)
+            setColorFilter(Color.argb(200, 255, 255, 255))
+            setImageResource(R.drawable.ic_nocty_notif)
+            contentDescription = "Open Now Playing"
+            setOnClickListener { openMainApp() }
+        }
+        ctrlRow.addView(loveBtn)
+        ctrlRow.addView(spacerL)
         ctrlRow.addView(prevBtn)
         ctrlRow.addView(playBtn)
         ctrlRow.addView(nextBtn)
+        ctrlRow.addView(spacerR)
+        ctrlRow.addView(openBtn)
 
         eCol.addView(topHeader)
+        eCol.addView(eLyric)
         eCol.addView(progRow)
         eCol.addView(ctrlRow)
 
         expArt = eArt
         expTitle = eTitle
         expArtist = eArtist
+        expLyric = eLyric
         expWave = eWave
         expElapsed = eElapsed
         expProgress = eProg
         expRemaining = eRem
+        expLoveBtn = loveBtn
         expPlayBtn = playBtn
         expandedCol = eCol
 
@@ -410,18 +460,20 @@ class NoctyAccessibilityIslandService : AccessibilityService() {
             layoutParams = FrameLayout.LayoutParams(dp(310), ViewGroup.LayoutParams.WRAP_CONTENT)
             setPadding(dp(18), dp(10), dp(18), dp(10))
         }
-        val nSender = TextView(this).apply {
+        val nSender = EmojiTextView(this).apply {
             text = "NOCTY"
             setTextColor(Color.rgb(110, 231, 183))
             textSize = 12f
+            setEmojiSize(dp(14), false)
             typeface = Typeface.DEFAULT_BOLD
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
-        val nMsg = TextView(this).apply {
+        val nMsg = EmojiTextView(this).apply {
             text = ""
             setTextColor(Color.WHITE)
             textSize = 13f
+            setEmojiSize(dp(15), false)
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
         }
@@ -464,12 +516,25 @@ class NoctyAccessibilityIslandService : AccessibilityService() {
                             renderCurrentState()
                         }
                         abs(dx) < dp(16) && abs(dy) < dp(16) -> {
-                            if (NoctyOverlayStateBridge.incomingNotification.value != null) {
-                                NoctyOverlayStateBridge.clearIncomingNotification()
+                            val now = System.currentTimeMillis()
+                            if (now - lastTapUpTimeMs <= 270L) {
+                                pendingTapRunnable?.let { mainHandler.removeCallbacks(it) }
+                                pendingTapRunnable = null
+                                lastTapUpTimeMs = 0L
+                                openMainApp()
                             } else {
-                                isExpanded = !isExpanded
+                                lastTapUpTimeMs = now
+                                val tapRun = Runnable {
+                                    if (NoctyOverlayStateBridge.incomingNotification.value != null) {
+                                        NoctyOverlayStateBridge.clearIncomingNotification()
+                                    } else {
+                                        isExpanded = !isExpanded
+                                    }
+                                    renderCurrentState()
+                                }
+                                pendingTapRunnable = tapRun
+                                mainHandler.postDelayed(tapRun, 255L)
                             }
-                            renderCurrentState()
                         }
                     }
                     true
@@ -490,7 +555,8 @@ class NoctyAccessibilityIslandService : AccessibilityService() {
             renderCurrentState()
             startActivity(
                 Intent(this, MainActivity::class.java).apply {
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    putExtra(NoctyPlaybackService.EXTRA_OPEN_NOW_PLAYING, true)
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
                 }
             )
         }
@@ -577,6 +643,13 @@ class NoctyAccessibilityIslandService : AccessibilityService() {
             expTitle?.text = track.title
             expArtist?.text = track.artist
             expWave?.setPlaying(snap.isPlaying)
+            val lyric = snap.currentLyricLine?.trim()
+            if (!lyric.isNullOrBlank()) {
+                expLyric?.text = lyric
+                expLyric?.visibility = View.VISIBLE
+            } else {
+                expLyric?.visibility = View.GONE
+            }
             val safeDur = snap.durationMs.coerceAtLeast(1_000L)
             val rem = (safeDur - snap.positionMs).coerceAtLeast(0L)
             expElapsed?.text = formatDurationMs(snap.positionMs)
@@ -585,6 +658,12 @@ class NoctyAccessibilityIslandService : AccessibilityService() {
             expPlayBtn?.setImageResource(
                 if (snap.isPlaying) android.R.drawable.ic_media_pause
                 else android.R.drawable.ic_media_play
+            )
+            expLoveBtn?.setImageResource(
+                if (snap.isFavorite) R.drawable.ic_notif_heart_filled else R.drawable.ic_notif_heart_outline
+            )
+            expLoveBtn?.setColorFilter(
+                if (snap.isFavorite) Color.rgb(255, 92, 141) else Color.WHITE
             )
         } else {
             expandedCol?.visibility = View.GONE
@@ -615,6 +694,7 @@ class NoctyAccessibilityIslandService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        pendingTapRunnable?.let { mainHandler.removeCallbacks(it) }
         collectJob?.cancel()
         notifClearJob?.cancel()
         runCatching {

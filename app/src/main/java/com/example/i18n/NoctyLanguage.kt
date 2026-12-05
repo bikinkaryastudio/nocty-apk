@@ -300,12 +300,21 @@ interface NoctyStrings {
     val artworkGlassCardLabel: String
     val artworkFullBleedLabel: String
     val loudnessBoostLabel: String
+    val permPromptTitle: String
+    val permPromptSubtitle: String
+    val permGrantNowButton: String
+    val permLaterButton: String
+    val permStatusAllowedBadge: String
+    val permStatusNeededBadge: String
+    val settingsPermOverlayTitle: String
+    val settingsPermOverlayDesc: String
+    val lockScreenSwipeUnlock: String
 }
 
 object IndonesianStrings : NoctyStrings {
     override val language = NoctyLanguage.INDONESIAN
-    override val loginHeadline = "Rasakan musik\ndalam kaca cair."
-    override val loginSubtitle = "Katalog musik asli, pemutar latar tanpa henti, Equalizer 5-Band, Space ekspresif, dan Nocty Twin."
+    override val loginHeadline = "Rasakan musik dalam kaca cair."
+    override val loginSubtitle = "Katalog musik asli, pemutar latar tanpa henti, Equalizer 5-Band, dan Nocty Twin."
     override val continueWithGoogle = "Lanjutkan dengan Google"
     override val signInWithEmail = "Masuk dengan Email"
     override val continueAsGuest = "Masuk Mode Tamu"
@@ -588,12 +597,21 @@ object IndonesianStrings : NoctyStrings {
     override val artworkGlassCardLabel = "Kotak Kaca"
     override val artworkFullBleedLabel = "Full Bleed"
     override val loudnessBoostLabel = "Loudness Enhancer"
+    override val permPromptTitle = "Aktifkan Izin Penting NOCTY"
+    override val permPromptSubtitle = "Beri izin notifikasi media dan baterai tanpa batas sekali ini saja agar audio latar dan layar kunci berjalan mulus tanpa henti."
+    override val permGrantNowButton = "Izinkan Sekarang"
+    override val permLaterButton = "Nanti Saja"
+    override val permStatusAllowedBadge = "Diizinkan"
+    override val permStatusNeededBadge = "Perlu Izin"
+    override val settingsPermOverlayTitle = "Overlay Dynamic Island Melayang"
+    override val settingsPermOverlayDesc = "Menampilkan kapsul Dynamic Island kaca real-time di atas semua aplikasi."
+    override val lockScreenSwipeUnlock = "Geser ke atas untuk membuka"
 }
 
 object EnglishStrings : NoctyStrings {
     override val language = NoctyLanguage.ENGLISH
-    override val loginHeadline = "Hear music\nin liquid glass."
-    override val loginSubtitle = "Real music catalog, gapless Media3 playback, 5-Band EQ, expressive Space, and Nocty Twin."
+    override val loginHeadline = "Hear music in liquid glass."
+    override val loginSubtitle = "Real music catalog, gapless background playback, 5-Band EQ, and Nocty Twin."
     override val continueWithGoogle = "Continue with Google"
     override val signInWithEmail = "Sign in with Email"
     override val continueAsGuest = "Enter Guest Mode"
@@ -876,6 +894,15 @@ object EnglishStrings : NoctyStrings {
     override val artworkGlassCardLabel = "Glass Card"
     override val artworkFullBleedLabel = "Full Bleed"
     override val loudnessBoostLabel = "Loudness Enhancer"
+    override val permPromptTitle = "Enable Essential NOCTY Permissions"
+    override val permPromptSubtitle = "Allow media notifications and unrestricted battery once so background playback and lock screen controls never stop."
+    override val permGrantNowButton = "Allow Now"
+    override val permLaterButton = "Not Now"
+    override val permStatusAllowedBadge = "Allowed"
+    override val permStatusNeededBadge = "Needs Permission"
+    override val settingsPermOverlayTitle = "Floating Dynamic Island Overlay"
+    override val settingsPermOverlayDesc = "Shows real-time glass Dynamic Island capsule over other apps."
+    override val lockScreenSwipeUnlock = "Swipe up to unlock"
 }
 
 fun stringsFor(language: NoctyLanguage): NoctyStrings =

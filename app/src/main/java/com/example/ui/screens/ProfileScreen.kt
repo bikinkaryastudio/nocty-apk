@@ -111,6 +111,8 @@ import com.example.i18n.LocalNoctyStrings
 import com.example.ui.components.AestheticStickerPickerSheet
 import com.example.ui.components.AnimatedAudioWaveform
 import com.example.ui.components.AppleGlossyStickerBadge
+import com.example.ui.components.IosEmojiInputField
+import com.example.ui.components.IosEmojiText
 import com.example.ui.components.RenderAestheticSticker
 import com.example.ui.theme.NoctyPalette
 import com.example.ui.theme.NoctyTheme
@@ -503,13 +505,9 @@ fun ProfileScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
+                                IosEmojiText(
                                     text = profile.displayName.replace("\n", " "),
-                                    style = MaterialTheme.typography.displayMedium.copy(
-                                        fontSize = 28.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        letterSpacing = (-0.9).sp
-                                    ),
+                                    style = MaterialTheme.typography.displayMedium,
                                     color = Color.White,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -556,7 +554,7 @@ fun ProfileScreen(
                                     .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
                                     .padding(horizontal = 12.dp, vertical = 5.dp)
                             ) {
-                                Text(
+                                IosEmojiText(
                                     text = profile.moodStatus,
                                     style = MaterialTheme.typography.labelMedium,
                                     color = Color.White,
@@ -569,7 +567,7 @@ fun ProfileScreen(
                         Spacer(modifier = Modifier.height(10.dp))
 
                         // 2-Line Clean Bio
-                        Text(
+                        IosEmojiText(
                             text = profile.bio,
                             style = MaterialTheme.typography.bodyMedium,
                             color = Color.White.copy(alpha = 0.86f),
@@ -881,10 +879,10 @@ fun ProfileScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                OutlinedTextField(
+                IosEmojiInputField(
                     value = whisperDraft,
                     onValueChange = { whisperDraft = it },
-                    placeholder = { Text(strings.lyricWhisperPlaceholder) },
+                    placeholder = strings.lyricWhisperPlaceholder,
                     maxLines = 4,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -936,10 +934,10 @@ fun ProfileScreen(
                     style = MaterialTheme.typography.headlineMedium,
                     color = colors.textPrimary
                 )
-                OutlinedTextField(
+                IosEmojiInputField(
                     value = draft,
                     onValueChange = { draft = it },
-                    placeholder = { Text(strings.lyricWhisperPlaceholder) },
+                    placeholder = strings.lyricWhisperPlaceholder,
                     maxLines = 4,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1154,14 +1152,14 @@ private fun FolderTabsAndStackedCards(
                             }
                         }
                         Column {
-                            Text(
+                            IosEmojiText(
                                 text = focusedCard?.title ?: strings.cardSongLabel,
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = Color.White,
                                 maxLines = 1
                             )
-                            Text(
+                            IosEmojiText(
                                 text = focusedCard?.quote ?: focusedCard?.subtitle ?: "tengahmalam",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color.White.copy(alpha = 0.65f),
@@ -1909,7 +1907,7 @@ private fun LyricWhispersSection(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Text(
+                        IosEmojiText(
                             text = whisper.message,
                             style = MaterialTheme.typography.bodyMedium.copy(fontStyle = FontStyle.Italic),
                             color = Color.White.copy(alpha = 0.90f)
@@ -1918,7 +1916,7 @@ private fun LyricWhispersSection(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
+                            IosEmojiText(
                                 text = whisper.senderName,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,

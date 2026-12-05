@@ -81,6 +81,7 @@ class PreferencesRepository(private val context: Context) {
         val PROFILE_BG_BLUR = floatPreferencesKey("profile_bg_blur")
         val PROFILE_BG_DIM = floatPreferencesKey("profile_bg_dim")
         val PROFILE_BG_MONOCHROME = booleanPreferencesKey("profile_bg_monochrome")
+        val HAS_DISMISSED_PERMISSION_PROMPT = booleanPreferencesKey("has_dismissed_permission_prompt")
     }
 
     private val defaultDynamicIslandEnabled: Boolean by lazy {
@@ -118,7 +119,8 @@ class PreferencesRepository(private val context: Context) {
             dynamicIslandMaterial = DynamicIslandMaterial.fromCode(prefs[Keys.DYNAMIC_ISLAND_MATERIAL]),
             dynamicIslandOffsetX = prefs[Keys.DYNAMIC_ISLAND_OFFSET_X] ?: 0,
             lockScreenWidgetEnabled = prefs[Keys.LOCK_SCREEN_WIDGET] ?: true,
-            lockScreenStyle = LockScreenStyle.fromCode(prefs[Keys.LOCK_SCREEN_STYLE])
+            lockScreenStyle = LockScreenStyle.fromCode(prefs[Keys.LOCK_SCREEN_STYLE]),
+            hasDismissedPermissionPrompt = prefs[Keys.HAS_DISMISSED_PERMISSION_PROMPT] ?: false
         )
     }
 
@@ -243,7 +245,8 @@ class PreferencesRepository(private val context: Context) {
                 dynamicIslandMaterial = DynamicIslandMaterial.fromCode(prefs[Keys.DYNAMIC_ISLAND_MATERIAL]),
                 dynamicIslandOffsetX = prefs[Keys.DYNAMIC_ISLAND_OFFSET_X] ?: 0,
                 lockScreenWidgetEnabled = prefs[Keys.LOCK_SCREEN_WIDGET] ?: true,
-                lockScreenStyle = LockScreenStyle.fromCode(prefs[Keys.LOCK_SCREEN_STYLE])
+                lockScreenStyle = LockScreenStyle.fromCode(prefs[Keys.LOCK_SCREEN_STYLE]),
+                hasDismissedPermissionPrompt = prefs[Keys.HAS_DISMISSED_PERMISSION_PROMPT] ?: false
             )
             val updated = transform(current)
             prefs[Keys.SHOW_NOW_PLAYING_FRIENDS] = updated.showNowPlayingToFriends
@@ -275,6 +278,7 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.DYNAMIC_ISLAND_OFFSET_X] = updated.dynamicIslandOffsetX.coerceIn(-64, 64)
             prefs[Keys.LOCK_SCREEN_WIDGET] = updated.lockScreenWidgetEnabled
             prefs[Keys.LOCK_SCREEN_STYLE] = updated.lockScreenStyle.code
+            prefs[Keys.HAS_DISMISSED_PERMISSION_PROMPT] = updated.hasDismissedPermissionPrompt
         }
     }
 

@@ -67,12 +67,15 @@ import com.example.data.model.Track
 import com.example.data.model.UserProfile
 import com.example.i18n.LocalNoctyStrings
 import com.example.i18n.NoctyLanguage
+import com.example.ui.components.Ios26GlassPanel
 import com.example.ui.components.LiquidGlassSurface
 import com.example.ui.components.NoctyCoverArt
 import com.example.ui.components.formatDurationMs
 import com.example.ui.theme.NoctyPalette
 import com.example.ui.theme.NoctyTheme
 import com.example.ui.theme.NoctyThemeMode
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
 import java.util.Calendar
 
 @Composable
@@ -551,72 +554,15 @@ fun SearchOverlayScreen(
     val colors = NoctyTheme.colors
     val isIndonesian = strings.language == NoctyLanguage.INDONESIAN
     val keyboard = LocalSoftwareKeyboardController.current
+    val searchScrollHaze = remember { HazeState() }
 
-    LazyColumn(
-        modifier = modifier
-            .fillMaxSize()
-            .statusBarsPadding(),
-        contentPadding = PaddingValues(bottom = bottomContentPadding)
-    ) {
-        item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = strings.navSearchOrb.replaceFirstChar { it.uppercase() },
-                    style = MaterialTheme.typography.displayMedium,
-                    color = colors.textPrimary
-                )
-                IconButton(
-                    onClick = onClose,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("close_search_button")
-                ) {
-                    Icon(Icons.Rounded.Close, contentDescription = strings.close, tint = colors.textPrimary)
-                }
-            }
-
-            OutlinedTextField(
-                value = query,
-                onValueChange = onQueryChange,
-                placeholder = { Text(strings.searchPlaceholder, color = colors.textSecondary) },
-                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = colors.textSecondary) },
-                trailingIcon = {
-                    if (query.isNotEmpty()) {
-                        IconButton(onClick = { onQueryChange("") }) {
-                            Icon(Icons.Rounded.Close, contentDescription = strings.close, tint = colors.textSecondary)
-                        }
-                    }
-                },
-                singleLine = true,
-                shape = CircleShape,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(
-                    onSearch = {
-                        keyboard?.hide()
-                        onSubmitQuery(query)
-                    }
-                ),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = colors.glassSurface,
-                    unfocusedContainerColor = colors.glassSurface,
-                    focusedBorderColor = colors.textPrimary.copy(alpha = 0.65f),
-                    unfocusedBorderColor = colors.glassBorderMid,
-                    focusedTextColor = colors.textPrimary,
-                    unfocusedTextColor = colors.textPrimary
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .testTag("search_input_field")
-            )
-            Spacer(modifier = Modifier.height(16.dp))
-        }
+    Box(modifier = modifier.fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .hazeSource(searchScrollHaze),
+            contentPadding = PaddingValues(top = 156.dp, bottom = bottomContentPadding)
+        ) {
 
         if (query.isBlank()) {
             if (recentSearches.isNotEmpty()) {
@@ -731,6 +677,84 @@ fun SearchOverlayScreen(
                 }
             }
         }
+        }
+
+        // Sticky Floating Glass Search Header + Input Bar blurring scrolling results underneath
+        Column(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Ios26GlassPanel(
+                hazeState = searchScrollHaze,
+                shape = RoundedCornerShape(28.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = strings.navSearchOrb.replaceFirstChar { it.uppercase() },
+                            style = MaterialTheme.typography.displayMedium,
+                            color = colors.textPrimary
+                        )
+                        IconButton(
+                            onClick = onClose,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("close_search_button")
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = strings.close, tint = colors.textPrimary)
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = onQueryChange,
+                        placeholder = { Text(strings.searchPlaceholder, color = colors.textSecondary) },
+                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = colors.textSecondary) },
+                        trailingIcon = {
+                            if (query.isNotEmpty()) {
+                                IconButton(onClick = { onQueryChange("") }) {
+                                    Icon(Icons.Rounded.Close, contentDescription = strings.close, tint = colors.textSecondary)
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        shape = CircleShape,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(
+                            onSearch = {
+                                keyboard?.hide()
+                                onSubmitQuery(query)
+                            }
+                        ),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = Color.Transparent,
+                            unfocusedContainerColor = Color.Transparent,
+                            focusedBorderColor = colors.textPrimary.copy(alpha = 0.55f),
+                            unfocusedBorderColor = colors.glassBorderMid,
+                            focusedTextColor = colors.textPrimary,
+                            unfocusedTextColor = colors.textPrimary
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("search_input_field")
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -780,7 +804,7 @@ private fun QuickPlayTile(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = track.title,
-                    style = MaterialTheme.typography.labelLarge,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                     color = colors.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis

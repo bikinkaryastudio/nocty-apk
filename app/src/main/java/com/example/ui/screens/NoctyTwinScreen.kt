@@ -94,8 +94,11 @@ import com.example.data.model.UserProfile
 import com.example.i18n.LocalNoctyStrings
 import com.example.i18n.NoctyLanguage
 import com.example.ui.components.AppleGlossyStickerBadge
+import com.example.ui.components.IosEmojiInputField
+import com.example.ui.components.IosEmojiText
 import com.example.ui.components.LiquidGlassSurface
 import com.example.ui.components.NoctyCoverArt
+import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.NoctyPalette
 import com.example.ui.theme.NoctyTheme
 import kotlinx.coroutines.launch
@@ -396,7 +399,7 @@ private fun TwinLobbyContent(
                         Surface(shape = CircleShape, color = colors.pillBackground) {
                             Text(
                                 text = room.code,
-                                style = MaterialTheme.typography.labelMedium,
+                                style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
                                 color = colors.textPrimary,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                             )
@@ -452,7 +455,7 @@ private fun TwinActiveRoomContent(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
+                            IosEmojiText(
                                 text = twinState.roomName,
                                 style = MaterialTheme.typography.headlineMedium,
                                 color = colors.textPrimary,
@@ -481,7 +484,11 @@ private fun TwinActiveRoomContent(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(twinState.roomCode.orEmpty(), style = MaterialTheme.typography.labelMedium, color = colors.textPrimary)
+                                Text(
+                                    twinState.roomCode.orEmpty(),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+                                    color = colors.textPrimary
+                                )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy room code", tint = colors.textSecondary, modifier = Modifier.size(14.dp))
                             }
@@ -706,13 +713,13 @@ private fun TwinActiveRoomContent(
         items(twinState.messages, key = { it.id }) { msg ->
             LiquidGlassSurface(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                    Text(
+                    IosEmojiText(
                         text = msg.senderName,
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
                         color = if (msg.isSystem) colors.textPrimary else colors.textSecondary
                     )
-                    Text(msg.text, style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+                    IosEmojiText(text = msg.text, style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
                 }
             }
         }
@@ -723,12 +730,19 @@ private fun TwinActiveRoomContent(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                OutlinedTextField(
+                IosEmojiInputField(
                     value = chatDraft,
                     onValueChange = { chatDraft = it },
-                    placeholder = { Text(strings.twinChatPlaceholder) },
-                    singleLine = true,
+                    placeholder = strings.twinChatPlaceholder,
+                    maxLines = 1,
                     shape = CircleShape,
+                    imeAction = androidx.compose.ui.text.input.ImeAction.Send,
+                    onImeAction = {
+                        if (chatDraft.isNotBlank()) {
+                            onSendChat(chatDraft)
+                            chatDraft = ""
+                        }
+                    },
                     modifier = Modifier
                         .weight(1f)
                         .testTag("twin_chat_input")

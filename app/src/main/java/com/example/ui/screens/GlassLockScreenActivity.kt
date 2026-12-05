@@ -7,46 +7,56 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -56,12 +66,16 @@ import androidx.media3.session.SessionToken
 import coil3.compose.AsyncImage
 import com.example.R
 import com.example.data.model.LockScreenStyle
+import com.example.i18n.LocalNoctyStrings
+import com.example.i18n.NoctyLanguage
+import com.example.i18n.stringsFor
 import com.example.player.NoctyOverlayStateBridge
 import com.example.player.NoctyPlaybackService
 import com.example.ui.components.FullArtLiveNotificationCard
 import com.example.ui.components.GlassFrostedLockScreenCard
 import com.example.ui.theme.NoctyTheme
 import com.example.ui.theme.NoctyThemeMode
+import com.example.ui.theme.PlusJakartaSansFontFamily
 import com.google.common.util.concurrent.ListenableFuture
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
@@ -69,11 +83,12 @@ import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /**
- * Translucent Liquid Glass Lock Screen Player Card (`showWhenLocked = true`).
- * Supports both Style 1 (Glass Frosted Card) and Style 2 (Full-Art Live Notification)
- * synced directly with Media3 [NoctyPlaybackService].
+ * Translucent iOS 26 Liquid Glass Lock Screen Player Card (`showWhenLocked = true`).
+ * Automatically launched on `ACTION_SCREEN_OFF` when playback is active, supporting
+ * interactive seekbar scrubbing, transport controls, and vertical swipe-up to unlock.
  */
 class GlassLockScreenActivity : ComponentActivity() {
 
@@ -105,28 +120,36 @@ class GlassLockScreenActivity : ComponentActivity() {
         }
 
         setContent {
-            NoctyTheme(themeMode = NoctyThemeMode.DARK) {
-                val snapshot by NoctyOverlayStateBridge.snapshot.collectAsStateWithLifecycle()
-                val islandConfig by NoctyOverlayStateBridge.islandConfig.collectAsStateWithLifecycle()
-                GlassLockScreenContent(
-                    style = islandConfig.lockScreenStyle,
-                    title = snapshot.track?.title ?: "NOCTY Ready",
-                    artist = snapshot.track?.artist ?: "Putar musik di NOCTY",
-                    coverUrl = snapshot.track?.coverUrl,
-                    isPlaying = snapshot.isPlaying,
-                    positionMs = snapshot.positionMs,
-                    durationMs = snapshot.durationMs.coerceAtLeast(1_000L),
-                    isLiked = snapshot.track?.isFavorite ?: true,
-                    onTogglePlayPause = {
-                        runCatching {
-                            val c = mediaController ?: return@runCatching
-                            if (c.isPlaying) c.pause() else c.play()
-                        }
-                    },
-                    onSkipPrevious = { runCatching { mediaController?.seekToPreviousMediaItem() } },
-                    onSkipNext = { runCatching { mediaController?.seekToNextMediaItem() } },
-                    onUnlock = { finish() }
-                )
+            val strings = remember {
+                val lang = if (Locale.getDefault().language == "en") NoctyLanguage.ENGLISH else NoctyLanguage.INDONESIAN
+                stringsFor(lang)
+            }
+            CompositionLocalProvider(LocalNoctyStrings provides strings) {
+                NoctyTheme(themeMode = NoctyThemeMode.DARK) {
+                    val snapshot by NoctyOverlayStateBridge.snapshot.collectAsStateWithLifecycle()
+                    val islandConfig by NoctyOverlayStateBridge.islandConfig.collectAsStateWithLifecycle()
+                    GlassLockScreenContent(
+                        style = islandConfig.lockScreenStyle,
+                        title = snapshot.track?.title ?: "NOCTY Ready",
+                        artist = snapshot.track?.artist ?: "Putar musik di NOCTY",
+                        coverUrl = snapshot.track?.coverUrl,
+                        isPlaying = snapshot.isPlaying,
+                        positionMs = snapshot.positionMs,
+                        durationMs = snapshot.durationMs.coerceAtLeast(1_000L),
+                        isLiked = snapshot.track?.isFavorite ?: snapshot.isFavorite,
+                        onTogglePlayPause = {
+                            runCatching {
+                                val c = mediaController ?: return@runCatching
+                                if (c.isPlaying) c.pause() else c.play()
+                            }
+                        },
+                        onSkipPrevious = { runCatching { mediaController?.seekToPreviousMediaItem() } },
+                        onSkipNext = { runCatching { mediaController?.seekToNextMediaItem() } },
+                        onSeekTo = { targetMs -> runCatching { mediaController?.seekTo(targetMs) } },
+                        onToggleLike = { NoctyOverlayStateBridge.requestToggleFavorite() },
+                        onUnlock = { finish() }
+                    )
+                }
             }
         }
     }
@@ -150,15 +173,25 @@ private fun GlassLockScreenContent(
     onTogglePlayPause: () -> Unit,
     onSkipPrevious: () -> Unit,
     onSkipNext: () -> Unit,
+    onSeekTo: (Long) -> Unit,
+    onToggleLike: () -> Unit,
     onUnlock: () -> Unit
 ) {
+    val strings = LocalNoctyStrings.current
     var clockStr by remember { mutableStateOf("23:00") }
     var dateStr by remember { mutableStateOf("NOCTY") }
-    var likedLocal by remember(isLiked) { mutableStateOf(isLiked) }
     val bgHaze = remember { HazeState() }
     val monochromeFilter = remember {
         ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0.25f) })
     }
+
+    var rawDragY by remember { mutableFloatStateOf(0f) }
+    val animatedDragY by animateFloatAsState(
+        targetValue = rawDragY,
+        animationSpec = spring(dampingRatio = 0.84f, stiffness = 420f),
+        label = "lockScreenSwipeOffset"
+    )
+    val contentAlpha = (1f + animatedDragY / 420f).coerceIn(0.25f, 1f)
 
     LaunchedEffect(Unit) {
         val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
@@ -175,6 +208,22 @@ private fun GlassLockScreenContent(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .pointerInput(Unit) {
+                detectVerticalDragGestures(
+                    onVerticalDrag = { _, dragAmount ->
+                        rawDragY = (rawDragY + dragAmount).coerceIn(-460f, 0f)
+                    },
+                    onDragEnd = {
+                        if (rawDragY < -140f) {
+                            onUnlock()
+                        } else {
+                            rawDragY = 0f
+                        }
+                    },
+                    onDragCancel = { rawDragY = 0f }
+                )
+            }
+            .testTag("glass_lock_screen_root")
     ) {
         Box(
             modifier = Modifier
@@ -219,7 +268,9 @@ private fun GlassLockScreenContent(
                 .navigationBarsPadding()
                 .padding(horizontal = 24.dp, vertical = 28.dp)
                 .widthIn(max = 460.dp)
-                .align(Alignment.Center),
+                .align(Alignment.Center)
+                .offset { IntOffset(0, animatedDragY.roundToInt()) }
+                .alpha(contentAlpha),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
@@ -233,11 +284,13 @@ private fun GlassLockScreenContent(
                 Text(
                     text = clockStr,
                     style = MaterialTheme.typography.displayLarge.copy(
-                        fontSize = 68.sp,
-                        lineHeight = 74.sp,
+                        fontFamily = PlusJakartaSansFontFamily,
+                        fontSize = 70.sp,
+                        lineHeight = 76.sp,
+                        letterSpacing = (-1.4).sp,
                         fontFeatureSettings = "tnum"
                     ),
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.ExtraBold,
                     color = Color.White
                 )
             }
@@ -250,11 +303,12 @@ private fun GlassLockScreenContent(
                     isPlaying = isPlaying,
                     positionMs = positionMs,
                     durationMs = durationMs,
-                    isLiked = likedLocal,
+                    isLiked = isLiked,
                     onTogglePlayPause = onTogglePlayPause,
                     onSkipPrevious = onSkipPrevious,
                     onSkipNext = onSkipNext,
-                    onToggleLike = { likedLocal = !likedLocal }
+                    onToggleLike = onToggleLike,
+                    onSeekTo = onSeekTo
                 )
             } else {
                 GlassFrostedLockScreenCard(
@@ -267,7 +321,8 @@ private fun GlassLockScreenContent(
                     hazeState = bgHaze,
                     onTogglePlayPause = onTogglePlayPause,
                     onSkipPrevious = onSkipPrevious,
-                    onSkipNext = onSkipNext
+                    onSkipNext = onSkipNext,
+                    onSeekTo = onSeekTo
                 )
             }
 
@@ -278,15 +333,17 @@ private fun GlassLockScreenContent(
                 modifier = Modifier
                     .clip(CircleShape)
                     .clickable(onClick = onUnlock)
+                    .testTag("lock_screen_unlock_pill")
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Rounded.LockOpen, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.LockOpen, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                     Text(
-                        text = "Buka NOCTY",
+                        text = strings.lockScreenSwipeUnlock,
                         style = MaterialTheme.typography.labelLarge,
                         color = Color.White
                     )

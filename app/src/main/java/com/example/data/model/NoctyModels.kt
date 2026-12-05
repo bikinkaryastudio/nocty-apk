@@ -269,7 +269,8 @@ data class NoctySettingsState(
     val dynamicIslandMaterial: DynamicIslandMaterial = DynamicIslandMaterial.OLED_BLACK,
     val dynamicIslandOffsetX: Int = 0,
     val lockScreenWidgetEnabled: Boolean = true,
-    val lockScreenStyle: LockScreenStyle = LockScreenStyle.GLASS_FROSTED
+    val lockScreenStyle: LockScreenStyle = LockScreenStyle.GLASS_FROSTED,
+    val hasDismissedPermissionPrompt: Boolean = false
 )
 
 sealed interface AuthState {

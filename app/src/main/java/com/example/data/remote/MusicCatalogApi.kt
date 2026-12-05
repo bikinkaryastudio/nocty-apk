@@ -320,47 +320,78 @@ class MusicCatalogApi {
             )
         }
 
-        // Tier 3A (Auvalys 5.0.0 Core Engine): visitorData -> WEB_REMIX Search -> VISIONOS / IOS_PRODUCER Player
-        val auvalysResult = runCatching { resolveViaAuvalysYouTubeInnerTube(track, quality) }.getOrNull()
-        if (auvalysResult != null && !auvalysResult.url.isNullOrBlank()) {
-            val resolved = auvalysResult.copy(
-                isFullStream = true,
-                tier = AudioStreamTier.TIER3_FULL_STREAM
-            )
-            streamCache.put(cacheKey, resolved)
-            return@withContext resolved
-        }
+        // Collect multi-source stream candidates (InnerTube native -> Piped/Invidious -> JioSaavn)
+        coroutineScope {
+            val innerTubeDeferred = async {
+                runCatching { resolveAllViaYouTubeAndProxies(track, quality) }.getOrElse { emptyList() }
+            }
+            val saavnDeferred = async {
+                runCatching { resolveViaJioSaavn(track, quality) }.getOrNull()
+            }
 
-        // Tier 3B: JioSaavn Full-Track API (320kbps / 160kbps .mp4 / .m4a full-length)
-        val saavnResult = runCatching { resolveViaJioSaavn(track, quality) }.getOrNull()
-        if (saavnResult != null && !saavnResult.url.isNullOrBlank()) {
-            val resolved = saavnResult.copy(
-                isFullStream = true,
-                tier = AudioStreamTier.TIER3_FULL_STREAM
-            )
-            streamCache.put(cacheKey, resolved)
-            return@withContext resolved
-        }
+            val allCandidates = mutableListOf<StreamCandidate>()
+            allCandidates += innerTubeDeferred.await()
 
-        // Tier 3C: Piped Full-Audio Stream (audio/mp4 / audio/webm)
-        val pipedResult = runCatching { resolveViaPiped(track, quality) }.getOrNull()
-        if (pipedResult != null && !pipedResult.url.isNullOrBlank()) {
-            val resolved = pipedResult.copy(
-                isFullStream = true,
-                tier = AudioStreamTier.TIER3_FULL_STREAM
-            )
-            streamCache.put(cacheKey, resolved)
-            return@withContext resolved
-        }
+            val saavn = saavnDeferred.await()
+            if (saavn != null && !saavn.url.isNullOrBlank()) {
+                allCandidates += StreamCandidate(
+                    url = saavn.url,
+                    userAgent = saavn.userAgent ?: "NOCTY-Android/5.0",
+                    useBrowserReferer = false,
+                    bitrateKbps = saavn.bitrateKbps,
+                    codec = saavn.codec,
+                    sampleRateHz = saavn.sampleRateHz,
+                    durationMs = saavn.durationMs,
+                    sourceLabel = "JioSaavn"
+                )
+            }
 
-        // Never fall back to 30-second iTunes previews
-        ResolvedStream(
-            url = null,
-            isFullStream = false,
-            durationMs = track.durationMs,
-            tier = AudioStreamTier.TIER3_FULL_STREAM,
-            bitrateKbps = 0
-        )
+            if (allCandidates.isEmpty()) {
+                val pipedResult = runCatching { resolveViaPiped(track, quality) }.getOrNull()
+                if (pipedResult != null && !pipedResult.url.isNullOrBlank()) {
+                    allCandidates += StreamCandidate(
+                        url = pipedResult.url,
+                        userAgent = pipedResult.userAgent ?: "NOCTY-Android/5.0",
+                        useBrowserReferer = false,
+                        bitrateKbps = pipedResult.bitrateKbps,
+                        codec = pipedResult.codec,
+                        sampleRateHz = pipedResult.sampleRateHz,
+                        durationMs = pipedResult.durationMs,
+                        sourceLabel = "Piped"
+                    )
+                }
+            }
+
+            val distinctCandidates = allCandidates
+                .filter { it.url.startsWith("https://") }
+                .distinctBy { it.url }
+
+            val primary = distinctCandidates.firstOrNull()
+            if (primary != null) {
+                val resolved = ResolvedStream(
+                    url = primary.url,
+                    isFullStream = true,
+                    durationMs = primary.durationMs.takeIf { it > 30_000L } ?: track.durationMs,
+                    tier = AudioStreamTier.TIER3_FULL_STREAM,
+                    bitrateKbps = primary.bitrateKbps,
+                    codec = primary.codec,
+                    sampleRateHz = primary.sampleRateHz,
+                    userAgent = primary.userAgent,
+                    useBrowserReferer = primary.useBrowserReferer,
+                    fallbackCandidates = distinctCandidates
+                )
+                streamCache.put(cacheKey, resolved)
+                return@coroutineScope resolved
+            }
+
+            ResolvedStream(
+                url = null,
+                isFullStream = false,
+                durationMs = track.durationMs,
+                tier = AudioStreamTier.TIER3_FULL_STREAM,
+                bitrateKbps = 0
+            )
+        }
     }
 
     suspend fun resolveMvStreams(track: Track): List<MvStreamCandidate> = withContext(Dispatchers.IO) {
@@ -676,32 +707,11 @@ class MusicCatalogApi {
         val headerClientName: String,
         val headerClientVersion: String,
         val androidSdkVersion: Int? = null,
-        val thirdPartyEmbedUrl: String? = null
+        val thirdPartyEmbedUrl: String? = null,
+        val useBrowserReferer: Boolean = false
     )
 
     private val auvalysPlayerProfiles = listOf(
-        AuvalysPlayerClientProfile(
-            clientName = "VISIONOS",
-            clientVersion = "1.02",
-            deviceMake = "Apple",
-            deviceModel = "RealityDevice17,1",
-            osName = "visionOS",
-            osVersion = "26.5.23O471",
-            userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
-            headerClientName = "101",
-            headerClientVersion = "1.02"
-        ),
-        AuvalysPlayerClientProfile(
-            clientName = "IOS_PRODUCER",
-            clientVersion = "0.147.945",
-            deviceMake = "Apple",
-            deviceModel = "iPhone16,2",
-            osName = "iPhone",
-            osVersion = "18.3.2.22D82",
-            userAgent = "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
-            headerClientName = "92",
-            headerClientVersion = "0.147.945"
-        ),
         AuvalysPlayerClientProfile(
             clientName = "ANDROID_VR",
             clientVersion = "1.60.19",
@@ -712,7 +722,45 @@ class MusicCatalogApi {
             userAgent = "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
             headerClientName = "28",
             headerClientVersion = "1.60.19",
-            androidSdkVersion = 32
+            androidSdkVersion = 32,
+            useBrowserReferer = false
+        ),
+        AuvalysPlayerClientProfile(
+            clientName = "IOS_PRODUCER",
+            clientVersion = "0.147.945",
+            deviceMake = "Apple",
+            deviceModel = "iPhone16,2",
+            osName = "iPhone",
+            osVersion = "18.3.2.22D82",
+            userAgent = "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+            headerClientName = "92",
+            headerClientVersion = "0.147.945",
+            useBrowserReferer = false
+        ),
+        AuvalysPlayerClientProfile(
+            clientName = "ANDROID_TESTSUITE",
+            clientVersion = "1.9",
+            deviceMake = "Google",
+            deviceModel = "Pixel 8 Pro",
+            osName = "Android",
+            osVersion = "14",
+            userAgent = "com.google.android.youtube/1.9 (Linux; U; Android 14; Pixel 8 Pro) gzip",
+            headerClientName = "30",
+            headerClientVersion = "1.9",
+            androidSdkVersion = 34,
+            useBrowserReferer = false
+        ),
+        AuvalysPlayerClientProfile(
+            clientName = "VISIONOS",
+            clientVersion = "1.02",
+            deviceMake = "Apple",
+            deviceModel = "RealityDevice17,1",
+            osName = "visionOS",
+            osVersion = "26.5.23O471",
+            userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+            headerClientName = "101",
+            headerClientVersion = "1.02",
+            useBrowserReferer = true
         ),
         AuvalysPlayerClientProfile(
             clientName = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
@@ -724,7 +772,8 @@ class MusicCatalogApi {
             userAgent = "Mozilla/5.0 (SMART-TV; Linux; Tizen 6.5) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/94.0.4606.31 TV Safari/537.36",
             headerClientName = "85",
             headerClientVersion = "2.0",
-            thirdPartyEmbedUrl = "https://www.youtube.com/"
+            thirdPartyEmbedUrl = "https://www.youtube.com/",
+            useBrowserReferer = true
         )
     )
 
@@ -989,37 +1038,191 @@ class MusicCatalogApi {
         return sb.toString()
     }
 
-    private suspend fun resolveViaAuvalysYouTubeInnerTube(
+    private suspend fun resolveAllViaYouTubeAndProxies(
         track: Track,
         quality: AudioQuality
-    ): ResolvedStream? = withContext(Dispatchers.IO) {
+    ): List<StreamCandidate> = withContext(Dispatchers.IO) {
         runCatching {
             val visitorData = fetchYouTubeVisitorData()
             val videoIds = searchYouTubeMusicWebRemix(track, visitorData).ifEmpty {
                 listOfNotNull(findVideoIdViaPipedOrInvidious(track, suffix = "official audio"))
             }
-            if (videoIds.isEmpty()) return@runCatching null
+            if (videoIds.isEmpty()) return@runCatching emptyList()
 
-            for ((idx, videoId) in videoIds.withIndex()) {
+            val collected = mutableListOf<StreamCandidate>()
+            for ((idx, videoId) in videoIds.take(3).withIndex()) {
                 val allowSoftMismatch = idx == videoIds.lastIndex
-                for (profile in auvalysPlayerProfiles) {
-                    val stream = runCatching {
-                        fetchPlayerStreamWithProfile(
-                            track = track,
-                            videoId = videoId,
-                            profile = profile,
-                            quality = quality,
-                            visitorData = visitorData,
-                            allowDurationToleranceFallback = allowSoftMismatch
+                // Query priority native clients in parallel first for low latency + multi-candidate resilience
+                val parallelResults = coroutineScope {
+                    auvalysPlayerProfiles.take(3).map { profile ->
+                        async {
+                            runCatching {
+                                fetchPlayerStreamWithProfile(
+                                    track = track,
+                                    videoId = videoId,
+                                    profile = profile,
+                                    quality = quality,
+                                    visitorData = visitorData,
+                                    allowDurationToleranceFallback = allowSoftMismatch
+                                )
+                            }.getOrNull()
+                        }
+                    }.mapNotNull { it.await() }
+                }
+                parallelResults.forEach { res ->
+                    val u = res.url
+                    if (!u.isNullOrBlank()) {
+                        collected += StreamCandidate(
+                            url = u,
+                            userAgent = res.userAgent,
+                            useBrowserReferer = res.useBrowserReferer,
+                            bitrateKbps = res.bitrateKbps,
+                            codec = res.codec,
+                            sampleRateHz = res.sampleRateHz,
+                            durationMs = res.durationMs,
+                            sourceLabel = "InnerTube"
                         )
-                    }.getOrNull()
-                    if (stream != null && !stream.url.isNullOrBlank()) {
-                        return@runCatching stream
+                    }
+                    collected += res.fallbackCandidates
+                }
+
+                if (collected.size < 2) {
+                    for (profile in auvalysPlayerProfiles.drop(3)) {
+                        val stream = runCatching {
+                            fetchPlayerStreamWithProfile(
+                                track = track,
+                                videoId = videoId,
+                                profile = profile,
+                                quality = quality,
+                                visitorData = visitorData,
+                                allowDurationToleranceFallback = allowSoftMismatch
+                            )
+                        }.getOrNull()
+                        val u = stream?.url
+                        if (stream != null && !u.isNullOrBlank()) {
+                            collected += StreamCandidate(
+                                url = u,
+                                userAgent = stream.userAgent,
+                                useBrowserReferer = stream.useBrowserReferer,
+                                bitrateKbps = stream.bitrateKbps,
+                                codec = stream.codec,
+                                sampleRateHz = stream.sampleRateHz,
+                                durationMs = stream.durationMs,
+                                sourceLabel = profile.clientName
+                            )
+                            collected += stream.fallbackCandidates
+                        }
                     }
                 }
+
+                // Also append direct proxy candidates from Piped & Invidious for this videoId
+                if (collected.size < 3 || idx == 0) {
+                    collected += fetchPipedAndInvidiousStreamsByVideoId(videoId, track, quality)
+                }
+
+                if (collected.size >= 3) break
             }
-            null
-        }.getOrNull()
+            collected.distinctBy { it.url }
+        }.getOrElse { emptyList() }
+    }
+
+    private suspend fun fetchPipedAndInvidiousStreamsByVideoId(
+        videoId: String,
+        track: Track,
+        quality: AudioQuality
+    ): List<StreamCandidate> = withContext(Dispatchers.IO) {
+        val out = mutableListOf<StreamCandidate>()
+        val pipedMirrors = listOf(
+            "https://pipedapi.kavin.rocks",
+            "https://pipedapi.adminforge.de",
+            "https://api.piped.private.coffee"
+        )
+        for (base in pipedMirrors) {
+            if (out.size >= 2) break
+            runCatching {
+                val resp = audioStreamService.getByUrl("$base/streams/$videoId")
+                if (!resp.isSuccessful) return@runCatching
+                val body = resp.body()?.string() ?: return@runCatching
+                val root = NoctyHttp.json.parseToJsonElement(body).asObj() ?: return@runCatching
+                val durSec = root["duration"].asLongOrNull() ?: 0L
+                val durMs = if (durSec > 30L) durSec * 1000L else track.durationMs
+                val audioStreams = root["audioStreams"].asArr() ?: return@runCatching
+                val parsed = audioStreams.mapNotNull { st ->
+                    val obj = st.asObj() ?: return@mapNotNull null
+                    val mime = obj["mimeType"].asStr().orEmpty().lowercase()
+                    val url = obj["url"].asStr().forceHttps() ?: return@mapNotNull null
+                    if (!url.startsWith("https://")) return@mapNotNull null
+                    if (!mime.contains("audio/mp4") && !mime.contains("audio/webm")) return@mapNotNull null
+                    val bitrate = obj["bitrate"].asIntOrNull() ?: 128_000
+                    val codec = if (mime.contains("webm") || mime.contains("opus")) "OPUS" else "AAC"
+                    val rate = if (codec == "OPUS") 48000 else 44100
+                    StreamCandidate(
+                        url = url,
+                        userAgent = "NOCTY-Android/5.0",
+                        useBrowserReferer = false,
+                        bitrateKbps = (bitrate / 1000).coerceIn(48, 320),
+                        codec = codec,
+                        sampleRateHz = rate,
+                        durationMs = durMs,
+                        sourceLabel = "Piped"
+                    )
+                }.sortedBy {
+                    when (quality) {
+                        AudioQuality.STANDARD -> it.bitrateKbps
+                        AudioQuality.HIGH -> kotlin.math.abs(it.bitrateKbps - 160)
+                        AudioQuality.LOSSLESS -> -it.bitrateKbps
+                    }
+                }
+                parsed.firstOrNull()?.let { out += it }
+            }
+        }
+
+        val invidiousMirrors = listOf(
+            "https://inv.nadeko.net",
+            "https://invidious.nerdvpn.de"
+        )
+        for (inst in invidiousMirrors) {
+            if (out.size >= 3) break
+            runCatching {
+                val resp = audioStreamService.getByUrl("$inst/api/v1/videos/$videoId")
+                if (!resp.isSuccessful) return@runCatching
+                val body = resp.body()?.string() ?: return@runCatching
+                val root = NoctyHttp.json.parseToJsonElement(body).asObj() ?: return@runCatching
+                val durSec = root["lengthSeconds"].asLongOrNull() ?: 0L
+                val durMs = if (durSec > 30L) durSec * 1000L else track.durationMs
+                val adaptive = root["adaptiveFormats"].asArr() ?: return@runCatching
+                val parsed = adaptive.mapNotNull { el ->
+                    val obj = el.asObj() ?: return@mapNotNull null
+                    val type = obj["type"].asStr().orEmpty().lowercase()
+                    if (!type.startsWith("audio/")) return@mapNotNull null
+                    val url = obj["url"].asStr().forceHttps() ?: return@mapNotNull null
+                    if (!url.startsWith("https://")) return@mapNotNull null
+                    val bitrate = obj["bitrate"].asStr()?.toIntOrNull()
+                        ?: obj["bitrate"].asIntOrNull()
+                        ?: 128_000
+                    val codec = if (type.contains("opus") || type.contains("webm")) "OPUS" else "AAC"
+                    val rate = if (codec == "OPUS") 48000 else 44100
+                    StreamCandidate(
+                        url = url,
+                        userAgent = "NOCTY-Android/5.0",
+                        useBrowserReferer = false,
+                        bitrateKbps = (bitrate / 1000).coerceIn(48, 320),
+                        codec = codec,
+                        sampleRateHz = rate,
+                        durationMs = durMs,
+                        sourceLabel = "Invidious"
+                    )
+                }.sortedBy {
+                    when (quality) {
+                        AudioQuality.STANDARD -> it.bitrateKbps
+                        AudioQuality.HIGH -> kotlin.math.abs(it.bitrateKbps - 160)
+                        AudioQuality.LOSSLESS -> -it.bitrateKbps
+                    }
+                }
+                parsed.firstOrNull()?.let { out += it }
+            }
+        }
+        out
     }
 
     private suspend fun fetchPlayerStreamWithProfile(
@@ -1061,8 +1264,11 @@ class MusicCatalogApi {
                 .header("User-Agent", profile.userAgent)
                 .header("X-YouTube-Client-Name", profile.headerClientName)
                 .header("X-YouTube-Client-Version", profile.headerClientVersion)
-                .header("Origin", "https://www.youtube.com")
-                .header("Referer", profile.thirdPartyEmbedUrl ?: "https://www.youtube.com/")
+            if (profile.useBrowserReferer) {
+                reqBuilder
+                    .header("Origin", "https://www.youtube.com")
+                    .header("Referer", profile.thirdPartyEmbedUrl ?: "https://www.youtube.com/")
+            }
             if (!visitorData.isNullOrBlank()) {
                 reqBuilder.header("X-Goog-Visitor-Id", visitorData)
             }
@@ -1118,11 +1324,12 @@ class MusicCatalogApi {
                 val itag: Int,
                 val codec: String,
                 val sampleRateHz: Int,
-                val durationMs: Long
+                val durationMs: Long,
+                val contentLengthBytes: Long
             )
 
             val adaptive = streaming["adaptiveFormats"].asArr()
-            val validAdaptive = adaptive?.mapNotNull { el ->
+            val allValidAdaptive = adaptive?.mapNotNull { el ->
                 runCatching {
                     val obj = el.asObj() ?: return@mapNotNull null
                     val mime = obj["mimeType"].asStr().orEmpty().lowercase()
@@ -1142,26 +1349,38 @@ class MusicCatalogApi {
                     val durMs = obj["approxDurationMs"].asStr()?.toLongOrNull()
                         ?: videoDetailsDurMs
                         ?: track.durationMs
+                    val contentLen = obj["contentLength"].asStr()?.toLongOrNull()
+                        ?: obj["contentLength"].asLongOrNull()
+                        ?: 0L
                     AdaptiveCandidate(
                         url = url,
                         bitrateBps = bitrate,
                         itag = itag,
                         codec = codec,
                         sampleRateHz = sampleRate,
-                        durationMs = durMs
+                        durationMs = durMs,
+                        contentLengthBytes = contentLen
                     )
                 }.getOrNull()
             }.orEmpty()
 
+            // Prefer formats that report a valid positive contentLength so 256 KB range chunking works reliably
+            val validAdaptive = allValidAdaptive
+                .filter { it.contentLengthBytes > 0L }
+                .ifEmpty { allValidAdaptive }
+
             val pickedAdaptive = when (quality) {
-                AudioQuality.STANDARD -> validAdaptive.minByOrNull { it.bitrateBps }
-                AudioQuality.HIGH -> validAdaptive.minByOrNull {
-                    kotlin.math.abs(it.bitrateBps - 160_000) - (if (it.codec == "OPUS") 6_000 else 0)
-                }
+                AudioQuality.STANDARD -> validAdaptive.firstOrNull { it.itag == 140 }
+                    ?: validAdaptive.minByOrNull { it.bitrateBps }
+                AudioQuality.HIGH -> validAdaptive.firstOrNull { it.itag == 251 }
+                    ?: validAdaptive.firstOrNull { it.itag == 140 }
+                    ?: validAdaptive.minByOrNull {
+                        kotlin.math.abs(it.bitrateBps - 160_000) - (if (it.codec == "OPUS") 6_000 else 0)
+                    }
                 AudioQuality.LOSSLESS -> validAdaptive.maxByOrNull {
                     val hifiTagBonus = when (it.itag) {
-                        251, 141 -> 12_000
-                        140 -> 6_000
+                        251, 141 -> 24_000
+                        140 -> 16_000
                         else -> 0
                     }
                     it.bitrateBps + hifiTagBonus
@@ -1170,6 +1389,28 @@ class MusicCatalogApi {
 
             if (pickedAdaptive != null) {
                 val kbps = (pickedAdaptive.bitrateBps / 1000).coerceIn(48, 320)
+                val extras = validAdaptive
+                    .filter { it.url != pickedAdaptive.url }
+                    .sortedByDescending {
+                        when (it.itag) {
+                            140 -> 300
+                            251 -> 260
+                            else -> 0
+                        } + (if (it.contentLengthBytes > 0L) 100 else 0)
+                    }
+                    .take(2)
+                    .map { alt ->
+                        StreamCandidate(
+                            url = alt.url,
+                            userAgent = profile.userAgent,
+                            useBrowserReferer = profile.useBrowserReferer,
+                            bitrateKbps = (alt.bitrateBps / 1000).coerceIn(48, 320),
+                            codec = alt.codec,
+                            sampleRateHz = alt.sampleRateHz,
+                            durationMs = alt.durationMs.takeIf { it > 45_000L } ?: videoDetailsDurMs ?: track.durationMs,
+                            sourceLabel = profile.clientName
+                        )
+                    }
                 Log.d(
                     TAG_AUDIO,
                     "client=${profile.clientName} videoId=$videoId quality=${quality.code} selected ${pickedAdaptive.codec} ${kbps}kbps ${pickedAdaptive.sampleRateHz}Hz"
@@ -1184,7 +1425,9 @@ class MusicCatalogApi {
                     bitrateKbps = kbps,
                     codec = pickedAdaptive.codec,
                     sampleRateHz = pickedAdaptive.sampleRateHz,
-                    userAgent = profile.userAgent
+                    userAgent = profile.userAgent,
+                    useBrowserReferer = profile.useBrowserReferer,
+                    fallbackCandidates = extras
                 )
             }
 
@@ -1227,7 +1470,8 @@ class MusicCatalogApi {
                 bitrateKbps = pickedProgressive.third.first,
                 codec = "AAC",
                 sampleRateHz = 44100,
-                userAgent = profile.userAgent
+                userAgent = profile.userAgent,
+                useBrowserReferer = profile.useBrowserReferer
             )
         }.onFailure { err ->
             Log.w(TAG_AUDIO, "client=${profile.clientName} videoId=$videoId exception=${err.message}")
@@ -1494,6 +1738,17 @@ private fun JsonElement?.asLongOrNull(): Long? = (this as? JsonPrimitive)?.longO
 
 private fun JsonElement?.asBoolOrNull(): Boolean? = (this as? JsonPrimitive)?.booleanOrNull
 
+data class StreamCandidate(
+    val url: String,
+    val userAgent: String? = null,
+    val useBrowserReferer: Boolean = false,
+    val bitrateKbps: Int = 160,
+    val codec: String = "AAC",
+    val sampleRateHz: Int = 44100,
+    val durationMs: Long = 0L,
+    val sourceLabel: String = "InnerTube"
+)
+
 data class ResolvedStream(
     val url: String?,
     val isFullStream: Boolean = true,
@@ -1502,7 +1757,9 @@ data class ResolvedStream(
     val bitrateKbps: Int = 160,
     val codec: String = "AAC",
     val sampleRateHz: Int = 44100,
-    val userAgent: String? = null
+    val userAgent: String? = null,
+    val useBrowserReferer: Boolean = false,
+    val fallbackCandidates: List<StreamCandidate> = emptyList()
 ) {
     val resolvedUserAgent: String? get() = userAgent
 }

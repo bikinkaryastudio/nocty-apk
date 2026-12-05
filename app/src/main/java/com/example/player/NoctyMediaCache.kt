@@ -22,27 +22,41 @@ import java.io.FileOutputStream
 
 import java.util.concurrent.ConcurrentHashMap
 
+data class StreamHeaderPolicy(
+    val userAgent: String,
+    val useBrowserReferer: Boolean
+)
+
 object NoctyStreamHeaderBridge {
     @Volatile
-    var activeUserAgent: String? = null
+    var activePolicy: StreamHeaderPolicy = StreamHeaderPolicy(
+        userAgent = "NOCTY-Android/5.0",
+        useBrowserReferer = false
+    )
 
-    private val urlUserAgents = ConcurrentHashMap<String, String>()
+    private val urlPolicies = ConcurrentHashMap<String, StreamHeaderPolicy>()
 
-    fun rememberForUrl(url: String?, userAgent: String?) {
-        val cleanUa = userAgent?.trim()?.takeIf { it.isNotBlank() }
-        if (cleanUa != null) {
-            activeUserAgent = cleanUa
-            if (!url.isNullOrBlank()) {
-                urlUserAgents[url] = cleanUa
-            }
+    fun rememberForUrl(
+        url: String?,
+        userAgent: String?,
+        useBrowserReferer: Boolean = false
+    ) {
+        val cleanUa = userAgent?.trim()?.takeIf { it.isNotBlank() } ?: "NOCTY-Android/5.0"
+        val policy = StreamHeaderPolicy(
+            userAgent = cleanUa,
+            useBrowserReferer = useBrowserReferer
+        )
+        activePolicy = policy
+        if (!url.isNullOrBlank()) {
+            urlPolicies[url] = policy
         }
     }
 
-    fun resolveUserAgent(url: String?): String {
+    fun resolvePolicy(url: String?): StreamHeaderPolicy {
         if (!url.isNullOrBlank()) {
-            urlUserAgents[url]?.let { return it }
+            urlPolicies[url]?.let { return it }
         }
-        return activeUserAgent ?: "NOCTY-Android/5.0"
+        return activePolicy
     }
 }
 
@@ -71,12 +85,31 @@ object NoctyMediaCache {
         }
     }
 
+    fun evictCachedUrl(context: Context, url: String?) {
+        if (url.isNullOrBlank()) return
+        runCatching {
+            val cache = getSimpleCache(context)
+            cache.removeResource(url)
+        }
+    }
+
+    private const val CHUNK_SIZE_BYTES = 262_144L // 256 KB chunking to avoid googlevideo throttling
+
     fun buildCacheDataSourceFactory(context: Context): DataSource.Factory {
         val appContext = context.applicationContext
         val dynamicHttpFactory = DataSource.Factory {
-            var delegate: androidx.media3.datasource.HttpDataSource? = null
             val pendingListeners = mutableListOf<androidx.media3.datasource.TransferListener>()
             object : DataSource {
+                private var delegate: androidx.media3.datasource.HttpDataSource? = null
+                private var currentFactory: DefaultHttpDataSource.Factory? = null
+                private var baseDataSpec: androidx.media3.datasource.DataSpec? = null
+                private var isChunkedMode = false
+                private var cursorPos = 0L
+                private var totalResourceLength = androidx.media3.common.C.LENGTH_UNSET.toLong()
+                private var requestedLength = androidx.media3.common.C.LENGTH_UNSET.toLong()
+                private var totalBytesRead = 0L
+                private var currentChunkBytesRemaining = androidx.media3.common.C.LENGTH_UNSET.toLong()
+
                 override fun addTransferListener(transferListener: androidx.media3.datasource.TransferListener) {
                     if (!pendingListeners.contains(transferListener)) {
                         pendingListeners.add(transferListener)
@@ -84,32 +117,166 @@ object NoctyMediaCache {
                     delegate?.addTransferListener(transferListener)
                 }
 
-                override fun open(dataSpec: androidx.media3.datasource.DataSpec): Long {
-                    val uriStr = dataSpec.uri.toString()
-                    val ua = NoctyStreamHeaderBridge.resolveUserAgent(uriStr)
+                private fun buildHttpFactory(uriStr: String): DefaultHttpDataSource.Factory {
+                    val policy = NoctyStreamHeaderBridge.resolvePolicy(uriStr)
                     val factory = DefaultHttpDataSource.Factory()
-                        .setUserAgent(ua)
+                        .setUserAgent(policy.userAgent)
                         .setConnectTimeoutMs(12_000)
                         .setReadTimeoutMs(18_000)
                         .setAllowCrossProtocolRedirects(true)
-                    if (uriStr.contains("googlevideo.com", ignoreCase = true) ||
-                        uriStr.contains("youtube.com", ignoreCase = true)
+                    // Never send browser Origin/Referer headers for native InnerTube clients
+                    if (policy.useBrowserReferer && (
+                            uriStr.contains("googlevideo.com", ignoreCase = true) ||
+                                uriStr.contains("youtube.com", ignoreCase = true)
+                            )
                     ) {
                         factory.setDefaultRequestProperties(
-                            mapOf(
-                                "Referer" to "https://www.youtube.com/",
-                                "Origin" to "https://www.youtube.com"
-                            )
+                            mapOf("Referer" to "https://www.youtube.com/")
                         )
                     }
+                    return factory
+                }
+
+                private fun parseTotalLengthFromHeaders(headers: Map<String, List<String>>): Long {
+                    val cr = headers.entries.firstOrNull {
+                        it.key.equals("Content-Range", ignoreCase = true)
+                    }?.value?.firstOrNull() ?: return androidx.media3.common.C.LENGTH_UNSET.toLong()
+                    // Example: "bytes 0-262143/3456789"
+                    val totalPart = cr.substringAfter('/', "").trim()
+                    return totalPart.toLongOrNull()?.takeIf { it > 0L }
+                        ?: androidx.media3.common.C.LENGTH_UNSET.toLong()
+                }
+
+                private fun openNextChunk(): Boolean {
+                    val spec = baseDataSpec ?: return false
+                    val factory = currentFactory ?: return false
+                    if (totalResourceLength > 0L && cursorPos >= totalResourceLength) {
+                        return false
+                    }
+                    if (requestedLength != androidx.media3.common.C.LENGTH_UNSET.toLong() &&
+                        totalBytesRead >= requestedLength
+                    ) {
+                        return false
+                    }
+
+                    val maxByRequest = if (requestedLength != androidx.media3.common.C.LENGTH_UNSET.toLong()) {
+                        minOf(CHUNK_SIZE_BYTES, requestedLength - totalBytesRead)
+                    } else {
+                        CHUNK_SIZE_BYTES
+                    }
+                    val maxByTotal = if (totalResourceLength > 0L) {
+                        minOf(maxByRequest, totalResourceLength - cursorPos)
+                    } else {
+                        maxByRequest
+                    }
+                    if (maxByTotal <= 0L) return false
+
+                    runCatching { delegate?.close() }
+                    val chunkSpec = spec.buildUpon()
+                        .setPosition(cursorPos)
+                        .setLength(maxByTotal)
+                        .build()
                     val ds = factory.createDataSource()
                     pendingListeners.forEach { ds.addTransferListener(it) }
                     delegate = ds
-                    return ds.open(dataSpec)
+                    val openedLen = ds.open(chunkSpec)
+                    currentChunkBytesRemaining = if (openedLen != androidx.media3.common.C.LENGTH_UNSET.toLong()) {
+                        openedLen
+                    } else {
+                        maxByTotal
+                    }
+                    return true
+                }
+
+                override fun open(dataSpec: androidx.media3.datasource.DataSpec): Long {
+                    val uriStr = dataSpec.uri.toString()
+                    val factory = buildHttpFactory(uriStr)
+                    currentFactory = factory
+                    baseDataSpec = dataSpec
+                    cursorPos = dataSpec.position.coerceAtLeast(0L)
+                    requestedLength = dataSpec.length
+                    totalBytesRead = 0L
+                    totalResourceLength = androidx.media3.common.C.LENGTH_UNSET.toLong()
+
+                    val shouldChunk = uriStr.contains("googlevideo.com", ignoreCase = true) &&
+                        (requestedLength == androidx.media3.common.C.LENGTH_UNSET.toLong() || requestedLength > CHUNK_SIZE_BYTES)
+                    isChunkedMode = shouldChunk
+
+                    if (!shouldChunk) {
+                        val ds = factory.createDataSource()
+                        pendingListeners.forEach { ds.addTransferListener(it) }
+                        delegate = ds
+                        return ds.open(dataSpec)
+                    }
+
+                    val initialChunkLen = if (requestedLength != androidx.media3.common.C.LENGTH_UNSET.toLong()) {
+                        minOf(CHUNK_SIZE_BYTES, requestedLength)
+                    } else {
+                        CHUNK_SIZE_BYTES
+                    }
+                    val firstChunkSpec = dataSpec.buildUpon()
+                        .setPosition(cursorPos)
+                        .setLength(initialChunkLen)
+                        .build()
+
+                    val ds = factory.createDataSource()
+                    pendingListeners.forEach { ds.addTransferListener(it) }
+                    delegate = ds
+                    val openedLen = ds.open(firstChunkSpec)
+                    val parsedTotal = parseTotalLengthFromHeaders(ds.responseHeaders)
+
+                    if (parsedTotal <= 0L) {
+                        // Server did not return a ranged Content-Range total; stream normally without re-opening chunks
+                        isChunkedMode = false
+                        return openedLen
+                    }
+
+                    totalResourceLength = parsedTotal
+                    currentChunkBytesRemaining = if (openedLen != androidx.media3.common.C.LENGTH_UNSET.toLong()) {
+                        openedLen
+                    } else {
+                        minOf(initialChunkLen, (parsedTotal - cursorPos).coerceAtLeast(0L))
+                    }
+
+                    val remainingResource = (parsedTotal - cursorPos).coerceAtLeast(0L)
+                    return if (requestedLength != androidx.media3.common.C.LENGTH_UNSET.toLong()) {
+                        minOf(requestedLength, remainingResource)
+                    } else {
+                        remainingResource
+                    }
                 }
 
                 override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
-                    return delegate?.read(buffer, offset, length) ?: androidx.media3.common.C.RESULT_END_OF_INPUT
+                    if (length == 0) return 0
+                    val ds = delegate ?: return androidx.media3.common.C.RESULT_END_OF_INPUT
+                    if (!isChunkedMode) {
+                        return ds.read(buffer, offset, length)
+                    }
+
+                    while (true) {
+                        val active = delegate ?: return androidx.media3.common.C.RESULT_END_OF_INPUT
+                        val toRead = if (currentChunkBytesRemaining > 0L) {
+                            minOf(length.toLong(), currentChunkBytesRemaining).toInt()
+                        } else {
+                            0
+                        }
+
+                        if (toRead > 0) {
+                            val read = active.read(buffer, offset, toRead)
+                            if (read != androidx.media3.common.C.RESULT_END_OF_INPUT) {
+                                cursorPos += read
+                                totalBytesRead += read
+                                currentChunkBytesRemaining = (currentChunkBytesRemaining - read).coerceAtLeast(0L)
+                                return read
+                            }
+                        }
+
+                        // Current 256 KB chunk reached EOF — transparently chain next 256 KB chunk if stream continues
+                        val openedNext = runCatching { openNextChunk() }.getOrDefault(false)
+                        if (!openedNext) {
+                            return androidx.media3.common.C.RESULT_END_OF_INPUT
+                        }
+                    }
                 }
 
                 override fun getUri(): Uri? = delegate?.uri
@@ -123,6 +290,8 @@ object NoctyMediaCache {
                         delegate?.close()
                     } finally {
                         delegate = null
+                        currentFactory = null
+                        baseDataSpec = null
                     }
                 }
             }
@@ -187,15 +356,16 @@ object NoctyMediaCache {
             val outFile = File(offlineDir(context), "${sanitizeId(track.id)}.$ext")
             val tempFile = File(offlineDir(context), "${sanitizeId(track.id)}.$ext.part")
 
+            val policy = NoctyStreamHeaderBridge.resolvePolicy(sourceUrl)
             val reqBuilder = Request.Builder()
                 .url(sourceUrl)
-                .header("User-Agent", NoctyStreamHeaderBridge.resolveUserAgent(sourceUrl))
-            if (sourceUrl.contains("googlevideo.com", ignoreCase = true) ||
-                sourceUrl.contains("youtube.com", ignoreCase = true)
+                .header("User-Agent", policy.userAgent)
+            if (policy.useBrowserReferer && (
+                    sourceUrl.contains("googlevideo.com", ignoreCase = true) ||
+                        sourceUrl.contains("youtube.com", ignoreCase = true)
+                    )
             ) {
-                reqBuilder
-                    .header("Referer", "https://www.youtube.com/")
-                    .header("Origin", "https://www.youtube.com")
+                reqBuilder.header("Referer", "https://www.youtube.com/")
             }
             val req = reqBuilder.build()
 

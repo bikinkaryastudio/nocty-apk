@@ -1,34 +1,60 @@
 package com.example.player
 
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
 import android.media.audiofx.PresetReverb
+import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Bundle
 import android.os.PowerManager
 import androidx.annotation.OptIn
+import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
+import androidx.media3.common.util.BitmapLoader
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.session.CommandButton
+import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
+import coil3.ImageLoader
+import coil3.request.ImageRequest
+import coil3.request.allowHardware
+import coil3.toBitmap
 import com.example.MainActivity
+import com.example.NoctyApplication
+import com.example.R
+import com.example.ui.screens.GlassLockScreenActivity
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.SettableFuture
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 
 object NoctyDspEngine {
     private var equalizer: Equalizer? = null
@@ -138,17 +164,151 @@ object NoctyDspEngine {
 }
 
 /**
- * Background playback engine powered by Media3 [MediaLibraryService] + [ExoPlayer],
+ * Spotify-grade background playback engine powered by Media3 [MediaLibraryService] + [ExoPlayer],
  * [NoctyMediaCache] (SimpleCache), hardware [NoctyDspEngine], AudioFocus handling,
- * and WakeLock / WifiLock protection.
+ * custom Lock Screen Media Notification (Love, Prev, Play/Pause, Next, Close) + WakeLock/WifiLock.
  */
+@OptIn(UnstableApi::class)
 class NoctyPlaybackService : MediaLibraryService() {
 
+    companion object {
+        const val ACTION_TOGGLE_LOVE = "com.example.nocty.ACTION_TOGGLE_LOVE"
+        const val ACTION_CLOSE_PLAYER = "com.example.nocty.ACTION_CLOSE_PLAYER"
+        const val EXTRA_OPEN_NOW_PLAYING = "extra_open_now_playing"
+    }
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var mediaLibrarySession: MediaLibrarySession? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private var isTaskRemovedInBackground = false
+    private var screenOffReceiverRegistered = false
+    private val imageLoader by lazy { ImageLoader.Builder(this).build() }
+
+    private val cmdLove = SessionCommand(ACTION_TOGGLE_LOVE, Bundle.EMPTY)
+    private val cmdClose = SessionCommand(ACTION_CLOSE_PLAYER, Bundle.EMPTY)
+
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != Intent.ACTION_SCREEN_OFF) return
+            val cfg = NoctyOverlayStateBridge.islandConfig.value
+            val player = mediaLibrarySession?.player
+            val playing = player?.isPlaying == true || NoctyOverlayStateBridge.snapshot.value.isPlaying
+            val hasTrack = NoctyOverlayStateBridge.snapshot.value.track != null
+            if (cfg.lockScreenWidgetEnabled && playing && hasTrack) {
+                runCatching {
+                    val lockIntent = Intent(this@NoctyPlaybackService, GlassLockScreenActivity::class.java).apply {
+                        addFlags(
+                            Intent.FLAG_ACTIVITY_NEW_TASK or
+                                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                                Intent.FLAG_ACTIVITY_NO_ANIMATION
+                        )
+                    }
+                    startActivity(lockIntent)
+                }
+            }
+        }
+    }
+
+    private val customBitmapLoader = object : BitmapLoader {
+        override fun supportsMimeType(mimeType: String): Boolean = true
+
+        override fun decodeBitmap(data: ByteArray): ListenableFuture<Bitmap> {
+            val future = SettableFuture.create<Bitmap>()
+            serviceScope.launch {
+                runCatching {
+                    BitmapFactory.decodeByteArray(data, 0, data.size)
+                        ?: BitmapFactory.decodeResource(resources, R.drawable.img_nocty_brand_icon)
+                }.onSuccess { future.set(it) }
+                    .onFailure { future.setException(it) }
+            }
+            return future
+        }
+
+        override fun loadBitmap(uri: Uri): ListenableFuture<Bitmap> {
+            val future = SettableFuture.create<Bitmap>()
+            serviceScope.launch {
+                val bmp = runCatching {
+                    val req = ImageRequest.Builder(this@NoctyPlaybackService)
+                        .data(uri.toString())
+                        .allowHardware(false)
+                        .size(512)
+                        .build()
+                    imageLoader.execute(req).image?.toBitmap()
+                }.getOrNull()
+                    ?: BitmapFactory.decodeResource(resources, R.drawable.img_nocty_brand_icon)
+                if (bmp != null) {
+                    future.set(bmp)
+                } else {
+                    future.setException(IllegalStateException("Unable to decode artwork"))
+                }
+            }
+            return future
+        }
+    }
+
+    private fun buildNotificationButtons(isFavorite: Boolean): ImmutableList<CommandButton> {
+        val loveBtn = CommandButton.Builder(
+            if (isFavorite) CommandButton.ICON_HEART_FILLED else CommandButton.ICON_HEART_UNFILLED
+        )
+            .setDisplayName(if (isFavorite) "Disukai" else "Sukai")
+            .setSessionCommand(cmdLove)
+            .setCustomIconResId(
+                if (isFavorite) R.drawable.ic_notif_heart_filled else R.drawable.ic_notif_heart_outline
+            )
+            .build()
+
+        val closeBtn = CommandButton.Builder(CommandButton.ICON_UNDEFINED)
+            .setDisplayName("Tutup")
+            .setSessionCommand(cmdClose)
+            .setCustomIconResId(R.drawable.ic_notif_close)
+            .build()
+
+        return ImmutableList.of(loveBtn, closeBtn)
+    }
 
     private val libraryCallback = object : MediaLibrarySession.Callback {
+        override fun onConnect(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo
+        ): MediaSession.ConnectionResult {
+            val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
+                .buildUpon()
+                .add(cmdLove)
+                .add(cmdClose)
+                .build()
+            return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                .setAvailableSessionCommands(sessionCommands)
+                .setCustomLayout(buildNotificationButtons(NoctyOverlayStateBridge.snapshot.value.isFavorite))
+                .build()
+        }
+
+        override fun onCustomCommand(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            customCommand: SessionCommand,
+            args: Bundle
+        ): ListenableFuture<SessionResult> {
+            when (customCommand.customAction) {
+                ACTION_TOGGLE_LOVE -> {
+                    NoctyOverlayStateBridge.requestToggleFavorite()
+                    val nextFav = !NoctyOverlayStateBridge.snapshot.value.isFavorite
+                    session.setCustomLayout(buildNotificationButtons(nextFav))
+                }
+                ACTION_CLOSE_PLAYER -> {
+                    session.player.pause()
+                    session.player.stop()
+                    session.player.clearMediaItems()
+                    updatePowerAndWifiLocks(false)
+                    stopService(Intent(this@NoctyPlaybackService, NoctyFloatingIslandService::class.java))
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
+            }
+            return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+        }
+
         override fun onGetLibraryRoot(
             session: MediaLibrarySession,
             browser: MediaSession.ControllerInfo,
@@ -185,13 +345,28 @@ class NoctyPlaybackService : MediaLibraryService() {
         }
     }
 
-    @OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
         initLocks()
 
+        val notificationProvider = DefaultMediaNotificationProvider.Builder(this)
+            .setChannelId(NoctyApplication.PLAYBACK_CHANNEL_ID)
+            .setChannelName(R.string.notification_channel_name)
+            .build().apply {
+                setSmallIcon(R.drawable.ic_nocty_notif)
+            }
+        setMediaNotificationProvider(notificationProvider)
+
         val cacheDataSourceFactory = NoctyMediaCache.buildCacheDataSourceFactory(this)
-        val mediaSourceFactory = DefaultMediaSourceFactory(cacheDataSourceFactory)
+        val mediaSourceFactory = ProgressiveMediaSource.Factory(cacheDataSourceFactory)
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                20_000, // minBufferMs (20s buffered floor)
+                60_000, // maxBufferMs (60s buffered ceiling)
+                1_500,  // bufferForPlaybackMs (1.5s fast start)
+                2_500   // bufferForPlaybackAfterRebufferMs (2.5s smooth resume)
+            )
+            .build()
 
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -200,10 +375,13 @@ class NoctyPlaybackService : MediaLibraryService() {
 
         val player = ExoPlayer.Builder(this)
             .setMediaSourceFactory(mediaSourceFactory)
-            .setAudioAttributes(audioAttributes, true) // Automatic AudioFocusRequest handling
+            .setLoadControl(loadControl)
+            .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
+
+        registerScreenOffReceiverIfNeeded()
 
         player.addListener(object : Player.Listener {
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
@@ -211,18 +389,23 @@ class NoctyPlaybackService : MediaLibraryService() {
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                updatePowerAndWifiLocks(
-                    shouldHold = isPlaying || player.playbackState == Player.STATE_BUFFERING
-                )
+                val active = isPlaying || player.playbackState == Player.STATE_BUFFERING
+                updatePowerAndWifiLocks(shouldHold = active)
+                if (isTaskRemovedInBackground && !active && player.playbackState == Player.STATE_IDLE) {
+                    stopService(Intent(this@NoctyPlaybackService, NoctyFloatingIslandService::class.java))
+                }
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY) {
                     NoctyDspEngine.attachToSession(player.audioSessionId)
                 }
-                updatePowerAndWifiLocks(
-                    shouldHold = player.isPlaying || playbackState == Player.STATE_BUFFERING
-                )
+                val active = player.isPlaying || playbackState == Player.STATE_BUFFERING
+                updatePowerAndWifiLocks(shouldHold = active)
+                if (isTaskRemovedInBackground && (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED)) {
+                    stopService(Intent(this@NoctyPlaybackService, NoctyFloatingIslandService::class.java))
+                    stopSelf()
+                }
             }
         })
         NoctyDspEngine.attachToSession(player.audioSessionId)
@@ -231,6 +414,7 @@ class NoctyPlaybackService : MediaLibraryService() {
             this,
             0,
             Intent(this, MainActivity::class.java).apply {
+                putExtra(EXTRA_OPEN_NOW_PLAYING, true)
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
@@ -238,7 +422,19 @@ class NoctyPlaybackService : MediaLibraryService() {
 
         mediaLibrarySession = MediaLibrarySession.Builder(this, player, libraryCallback)
             .setSessionActivity(sessionActivityPendingIntent)
+            .setBitmapLoader(customBitmapLoader)
+            .setCustomLayout(buildNotificationButtons(NoctyOverlayStateBridge.snapshot.value.isFavorite))
             .build()
+
+        serviceScope.launch(Dispatchers.Main) {
+            var lastFav: Boolean? = null
+            NoctyOverlayStateBridge.snapshot.collect { snap ->
+                if (lastFav != snap.isFavorite) {
+                    lastFav = snap.isFavorite
+                    mediaLibrarySession?.setCustomLayout(buildNotificationButtons(snap.isFavorite))
+                }
+            }
+        }
     }
 
     private fun initLocks() {
@@ -278,18 +474,51 @@ class NoctyPlaybackService : MediaLibraryService() {
         }
     }
 
+    private fun registerScreenOffReceiverIfNeeded() {
+        if (screenOffReceiverRegistered) return
+        runCatching {
+            val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ContextCompat.registerReceiver(this, screenOffReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(screenOffReceiver, filter)
+            }
+            screenOffReceiverRegistered = true
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        isTaskRemovedInBackground = false
+        return super.onStartCommand(intent, flags, startId)
+    }
+
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? {
         return mediaLibrarySession
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        isTaskRemovedInBackground = true
         val player = mediaLibrarySession?.player
-        if (player == null || !player.playWhenReady || player.mediaItemCount == 0) {
+        // Spotify-grade anti-kill: stay alive if actively playing or buffering; otherwise immediately clean up Dynamic Island & service
+        val activelyPlaying = player != null &&
+            player.playWhenReady &&
+            player.playbackState != Player.STATE_IDLE &&
+            player.playbackState != Player.STATE_ENDED &&
+            player.mediaItemCount > 0
+        if (!activelyPlaying) {
+            runCatching {
+                stopService(Intent(this, NoctyFloatingIslandService::class.java))
+            }
             stopSelf()
         }
     }
 
     override fun onDestroy() {
+        if (screenOffReceiverRegistered) {
+            runCatching { unregisterReceiver(screenOffReceiver) }
+            screenOffReceiverRegistered = false
+        }
+        serviceScope.cancel()
         updatePowerAndWifiLocks(false)
         NoctyDspEngine.release()
         mediaLibrarySession?.run {

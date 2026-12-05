@@ -113,9 +113,9 @@ fun AppleGlossyStickerBadge(
                     )
                 )
         )
-        Text(
-            text = emoji,
-            fontSize = (size.value * 0.54f).sp
+        IosEmojiSingleGlyph(
+            emoji = emoji,
+            size = size * 0.62f
         )
     }
 }

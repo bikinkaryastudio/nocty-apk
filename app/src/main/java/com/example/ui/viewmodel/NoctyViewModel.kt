@@ -42,6 +42,7 @@ import com.example.player.NoctyFloatingIslandService
 import com.example.player.NoctyIncomingNotification
 import com.example.player.NoctyIslandConfig
 import com.example.player.NoctyOverlayStateBridge
+import com.example.player.NoctyPlaybackService
 import com.example.player.NoctyPlayerManager
 import com.example.player.PlaybackUiState
 import com.example.system.AppUpdateChecker
@@ -218,6 +219,9 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         observeFavorites()
         observeCurrentTrackForLyrics()
         setupTwinCallbacks()
+        NoctyOverlayStateBridge.setOnToggleFavoriteHandler {
+            playbackState.value.currentTrack?.let { toggleFavorite(it) }
+        }
         refreshCacheSize()
         if (LocalAudioScanner.hasAudioScanPermission(application)) {
             scanDeviceMediaStoreAudio()
@@ -235,7 +239,8 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                         model = s.dynamicIslandModel,
                         material = s.dynamicIslandMaterial,
                         offsetX = s.dynamicIslandOffsetX,
-                        lockScreenStyle = s.lockScreenStyle
+                        lockScreenStyle = s.lockScreenStyle,
+                        lockScreenWidgetEnabled = s.lockScreenWidgetEnabled
                     )
                 )
             }
@@ -357,6 +362,20 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+        viewModelScope.launch {
+            combine(playbackState, lyrics, lyricOffsetMs) { pb, lines, offset ->
+                val track = pb.currentTrack
+                if (track == null || lines.isEmpty()) {
+                    track?.id to null
+                } else {
+                    val eff = pb.positionMs + offset
+                    val active = lines.lastOrNull { it.timestampMs <= eff }?.text
+                    track.id to active
+                }
+            }.collect { (trackId, activeLine) ->
+                NoctyOverlayStateBridge.updateCurrentLyricLine(trackId, activeLine)
+            }
+        }
     }
 
     private fun loadLyricsForTrack(track: Track) {
@@ -401,7 +420,16 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun handleDeeplink(intent: Intent?) {
+        handleLaunchIntent(intent)
+    }
+
+    fun handleLaunchIntent(intent: Intent?) {
         repository.handleDeeplink(intent)
+        if (intent?.getBooleanExtra(NoctyPlaybackService.EXTRA_OPEN_NOW_PLAYING, false) == true &&
+            playbackState.value.currentTrack != null
+        ) {
+            openNowPlaying()
+        }
     }
 
     fun selectTab(tab: NoctyTab) {
@@ -757,7 +785,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
             }
         )
         viewModelScope.launch {
-            delay(4_500L)
+            delay(3_500L)
             NoctyOverlayStateBridge.clearIncomingNotification()
         }
     }
@@ -842,6 +870,10 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                 hasUserSetDynamicIsland = true
             )
         }
+    }
+
+    fun dismissPermissionPrompt() {
+        updateSettings { it.copy(hasDismissedPermissionPrompt = true) }
     }
 
     fun checkForAppUpdates() {
@@ -1045,6 +1077,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
     fun updateTwinPresence(status: TwinPresenceStatus) = twinClient.updatePresence(status)
 
     override fun onCleared() {
+        NoctyOverlayStateBridge.setOnToggleFavoriteHandler(null)
         searchDebounceJob?.cancel()
         lyricsJob?.cancel()
         playbackHistorySyncRepository.release()

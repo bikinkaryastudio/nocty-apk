@@ -12,24 +12,53 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -38,8 +67,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.AuthState
 import com.example.data.model.DynamicIslandModel
@@ -47,10 +80,12 @@ import com.example.data.model.NoctyTab
 import com.example.data.model.TrackDownloadStatus
 import com.example.i18n.LocalNoctyStrings
 import com.example.i18n.stringsFor
+import com.example.system.PermissionCheckerHelper
 import com.example.ui.components.AtmosphericMeshGlow
 import com.example.ui.components.DynamicIslandWidget
 import com.example.ui.components.FloatingMiniPlayer
 import com.example.ui.components.Ios26BottomDockAndSearchOrb
+import com.example.ui.components.LiquidGlassSurface
 import com.example.ui.components.LocalBackgroundHazeState
 import com.example.ui.screens.ArtistProfileDialog
 import com.example.ui.screens.EditProfileScreen
@@ -65,6 +100,7 @@ import com.example.ui.screens.SearchOverlayScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SplashScreen
 import com.example.ui.screens.WelcomeAuthGateScreen
+import com.example.ui.theme.NoctyPalette
 import com.example.ui.theme.NoctyTheme
 import com.example.ui.viewmodel.NoctyViewModel
 import dev.chrisbanes.haze.HazeState
@@ -77,7 +113,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        viewModel.handleDeeplink(intent)
+        viewModel.handleLaunchIntent(intent)
 
         setContent {
             val settings by viewModel.settings.collectAsStateWithLifecycle()
@@ -98,7 +134,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        viewModel.handleDeeplink(intent)
+        viewModel.handleLaunchIntent(intent)
     }
 }
 
@@ -157,19 +193,31 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
     var showEditProfile by rememberSaveable { mutableStateOf(false) }
 
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var permRefreshTick by remember { mutableIntStateOf(0) }
+    val permStatus = remember(permRefreshTick, context) {
+        PermissionCheckerHelper.checkAll(context)
+    }
+    var sessionPromptDismissed by rememberSaveable { mutableStateOf(false) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                permRefreshTick++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val notificationLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
-    ) { }
-
-    LaunchedEffect(authState) {
-        if (authState is AuthState.Authenticated && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) {
-                notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
+    ) { granted ->
+        permRefreshTick++
+        if (!PermissionCheckerHelper.isBatteryOptimizationIgnored(context)) {
+            PermissionCheckerHelper.openBatteryOptimizationPrompt(context)
+        } else if (granted) {
+            viewModel.dismissPermissionPrompt()
         }
     }
 
@@ -241,7 +289,16 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                             .fillMaxSize()
                             .hazeSource(overlayHazeState)
                     ) {
-                        if (isSearchOpen) {
+                        AnimatedContent(
+                            targetState = isSearchOpen,
+                            transitionSpec = {
+                                val spec = spring<Float>(dampingRatio = 0.84f, stiffness = 420f)
+                                (fadeIn(spec) + scaleIn(initialScale = 0.96f, animationSpec = spec)) togetherWith
+                                    (fadeOut(spec) + scaleOut(targetScale = 0.96f, animationSpec = spec))
+                            },
+                            label = "searchOverlayMorph"
+                        ) { searchVisible ->
+                        if (searchVisible) {
                             SearchOverlayScreen(
                                 query = searchQuery,
                                 results = searchResults,
@@ -380,6 +437,7 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                                     onSaveLyricWhisper = viewModel::saveLyricWhisper
                                 )
                             }
+                        }
                         }
                     }
 
@@ -689,6 +747,180 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                         onDismiss = viewModel::closeArtistProfile
                     )
                 }
+
+                // Single-Shot iOS 26 Permission Sheet (shown only once if notification/battery permissions are missing)
+                val shouldShowPermissionSheet = !sessionPromptDismissed &&
+                    !settings.hasDismissedPermissionPrompt &&
+                    (!permStatus.notificationGranted || !permStatus.batteryUnrestricted)
+                if (shouldShowPermissionSheet) {
+                    GlassPermissionSheet(
+                        notificationGranted = permStatus.notificationGranted,
+                        batteryUnrestricted = permStatus.batteryUnrestricted,
+                        onAllowNow = {
+                            if (!permStatus.notificationGranted) {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    PermissionCheckerHelper.openAppNotificationSettings(context)
+                                }
+                            } else if (!permStatus.batteryUnrestricted) {
+                                PermissionCheckerHelper.openBatteryOptimizationPrompt(context)
+                            }
+                            sessionPromptDismissed = true
+                            viewModel.dismissPermissionPrompt()
+                        },
+                        onDismissLater = {
+                            sessionPromptDismissed = true
+                            viewModel.dismissPermissionPrompt()
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun GlassPermissionSheet(
+    notificationGranted: Boolean,
+    batteryUnrestricted: Boolean,
+    onAllowNow: () -> Unit,
+    onDismissLater: () -> Unit
+) {
+    val strings = LocalNoctyStrings.current
+    val colors = NoctyTheme.colors
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismissLater,
+        sheetState = sheetState,
+        containerColor = if (colors.isDark) Color(0xF214151A) else Color(0xF8F7F9FC),
+        contentColor = colors.textPrimary,
+        shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = colors.textPrimary.copy(alpha = 0.14f),
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Security,
+                            contentDescription = null,
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+                Text(
+                    text = strings.permPromptTitle,
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary
+                )
+            }
+
+            Text(
+                text = strings.permPromptSubtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.textSecondary
+            )
+
+            LiquidGlassSurface(shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (notificationGranted) Icons.Rounded.CheckCircle else Icons.Rounded.NotificationsActive,
+                            contentDescription = null,
+                            tint = if (notificationGranted) NoctyPalette.SuccessMint else colors.textPrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = strings.settingsPermNotificationTitle,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = if (notificationGranted) strings.permStatusAllowedBadge else strings.permStatusNeededBadge,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (notificationGranted) NoctyPalette.SuccessMint else NoctyPalette.WarmAmberGlow
+                        )
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (batteryUnrestricted) Icons.Rounded.CheckCircle else Icons.Rounded.BatteryChargingFull,
+                            contentDescription = null,
+                            tint = if (batteryUnrestricted) NoctyPalette.SuccessMint else colors.textPrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = strings.settingsPermBatteryTitle,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = if (batteryUnrestricted) strings.permStatusAllowedBadge else strings.permStatusNeededBadge,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (batteryUnrestricted) NoctyPalette.SuccessMint else NoctyPalette.WarmAmberGlow
+                        )
+                    }
+                }
+            }
+
+            Button(
+                onClick = onAllowNow,
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color.White,
+                    contentColor = Color.Black
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .testTag("perm_sheet_allow_now")
+            ) {
+                Text(
+                    text = strings.permGrantNowButton,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            TextButton(
+                onClick = onDismissLater,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("perm_sheet_later")
+            ) {
+                Text(
+                    text = strings.permLaterButton,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.textSecondary
+                )
             }
         }
     }

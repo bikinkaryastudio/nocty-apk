@@ -133,6 +133,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -172,6 +173,7 @@ import com.example.i18n.LocalNoctyStrings
 import com.example.i18n.NoctyLanguage
 import com.example.player.PlaybackUiState
 import com.example.ui.components.AnimatedAudioWaveform
+import com.example.ui.components.IosEmojiText
 import com.example.ui.components.LiquidGlassSurface
 import com.example.ui.components.LocalBackgroundHazeState
 import com.example.ui.components.NoctyCoverArt
@@ -179,8 +181,10 @@ import com.example.ui.components.NoctyGlassChip
 import com.example.ui.components.NoctyGlassSlider
 import com.example.ui.components.NoctyGlassSwitch
 import com.example.ui.components.formatDurationMs
+import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.NoctyPalette
 import com.example.ui.theme.NoctyTheme
+import com.example.ui.theme.PlusJakartaSansFontFamily
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.delay
@@ -492,7 +496,7 @@ fun NowPlayingSheet(
                                             if (!lyricWhisper.isNullOrBlank()) {
                                                 Spacer(modifier = Modifier.height(10.dp))
                                                 LiquidGlassSurface(shape = CircleShape) {
-                                                    Text(
+                                                    IosEmojiText(
                                                         text = "“$lyricWhisper”",
                                                         style = MaterialTheme.typography.bodyMedium,
                                                         color = colors.textPrimary,
@@ -510,7 +514,7 @@ fun NowPlayingSheet(
                                                 .align(Alignment.BottomStart)
                                                 .padding(bottom = 12.dp)
                                         ) {
-                                            Text(
+                                            IosEmojiText(
                                                 text = "“$lyricWhisper”",
                                                 style = MaterialTheme.typography.bodyMedium,
                                                 color = colors.textPrimary,
@@ -605,7 +609,7 @@ fun NowPlayingSheet(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(
+                            IosEmojiText(
                                 text = track.title,
                                 style = MaterialTheme.typography.headlineMedium,
                                 fontWeight = FontWeight.Bold,
@@ -625,7 +629,7 @@ fun NowPlayingSheet(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(
+                            IosEmojiText(
                                 text = track.artist,
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
@@ -658,6 +662,7 @@ fun NowPlayingSheet(
                                 Text(
                                     text = tierBadge,
                                     style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = JetBrainsMonoFontFamily,
                                         fontFeatureSettings = "tnum"
                                     ),
                                     color = colors.textSecondary,
@@ -707,7 +712,7 @@ fun NowPlayingSheet(
                                 maxLines = 1
                             )
                         } else if (!activeLyricLine.isNullOrBlank()) {
-                            Text(
+                            IosEmojiText(
                                 text = activeLyricLine,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color.White.copy(alpha = 0.72f),
@@ -2976,8 +2981,8 @@ private fun SyncedLyricsStage(
                         val isActive = dist == 0
                         val targetAlpha = when {
                             isActive -> 1f
-                            dist == 1 -> 0.45f
-                            dist == 2 -> 0.24f
+                            dist == 1 -> 0.48f
+                            dist == 2 -> 0.26f
                             else -> 0.17f
                         }
                         val animatedAlpha by animateFloatAsState(
@@ -2985,49 +2990,66 @@ private fun SyncedLyricsStage(
                             animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
                             label = "lyricAlpha"
                         )
+                        val activeScale by animateFloatAsState(
+                            targetValue = if (isActive) 1.04f else 1f,
+                            animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
+                            label = "lyricScale"
+                        )
                         val blurRadius = when {
-                            dist <= 1 -> 0.dp
-                            dist == 2 -> 1.5.dp
-                            else -> 3.2.dp
+                            dist == 0 -> 0.dp
+                            dist == 1 -> 0.6.dp
+                            dist == 2 -> 1.8.dp
+                            else -> 3.4.dp
                         }
                         val fontSize = when {
-                            isActive -> 24.sp
-                            dist == 1 -> 20.sp
-                            dist == 2 -> 18.sp
-                            else -> 17.sp
+                            isActive -> 26.sp
+                            dist == 1 -> 21.sp
+                            dist == 2 -> 19.sp
+                            else -> 17.5.sp
                         }
                         val lineHeight = when {
-                            isActive -> 31.sp
-                            dist == 1 -> 27.sp
+                            isActive -> 33.sp
+                            dist == 1 -> 28.sp
                             dist == 2 -> 25.sp
-                            else -> 23.sp
+                            else -> 24.sp
                         }
                         val letterSpacing = when {
-                            isActive -> (-0.7).sp
-                            dist == 1 -> (-0.4).sp
+                            isActive -> (-0.6).sp
+                            dist == 1 -> (-0.35).sp
                             else -> (-0.2).sp
                         }
 
-                        Text(
+                        IosEmojiText(
                             text = line.text,
-                            fontSize = fontSize,
-                            lineHeight = lineHeight,
-                            letterSpacing = letterSpacing,
-                            fontWeight = when {
-                                isActive -> FontWeight.Bold
-                                dist == 1 -> FontWeight.SemiBold
-                                else -> FontWeight.Medium
-                            },
+                            style = MaterialTheme.typography.headlineMedium.copy(
+                                fontFamily = PlusJakartaSansFontFamily,
+                                fontSize = fontSize,
+                                lineHeight = lineHeight,
+                                letterSpacing = letterSpacing,
+                                shadow = if (isActive) {
+                                    Shadow(
+                                        color = Color.White.copy(alpha = 0.45f),
+                                        offset = Offset.Zero,
+                                        blurRadius = 16f
+                                    )
+                                } else null
+                            ),
+                            fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.SemiBold,
                             color = Color.White.copy(alpha = animatedAlpha),
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .graphicsLayer {
+                                    scaleX = activeScale
+                                    scaleY = activeScale
+                                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0.5f)
+                                }
                                 .clip(RoundedCornerShape(12.dp))
                                 .combinedClickable(
                                     onClick = { onSeekTo(line.timestampMs) },
                                     onLongClick = { onOpenLyricCard(line.text) }
                                 )
                                 .then(if (blurRadius > 0.dp) Modifier.blur(blurRadius) else Modifier)
-                                .padding(vertical = 2.dp)
+                                .padding(vertical = 3.dp)
                         )
                     }
                 }
