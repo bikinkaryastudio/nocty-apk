@@ -11,7 +11,7 @@ permissions:
   contents: write
 
 jobs:
-  build-android-apk:
+  build-apk:
     name: Build Debug APK & Publish Release
     runs-on: ubuntu-latest
 
@@ -26,40 +26,29 @@ jobs:
           java-version: '17'
           cache: 'gradle'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Accept Android SDK Licenses
+        run: |
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null 2>&1 || true
 
-      - name: Grant Execute Permission for Gradle Wrapper
+      - name: Grant Execute Permission for Gradlew
         run: chmod +x gradlew
 
-      - name: Generate Debug Keystore & Build APK
-        run: |
-          if [ ! -f debug.keystore ]; then
-            if [ -f debug.keystore.base64 ]; then
-              base64 -d debug.keystore.base64 > debug.keystore
-            else
-              keytool -genkeypair -v \
-                -keystore debug.keystore \
-                -storepass android \
-                -alias androiddebugkey \
-                -keypass android \
-                -keyalg RSA \
-                -keysize 2048 \
-                -validity 10000 \
-                -dname "CN=Android Debug,O=Android,C=US"
-            fi
-          fi
-          ./gradlew assembleDebug --stacktrace
-          cp app/build/outputs/apk/debug/app-debug.apk "NOCTY-v1.0-build-${{ github.run_number }}.apk"
+      - name: Build Android APK
+        run: ./gradlew assembleDebug --stacktrace
 
-      - name: Upload APK to GitHub Actions Artifacts
+      - name: Rename Output APK
+        run: |
+          APK_PATH=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)
+          cp "$APK_PATH" "NOCTY-v1.0-build-${{ github.run_number }}.apk"
+
+      - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: NOCTY-Android-APK
           path: NOCTY-v1.0-build-${{ github.run_number }}.apk
           retention-days: 30
 
-      - name: Publish APK to GitHub Releases
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.${{ github.run_number }}
