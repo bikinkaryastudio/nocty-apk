@@ -1,0 +1,1069 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForwardIos
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import coil3.compose.AsyncImage
+import com.example.data.model.CuratedMoodChannel
+import com.example.data.model.Track
+import com.example.data.model.UserProfile
+import com.example.i18n.LocalNoctyStrings
+import com.example.i18n.NoctyLanguage
+import com.example.ui.components.LiquidGlassSurface
+import com.example.ui.components.NoctyCoverArt
+import com.example.ui.components.formatDurationMs
+import com.example.ui.theme.NoctyPalette
+import com.example.ui.theme.NoctyTheme
+import com.example.ui.theme.NoctyThemeMode
+import java.util.Calendar
+
+@Composable
+fun HomeScreen(
+    profile: UserProfile,
+    indonesiaHits: List<Track>,
+    globalTop50: List<Track>,
+    picksForYou: List<Track>,
+    recentTracks: List<Track>,
+    curatedChannels: List<CuratedMoodChannel>,
+    selectedChannelId: String?,
+    channelTracks: List<Track>,
+    currentTrackId: String?,
+    isPlaying: Boolean,
+    isLoading: Boolean,
+    topOverlayPadding: Dp,
+    bottomContentPadding: Dp,
+    onOpenSettings: () -> Unit,
+    onOpenStudio: () -> Unit = {},
+    onRefreshFeed: () -> Unit,
+    onSelectChannel: (CuratedMoodChannel?) -> Unit,
+    onPlayTrack: (Track, List<Track>) -> Unit,
+    onToggleFavorite: (Track) -> Unit,
+    onOpenArtist: (String) -> Unit,
+    onOpenProfile: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val strings = LocalNoctyStrings.current
+    val colors = NoctyTheme.colors
+    val isIndonesian = strings.language == NoctyLanguage.INDONESIAN
+
+    val greetingText = remember(strings) {
+        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        when (hour) {
+            in 4..10 -> strings.greetingMorning
+            in 11..14 -> strings.greetingAfternoon
+            in 15..18 -> strings.greetingEvening
+            else -> strings.greetingMidnight
+        }
+    }
+
+    val quickPlayPool = remember(picksForYou, indonesiaHits, recentTracks) {
+        (recentTracks + picksForYou + indonesiaHits).distinctBy { it.id }.take(6)
+    }
+
+    val activeChannel = remember(selectedChannelId, curatedChannels) {
+        curatedChannels.firstOrNull { it.id == selectedChannelId }
+    }
+
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = topOverlayPadding, bottom = bottomContentPadding)
+    ) {
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 12.dp)
+                ) {
+                    Text(
+                        text = greetingText,
+                        style = MaterialTheme.typography.displayMedium,
+                        color = colors.textPrimary,
+                        maxLines = 2
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "@${profile.username} • ${profile.dailyStreak}d ${strings.streakLabel.lowercase()}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                // Strictly 2 small glass action buttons: Settings + Profile Avatar
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    LiquidGlassSurface(
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clickable(onClick = onOpenSettings)
+                            .testTag("home_settings_button")
+                    ) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Settings,
+                                contentDescription = strings.settingsTitle,
+                                tint = colors.textPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .border(1.5.dp, colors.glassBorderTop, CircleShape)
+                            .background(colors.glassSurface)
+                            .clickable(onClick = onOpenProfile)
+                            .testTag("home_avatar_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val avatarModel = profile.localAvatarUri ?: profile.avatarUrl
+                        if (!avatarModel.isNullOrBlank()) {
+                            AsyncImage(
+                                model = avatarModel,
+                                contentDescription = strings.navProfile,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Text(
+                                text = profile.displayName.firstOrNull()?.uppercase() ?: "N",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.textPrimary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Streak Harian Glass Card + Nocty Studio Banner
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                LiquidGlassSurface(
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(
+                                text = strings.dailyStreak,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.textSecondary
+                            )
+                            Text(
+                                text = "🔥 ${profile.dailyStreak} ${strings.streakDaysSuffix}",
+                                style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                                fontWeight = FontWeight.Bold,
+                                color = colors.textPrimary
+                            )
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.White.copy(alpha = 0.09f),
+                            border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.18f))
+                        ) {
+                            Text(
+                                text = "${profile.listeningMinutes}m",
+                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.textPrimary,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                }
+
+                LiquidGlassSurface(
+                    shape = RoundedCornerShape(24.dp),
+                    elevated = true,
+                    accentBorderColor = NoctyPalette.AuroraViolet.copy(alpha = 0.45f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenStudio)
+                        .testTag("home_studio_banner")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(
+                                        NoctyPalette.AuroraViolet.copy(alpha = if (colors.isDark) 0.14f else 0.10f),
+                                        Color.White.copy(alpha = if (colors.isDark) 0.08f else 0.06f),
+                                        Color.Transparent
+                                    )
+                                )
+                            )
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = NoctyPalette.AuroraViolet.copy(alpha = 0.22f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = strings.studioTitle,
+                                    tint = NoctyPalette.AuroraViolet,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = strings.studioTitle,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "Ambient • ${strings.studioTabLyricCard} • ${strings.studioTabSlip} • ${strings.studioTabAura}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowForwardIos,
+                            contentDescription = null,
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        if (recentTracks.isNotEmpty()) {
+            item {
+                SectionHeader(title = strings.continueListening)
+                HorizontalTrackCarousel(
+                    tracks = recentTracks.take(10),
+                    currentTrackId = currentTrackId,
+                    isPlaying = isPlaying,
+                    showRank = false,
+                    onPlayTrack = { track -> onPlayTrack(track, recentTracks) },
+                    onOpenArtist = onOpenArtist
+                )
+                Spacer(modifier = Modifier.height(18.dp))
+            }
+        }
+
+        if (isLoading && indonesiaHits.isEmpty() && picksForYou.isEmpty()) {
+            item {
+                LiquidGlassSurface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(20.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(22.dp),
+                            strokeWidth = 2.5.dp,
+                            color = colors.accent
+                        )
+                        Text(
+                            text = strings.loadingCatalog,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = colors.textPrimary
+                        )
+                    }
+                }
+            }
+        } else if (!isLoading && indonesiaHits.isEmpty() && picksForYou.isEmpty() && globalTop50.isEmpty()) {
+            item {
+                LiquidGlassSurface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(18.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = strings.noSearchResults,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textSecondary
+                        )
+                        Button(onClick = onRefreshFeed) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(strings.retryLoad)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Putar Cepat (Quick Play 2x3 translucent liquid glass grid)
+        if (quickPlayPool.isNotEmpty()) {
+            item {
+                SectionHeader(title = strings.quickPlayTitle)
+                Column(
+                    modifier = Modifier.padding(horizontal = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    quickPlayPool.chunked(2).forEach { rowPair ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            rowPair.forEach { track ->
+                                QuickPlayTile(
+                                    track = track,
+                                    isCurrent = track.id == currentTrackId,
+                                    isPlaying = track.id == currentTrackId && isPlaying,
+                                    onClick = { onPlayTrack(track, quickPlayPool) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            if (rowPair.size == 1) Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(20.dp))
+            }
+        }
+
+        // Mood Channel Pills
+        item {
+            SectionHeader(title = strings.moodFilterTitle)
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                item {
+                    MoodChip(
+                        label = strings.allMoods,
+                        selected = selectedChannelId == null,
+                        accent = colors.textPrimary,
+                        onClick = { onSelectChannel(null) }
+                    )
+                }
+                items(curatedChannels, key = { it.id }) { channel ->
+                    MoodChip(
+                        label = if (isIndonesian) channel.titleId else channel.titleEn,
+                        selected = selectedChannelId == channel.id,
+                        accent = channel.accentColor,
+                        onClick = { onSelectChannel(channel) }
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(18.dp))
+        }
+
+        if (activeChannel != null && channelTracks.isNotEmpty()) {
+            item {
+                val title = if (isIndonesian) activeChannel.titleId else activeChannel.titleEn
+                SectionHeader(title = title)
+                HorizontalTrackCarousel(
+                    tracks = channelTracks,
+                    currentTrackId = currentTrackId,
+                    isPlaying = isPlaying,
+                    showRank = false,
+                    onPlayTrack = { track -> onPlayTrack(track, channelTracks) },
+                    onOpenArtist = onOpenArtist
+                )
+                Spacer(modifier = Modifier.height(22.dp))
+            }
+        }
+
+        if (picksForYou.isNotEmpty()) {
+            item {
+                SectionHeader(title = strings.picksForYou)
+                HorizontalTrackCarousel(
+                    tracks = picksForYou,
+                    currentTrackId = currentTrackId,
+                    isPlaying = isPlaying,
+                    showRank = false,
+                    onPlayTrack = { track -> onPlayTrack(track, picksForYou) },
+                    onOpenArtist = onOpenArtist
+                )
+                Spacer(modifier = Modifier.height(22.dp))
+            }
+        }
+
+        if (indonesiaHits.isNotEmpty()) {
+            item {
+                SectionHeader(title = strings.topHitsIndonesia)
+                HorizontalTrackCarousel(
+                    tracks = indonesiaHits,
+                    currentTrackId = currentTrackId,
+                    isPlaying = isPlaying,
+                    showRank = true,
+                    onPlayTrack = { track -> onPlayTrack(track, indonesiaHits) },
+                    onOpenArtist = onOpenArtist
+                )
+                Spacer(modifier = Modifier.height(22.dp))
+            }
+        }
+
+        if (globalTop50.isNotEmpty()) {
+            item {
+                SectionHeader(title = strings.globalTop50)
+                Column(
+                    modifier = Modifier.padding(horizontal = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    globalTop50.take(12).forEachIndexed { idx, track ->
+                        TrackListRow(
+                            track = track,
+                            rank = idx + 1,
+                            isCurrent = track.id == currentTrackId,
+                            isPlaying = track.id == currentTrackId && isPlaying,
+                            onPlay = { onPlayTrack(track, globalTop50) },
+                            onToggleFavorite = { onToggleFavorite(track) },
+                            onOpenArtist = { onOpenArtist(track.artist) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SearchOverlayScreen(
+    query: String,
+    results: List<Track>,
+    isLoading: Boolean,
+    recentSearches: List<String>,
+    curatedChannels: List<CuratedMoodChannel>,
+    currentTrackId: String?,
+    isPlaying: Boolean,
+    bottomContentPadding: Dp,
+    onQueryChange: (String) -> Unit,
+    onSubmitQuery: (String) -> Unit,
+    onClearHistory: () -> Unit,
+    onSelectChannel: (CuratedMoodChannel) -> Unit,
+    onPlayTrack: (Track, List<Track>) -> Unit,
+    onToggleFavorite: (Track) -> Unit,
+    onOpenArtist: (String) -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val strings = LocalNoctyStrings.current
+    val colors = NoctyTheme.colors
+    val isIndonesian = strings.language == NoctyLanguage.INDONESIAN
+    val keyboard = LocalSoftwareKeyboardController.current
+
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .statusBarsPadding(),
+        contentPadding = PaddingValues(bottom = bottomContentPadding)
+    ) {
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = strings.navSearchOrb.replaceFirstChar { it.uppercase() },
+                    style = MaterialTheme.typography.displayMedium,
+                    color = colors.textPrimary
+                )
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("close_search_button")
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = strings.close, tint = colors.textPrimary)
+                }
+            }
+
+            OutlinedTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                placeholder = { Text(strings.searchPlaceholder, color = colors.textSecondary) },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = colors.textSecondary) },
+                trailingIcon = {
+                    if (query.isNotEmpty()) {
+                        IconButton(onClick = { onQueryChange("") }) {
+                            Icon(Icons.Rounded.Close, contentDescription = strings.close, tint = colors.textSecondary)
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = CircleShape,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(
+                    onSearch = {
+                        keyboard?.hide()
+                        onSubmitQuery(query)
+                    }
+                ),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = colors.glassSurface,
+                    unfocusedContainerColor = colors.glassSurface,
+                    focusedBorderColor = colors.textPrimary.copy(alpha = 0.65f),
+                    unfocusedBorderColor = colors.glassBorderMid,
+                    focusedTextColor = colors.textPrimary,
+                    unfocusedTextColor = colors.textPrimary
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .testTag("search_input_field")
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+
+        if (query.isBlank()) {
+            if (recentSearches.isNotEmpty()) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(strings.recentSearches, style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
+                        TextButton(onClick = onClearHistory) { Text(strings.clearHistory) }
+                    }
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(recentSearches) { historyItem ->
+                            LiquidGlassSurface(
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clickable { onSubmitQuery(historyItem) }
+                            ) {
+                                Text(
+                                    text = historyItem,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.textPrimary,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                                )
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(18.dp))
+                }
+            }
+
+            item {
+                SectionHeader(title = strings.browseChannels)
+                Column(
+                    modifier = Modifier.padding(horizontal = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    curatedChannels.chunked(2).forEach { pair ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            pair.forEach { channel ->
+                                ChannelCard(
+                                    channel = channel,
+                                    isIndonesian = isIndonesian,
+                                    onClick = {
+                                        val q = if (isIndonesian) channel.titleId else channel.titleEn
+                                        onSelectChannel(channel)
+                                        onSubmitQuery(channel.query.split(" ").firstOrNull() ?: q)
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        } else if (isLoading) {
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 48.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(color = colors.accent)
+                }
+            }
+        } else if (results.isEmpty()) {
+            item {
+                LiquidGlassSurface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 20.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(strings.noSearchResults, style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(strings.tryAnotherKeyword, style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary)
+                    }
+                }
+            }
+        } else {
+            item {
+                SectionHeader(title = "${strings.searchResults} (${results.size})")
+            }
+            items(results, key = { it.id }) { track ->
+                Box(modifier = Modifier.padding(horizontal = 20.dp, vertical = 5.dp)) {
+                    TrackListRow(
+                        track = track,
+                        rank = null,
+                        isCurrent = track.id == currentTrackId,
+                        isPlaying = track.id == currentTrackId && isPlaying,
+                        onPlay = { onPlayTrack(track, results) },
+                        onToggleFavorite = { onToggleFavorite(track) },
+                        onOpenArtist = { onOpenArtist(track.artist) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionHeader(title: String) {
+    val colors = NoctyTheme.colors
+    Text(
+        text = title,
+        style = MaterialTheme.typography.titleLarge,
+        color = colors.textPrimary,
+        modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+    )
+}
+
+@Composable
+private fun QuickPlayTile(
+    track: Track,
+    isCurrent: Boolean,
+    isPlaying: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = NoctyTheme.colors
+    LiquidGlassSurface(
+        shape = RoundedCornerShape(18.dp),
+        elevated = isCurrent,
+        accentBorderColor = if (isCurrent) track.accentColor else null,
+        modifier = modifier
+            .height(62.dp)
+            .clickable(onClick = onClick)
+            .testTag("quick_play_${track.id}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(end = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            NoctyCoverArt(
+                coverUrl = track.coverUrl,
+                contentDescription = track.title,
+                modifier = Modifier
+                    .size(62.dp)
+                    .clip(RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp))
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = track.title,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = track.artist,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (isPlaying) {
+                Icon(
+                    imageVector = Icons.Rounded.GraphicEq,
+                    contentDescription = null,
+                    tint = colors.textPrimary,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MoodChip(
+    label: String,
+    selected: Boolean,
+    accent: Color,
+    onClick: () -> Unit
+) {
+    val colors = NoctyTheme.colors
+    LiquidGlassSurface(
+        shape = CircleShape,
+        elevated = selected,
+        accentBorderColor = if (selected) accent else null,
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .clickable(onClick = onClick)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            color = if (selected) colors.textPrimary else colors.textSecondary,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+        )
+    }
+}
+
+@Composable
+private fun HorizontalTrackCarousel(
+    tracks: List<Track>,
+    currentTrackId: String?,
+    isPlaying: Boolean,
+    showRank: Boolean,
+    onPlayTrack: (Track) -> Unit,
+    onOpenArtist: (String) -> Unit
+) {
+    val colors = NoctyTheme.colors
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = 20.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        itemsIndexed(tracks, key = { _, t -> t.id }) { index, track ->
+            val isCurrent = track.id == currentTrackId
+            LiquidGlassSurface(
+                shape = RoundedCornerShape(24.dp),
+                elevated = isCurrent,
+                accentBorderColor = if (isCurrent) track.accentColor else null,
+                modifier = Modifier
+                    .width(158.dp)
+                    .clickable { onPlayTrack(track) }
+                    .testTag("carousel_track_${track.id}")
+            ) {
+                Column(modifier = Modifier.padding(10.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(138.dp)
+                    ) {
+                        NoctyCoverArt(
+                            coverUrl = track.coverUrl,
+                            contentDescription = track.title,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(16.dp))
+                        )
+                        if (showRank) {
+                            Surface(
+                                shape = CircleShape,
+                                color = Color.Black.copy(alpha = 0.65f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.30f)),
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(8.dp)
+                            ) {
+                                Text(
+                                    text = "#${index + 1}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                        if (isCurrent && isPlaying) {
+                            Surface(
+                                shape = CircleShape,
+                                color = Color.Black.copy(alpha = 0.72f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.4f)),
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(8.dp)
+                                    .size(28.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.GraphicEq,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = track.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = track.artist,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.clickable { onOpenArtist(track.artist) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChannelCard(
+    channel: CuratedMoodChannel,
+    isIndonesian: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = NoctyTheme.colors
+    LiquidGlassSurface(
+        shape = RoundedCornerShape(22.dp),
+        accentBorderColor = channel.accentColor,
+        modifier = modifier
+            .height(94.dp)
+            .clickable(onClick = onClick)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.linearGradient(
+                        listOf(
+                            channel.accentColor.copy(alpha = if (colors.isDark) 0.24f else 0.16f),
+                            Color.Transparent
+                        )
+                    )
+                )
+                .padding(14.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxSize()) {
+                Text(
+                    text = if (isIndonesian) channel.titleId else channel.titleEn,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = if (isIndonesian) channel.subtitleId else channel.subtitleEn,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun TrackListRow(
+    track: Track,
+    rank: Int?,
+    isCurrent: Boolean,
+    isPlaying: Boolean,
+    onPlay: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onOpenArtist: () -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    val colors = NoctyTheme.colors
+    LiquidGlassSurface(
+        shape = RoundedCornerShape(20.dp),
+        elevated = isCurrent,
+        accentBorderColor = if (isCurrent) track.accentColor else null,
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable(onClick = onPlay)
+            .testTag("track_row_${track.id}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (rank != null) {
+                Text(
+                    text = rank.toString().padStart(2, '0'),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (rank <= 3) colors.textPrimary else colors.textMuted,
+                    modifier = Modifier.width(26.dp)
+                )
+            }
+            NoctyCoverArt(
+                coverUrl = track.coverUrl,
+                contentDescription = track.title,
+                modifier = Modifier
+                    .size(50.dp)
+                    .clip(RoundedCornerShape(12.dp))
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = track.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = track.artist,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.clickable(onClick = onOpenArtist)
+                )
+            }
+            if (isPlaying) {
+                Icon(
+                    imageVector = Icons.Rounded.GraphicEq,
+                    contentDescription = null,
+                    tint = colors.textPrimary,
+                    modifier = Modifier
+                        .padding(end = 6.dp)
+                        .size(18.dp)
+                )
+            } else {
+                Text(
+                    text = formatDurationMs(track.durationMs),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.textMuted,
+                    modifier = Modifier.padding(end = 4.dp)
+                )
+            }
+            IconButton(
+                onClick = onToggleFavorite,
+                modifier = Modifier.minimumInteractiveComponentSize()
+            ) {
+                Icon(
+                    imageVector = if (track.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    contentDescription = "Favorite",
+                    tint = if (track.isFavorite) NoctyPalette.PinkRefractive else colors.textSecondary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+    }
+}

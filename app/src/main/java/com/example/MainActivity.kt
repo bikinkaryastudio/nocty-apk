@@ -1,0 +1,695 @@
+package com.example
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.model.AuthState
+import com.example.data.model.DynamicIslandModel
+import com.example.data.model.NoctyTab
+import com.example.data.model.TrackDownloadStatus
+import com.example.i18n.LocalNoctyStrings
+import com.example.i18n.stringsFor
+import com.example.ui.components.AtmosphericMeshGlow
+import com.example.ui.components.DynamicIslandWidget
+import com.example.ui.components.FloatingMiniPlayer
+import com.example.ui.components.Ios26BottomDockAndSearchOrb
+import com.example.ui.components.LocalBackgroundHazeState
+import com.example.ui.screens.ArtistProfileDialog
+import com.example.ui.screens.EditProfileScreen
+import com.example.ui.screens.ExploreScreen
+import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.LibraryScreen
+import com.example.ui.screens.NoctyStudioScreen
+import com.example.ui.screens.NoctyTwinScreen
+import com.example.ui.screens.NowPlayingSheet
+import com.example.ui.screens.ProfileScreen
+import com.example.ui.screens.SearchOverlayScreen
+import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.SplashScreen
+import com.example.ui.screens.WelcomeAuthGateScreen
+import com.example.ui.theme.NoctyTheme
+import com.example.ui.viewmodel.NoctyViewModel
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
+
+class MainActivity : ComponentActivity() {
+
+    private val viewModel: NoctyViewModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        viewModel.handleDeeplink(intent)
+
+        setContent {
+            val settings by viewModel.settings.collectAsStateWithLifecycle()
+            val strings = remember(settings.language) { stringsFor(settings.language) }
+
+            CompositionLocalProvider(LocalNoctyStrings provides strings) {
+                NoctyTheme(
+                    themeMode = settings.themeMode,
+                    glassIntensity = settings.glassIntensity,
+                    hapticsEnabled = settings.hapticFeedbackEnabled
+                ) {
+                    NoctyRootApp(viewModel = viewModel)
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        viewModel.handleDeeplink(intent)
+    }
+}
+
+@Composable
+private fun NoctyRootApp(viewModel: NoctyViewModel) {
+    val authState by viewModel.authState.collectAsStateWithLifecycle()
+    val authLoading by viewModel.authLoading.collectAsStateWithLifecycle()
+    val authError by viewModel.authError.collectAsStateWithLifecycle()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
+    val isSearchOpen by viewModel.isSearchOpen.collectAsStateWithLifecycle()
+    val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
+
+    val homeLoading by viewModel.homeLoading.collectAsStateWithLifecycle()
+    val indonesiaHits by viewModel.indonesiaHits.collectAsStateWithLifecycle()
+    val globalTop50 by viewModel.globalTop50.collectAsStateWithLifecycle()
+    val picksForYou by viewModel.picksForYou.collectAsStateWithLifecycle()
+    val selectedChannelId by viewModel.selectedChannelId.collectAsStateWithLifecycle()
+    val channelTracks by viewModel.channelTracks.collectAsStateWithLifecycle()
+
+    val libraryFilter by viewModel.libraryFilter.collectAsStateWithLifecycle()
+    val userPlaylists by viewModel.userPlaylists.collectAsStateWithLifecycle()
+    val localAudioTracks by viewModel.localAudioTracks.collectAsStateWithLifecycle()
+    val scanningLocalAudio by viewModel.scanningLocalAudio.collectAsStateWithLifecycle()
+    val favoriteTracks by viewModel.favoriteTracks.collectAsStateWithLifecycle()
+    val recentEntries by viewModel.recentEntries.collectAsStateWithLifecycle()
+    val spaceCards by viewModel.spaceCards.collectAsStateWithLifecycle()
+    val lyricWhispers by viewModel.lyricWhispers.collectAsStateWithLifecycle()
+
+    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+    val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
+    val searchLoading by viewModel.searchLoading.collectAsStateWithLifecycle()
+    val recentSearches by viewModel.recentSearches.collectAsStateWithLifecycle()
+
+    val lyrics by viewModel.lyrics.collectAsStateWithLifecycle()
+    val lyricsLoading by viewModel.lyricsLoading.collectAsStateWithLifecycle()
+    val lyricOffsetMs by viewModel.lyricOffsetMs.collectAsStateWithLifecycle()
+
+    val artistProfile by viewModel.artistProfile.collectAsStateWithLifecycle()
+    val artistLoading by viewModel.artistLoading.collectAsStateWithLifecycle()
+    val cacheSizeMb by viewModel.cacheSizeMb.collectAsStateWithLifecycle()
+    val appUpdateChecking by viewModel.appUpdateChecking.collectAsStateWithLifecycle()
+    val appUpdateInfo by viewModel.appUpdateInfo.collectAsStateWithLifecycle()
+
+    val twinState by viewModel.twinState.collectAsStateWithLifecycle()
+    val twinServerUrl by viewModel.twinServerUrl.collectAsStateWithLifecycle()
+    val ambientLayers by viewModel.ambientLayers.collectAsStateWithLifecycle()
+    val incomingIslandNotification by viewModel.incomingIslandNotification.collectAsStateWithLifecycle()
+    val downloadsState by viewModel.downloadsState.collectAsStateWithLifecycle()
+
+    val showNowPlaying by viewModel.isNowPlayingOpen.collectAsStateWithLifecycle()
+    var openDspOnSheet by remember { mutableStateOf(false) }
+    var openQualityOnSheet by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
+    var showStudio by remember { mutableStateOf(false) }
+    var showEditProfile by rememberSaveable { mutableStateOf(false) }
+
+    val context = LocalContext.current
+    val notificationLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { }
+
+    LaunchedEffect(authState) {
+        if (authState is AuthState.Authenticated && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    when (val currentAuth = authState) {
+        is AuthState.Splash -> {
+            SplashScreen()
+        }
+
+        is AuthState.Unauthenticated -> {
+            WelcomeAuthGateScreen(
+                isLoading = authLoading,
+                errorMessage = authError,
+                currentLanguage = settings.language,
+                onToggleLanguage = viewModel::setLanguage,
+                onGoogleSignIn = viewModel::signInWithGoogle,
+                onEmailSignIn = viewModel::signInWithEmail,
+                onEmailSignUp = viewModel::signUpWithEmail,
+                onGuestSignIn = viewModel::enterGuestMode,
+                onClearError = viewModel::clearAuthError
+            )
+        }
+
+        is AuthState.Authenticated -> {
+            val bgHazeState = remember { HazeState() }
+            val overlayHazeState = remember { HazeState() }
+            val currentTrack = playbackState.currentTrack
+            val recentTracks = remember(recentEntries) { recentEntries.map { it.track } }
+
+            val showDynamicIsland = currentTrack != null &&
+                settings.floatingDynamicIslandEnabled &&
+                selectedTab != NoctyTab.PROFILE &&
+                !isSearchOpen &&
+                !showNowPlaying &&
+                !showSettings &&
+                !showStudio &&
+                !showEditProfile
+            val showMiniPlayer = currentTrack != null &&
+                !showNowPlaying &&
+                !showSettings &&
+                !showStudio &&
+                !showEditProfile
+
+            val topOverlayPadding = when {
+                showDynamicIsland && settings.dynamicIslandModel == DynamicIslandModel.CONCAVE_NOTCH -> 60.dp
+                showDynamicIsland -> 54.dp
+                else -> 0.dp
+            }
+            val bottomPadding = if (showMiniPlayer) 182.dp else 108.dp
+
+            BackHandler(enabled = isSearchOpen && !showNowPlaying && !showSettings && !showStudio && !showEditProfile) {
+                viewModel.closeSearch()
+            }
+            BackHandler(enabled = !isSearchOpen && selectedTab != NoctyTab.HOME && !showNowPlaying && !showSettings && !showStudio && !showEditProfile) {
+                viewModel.selectTab(NoctyTab.HOME)
+            }
+
+            Box(modifier = Modifier.fillMaxSize()) {
+                AtmosphericMeshGlow(
+                    primaryGlow = if (currentTrack != null) playbackState.dominantColor else Color.Transparent,
+                    secondaryGlow = if (currentTrack != null) playbackState.secondaryGlowColor else Color.Transparent,
+                    tertiaryGlow = if (currentTrack != null) playbackState.tertiaryGlowColor else Color.Transparent,
+                    isPlaying = playbackState.isPlaying,
+                    modifier = Modifier.hazeSource(bgHazeState)
+                )
+
+                CompositionLocalProvider(LocalBackgroundHazeState provides bgHazeState) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .hazeSource(overlayHazeState)
+                    ) {
+                        if (isSearchOpen) {
+                            SearchOverlayScreen(
+                                query = searchQuery,
+                                results = searchResults,
+                                isLoading = searchLoading,
+                                recentSearches = recentSearches,
+                                curatedChannels = viewModel.curatedChannels,
+                                currentTrackId = currentTrack?.id,
+                                isPlaying = playbackState.isPlaying,
+                                bottomContentPadding = bottomPadding,
+                                onQueryChange = viewModel::updateSearchQuery,
+                                onSubmitQuery = viewModel::submitSearch,
+                                onClearHistory = viewModel::clearSearchHistory,
+                                onSelectChannel = { channel -> viewModel.selectChannel(channel) },
+                                onPlayTrack = viewModel::playTrack,
+                                onToggleFavorite = viewModel::toggleFavorite,
+                                onOpenArtist = viewModel::openArtistProfile,
+                                onClose = viewModel::closeSearch
+                            )
+                        } else {
+                            when (selectedTab) {
+                                NoctyTab.HOME -> HomeScreen(
+                                    profile = currentAuth.profile,
+                                    indonesiaHits = indonesiaHits,
+                                    globalTop50 = globalTop50,
+                                    picksForYou = picksForYou,
+                                    recentTracks = recentTracks,
+                                    curatedChannels = viewModel.curatedChannels,
+                                    selectedChannelId = selectedChannelId,
+                                    channelTracks = channelTracks,
+                                    currentTrackId = currentTrack?.id,
+                                    isPlaying = playbackState.isPlaying,
+                                    isLoading = homeLoading,
+                                    topOverlayPadding = topOverlayPadding,
+                                    bottomContentPadding = bottomPadding,
+                                    onOpenSettings = {
+                                        viewModel.refreshCacheSize()
+                                        showSettings = true
+                                    },
+                                    onOpenStudio = { showStudio = true },
+                                    onRefreshFeed = viewModel::refreshHomeFeed,
+                                    onSelectChannel = viewModel::selectChannel,
+                                    onPlayTrack = viewModel::playTrack,
+                                    onToggleFavorite = viewModel::toggleFavorite,
+                                    onOpenArtist = viewModel::openArtistProfile,
+                                    onOpenProfile = { viewModel.selectTab(NoctyTab.PROFILE) }
+                                )
+
+                                NoctyTab.EXPLORE -> ExploreScreen(
+                                    curatedChannels = viewModel.curatedChannels,
+                                    selectedChannelId = selectedChannelId,
+                                    channelTracks = channelTracks,
+                                    indonesiaHits = indonesiaHits,
+                                    globalTop50 = globalTop50,
+                                    currentTrackId = currentTrack?.id,
+                                    isPlaying = playbackState.isPlaying,
+                                    topOverlayPadding = topOverlayPadding,
+                                    bottomContentPadding = bottomPadding,
+                                    onOpenSearch = viewModel::openSearch,
+                                    onSelectChannel = { channel -> viewModel.selectChannel(channel) },
+                                    onPlayTrack = viewModel::playTrack,
+                                    onToggleFavorite = viewModel::toggleFavorite,
+                                    onOpenArtist = viewModel::openArtistProfile
+                                )
+
+                                NoctyTab.LIBRARY -> LibraryScreen(
+                                    activeFilter = libraryFilter,
+                                    playlists = userPlaylists,
+                                    likedTracks = favoriteTracks,
+                                    localAudioTracks = localAudioTracks,
+                                    currentTrackId = currentTrack?.id,
+                                    isPlaying = playbackState.isPlaying,
+                                    isScanningLocalAudio = scanningLocalAudio,
+                                    topOverlayPadding = topOverlayPadding,
+                                    bottomContentPadding = bottomPadding,
+                                    onSelectFilter = viewModel::setLibraryFilter,
+                                    onCreatePlaylist = { name -> viewModel.createPlaylist(name) },
+                                    onOpenStudio = { showStudio = true },
+                                    onScanLocalAudio = viewModel::scanDeviceMediaStoreAudio,
+                                    onImportLocalAudio = viewModel::importLocalAudioUris,
+                                    onPlayTrack = viewModel::playTrack,
+                                    onToggleFavorite = viewModel::toggleFavorite,
+                                    onOpenArtist = viewModel::openArtistProfile
+                                )
+
+                                NoctyTab.TWIN -> NoctyTwinScreen(
+                                    profile = currentAuth.profile,
+                                    twinState = twinState,
+                                    twinServerUrl = twinServerUrl,
+                                    defaultIsPublic = settings.defaultTwinRoomPublic,
+                                    currentTrack = currentTrack,
+                                    isPlaying = playbackState.isPlaying,
+                                    topOverlayPadding = topOverlayPadding,
+                                    bottomContentPadding = bottomPadding,
+                                    onCreateRoom = viewModel::createTwinRoom,
+                                    onJoinRoom = viewModel::joinTwinRoom,
+                                    onLeaveOrEndRoom = viewModel::leaveOrEndTwinRoom,
+                                    onRefreshPublicRooms = viewModel::refreshPublicTwinRooms,
+                                    onUpdateServerUrl = viewModel::updateTwinServerUrl,
+                                    onSendChat = viewModel::sendTwinChat,
+                                    onSendPulse = viewModel::sendTwinPulse,
+                                    onQueueCurrent = viewModel::queueCurrentToTwin,
+                                    onSyncNow = viewModel::syncPlaybackToTwin,
+                                    onTogglePlayPause = viewModel::togglePlayPause,
+                                    onApproveQueue = viewModel::approveTwinQueueItem,
+                                    onRejectQueue = viewModel::rejectTwinQueueItem,
+                                    onUpdatePresence = viewModel::updateTwinPresence
+                                )
+
+                                NoctyTab.PROFILE -> ProfileScreen(
+                                    profile = currentAuth.profile,
+                                    favoriteTracks = favoriteTracks,
+                                    recentEntries = recentEntries,
+                                    fallbackTracks = (picksForYou + indonesiaHits).distinctBy { it.id },
+                                    spaceCards = spaceCards,
+                                    currentTrack = currentTrack,
+                                    isPlaying = playbackState.isPlaying,
+                                    recapSummary = viewModel.buildRecapSummary(currentAuth.profile),
+                                    lyricWhispers = lyricWhispers,
+                                    profileBackgroundMode = settings.profileBackgroundMode,
+                                    profileCustomMediaUri = settings.profileCustomMediaUri,
+                                    profileBackgroundBlur = settings.profileBackgroundBlur,
+                                    profileBackgroundDim = settings.profileBackgroundDim,
+                                    profileBackgroundMonochrome = settings.profileBackgroundMonochrome,
+                                    topOverlayPadding = topOverlayPadding,
+                                    bottomContentPadding = bottomPadding,
+                                    onNavigateBack = { viewModel.selectTab(NoctyTab.HOME) },
+                                    onOpenEditProfile = { showEditProfile = true },
+                                    onOpenSettings = {
+                                        viewModel.refreshCacheSize()
+                                        showSettings = true
+                                    },
+                                    onOpenStudio = { showStudio = true },
+                                    onOpenTwin = { viewModel.selectTab(NoctyTab.TWIN) },
+                                    onPlayTrack = viewModel::playTrack,
+                                    onUpdateSpaceCard = viewModel::updateSpaceCard,
+                                    onSaveLyricWhisper = viewModel::saveLyricWhisper
+                                )
+                            }
+                        }
+                    }
+
+                    // Dynamic Island / Live Activity Overlay at top center
+                    val isNotchModel = settings.dynamicIslandModel == DynamicIslandModel.CONCAVE_NOTCH
+                    AnimatedVisibility(
+                        visible = showDynamicIsland,
+                        enter = fadeIn() + slideInVertically { -it },
+                        exit = fadeOut() + slideOutVertically { -it },
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .then(
+                                if (isNotchModel) {
+                                    Modifier.padding(horizontal = 8.dp)
+                                } else {
+                                    Modifier
+                                        .statusBarsPadding()
+                                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                                }
+                            )
+                            .widthIn(max = 480.dp)
+                    ) {
+                        currentTrack?.let { activeTrack ->
+                            DynamicIslandWidget(
+                                track = activeTrack,
+                                isPlaying = playbackState.isPlaying,
+                                positionMs = playbackState.positionMs,
+                                durationMs = playbackState.durationMs,
+                                dominantGlow = playbackState.dominantColor,
+                                model = settings.dynamicIslandModel,
+                                material = settings.dynamicIslandMaterial,
+                                offsetX = settings.dynamicIslandOffsetX,
+                                incomingNotification = incomingIslandNotification,
+                                onDismissNotification = viewModel::dismissNotificationMorph,
+                                onTogglePlayPause = viewModel::togglePlayPause,
+                                onSkipPrevious = viewModel::skipPrevious,
+                                onSkipNext = viewModel::skipNext,
+                                onOpenNowPlaying = {
+                                    openDspOnSheet = false
+                                    openQualityOnSheet = false
+                                    viewModel.openNowPlaying()
+                                },
+                                onOpenQualitySheet = {
+                                    openDspOnSheet = false
+                                    openQualityOnSheet = true
+                                    viewModel.openNowPlaying()
+                                }
+                            )
+                        }
+                    }
+
+                    // Floating Mini-Player + iOS 26 Dock & Separate Search Orb
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding()
+                            .padding(bottom = 12.dp)
+                    ) {
+                        AnimatedVisibility(
+                            visible = showMiniPlayer,
+                            enter = fadeIn() + slideInVertically { it / 2 },
+                            exit = fadeOut() + slideOutVertically { it / 2 }
+                        ) {
+                            currentTrack?.let { activeTrack ->
+                                FloatingMiniPlayer(
+                                    track = activeTrack,
+                                    isPlaying = playbackState.isPlaying,
+                                    isBuffering = (playbackState.isBuffering || playbackState.isResolvingStream || playbackState.isConnecting) && playbackState.playbackError == null,
+                                    positionMs = playbackState.positionMs,
+                                    durationMs = playbackState.durationMs,
+                                    dominantGlow = playbackState.dominantColor,
+                                    hazeState = overlayHazeState,
+                                    playbackError = playbackState.playbackError,
+                                    onOpenNowPlaying = {
+                                        openDspOnSheet = false
+                                        openQualityOnSheet = false
+                                        viewModel.openNowPlaying()
+                                    },
+                                    onTogglePlayPause = viewModel::togglePlayPause,
+                                    onSkipNext = viewModel::skipNext
+                                )
+                            }
+                        }
+
+                        if (showMiniPlayer) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                        }
+
+                        Ios26BottomDockAndSearchOrb(
+                            selectedTab = selectedTab,
+                            isSearchOpen = isSearchOpen,
+                            hazeState = overlayHazeState,
+                            onSelectTab = viewModel::selectTab,
+                            onToggleSearch = {
+                                if (isSearchOpen) viewModel.closeSearch() else viewModel.openSearch()
+                            }
+                        )
+                    }
+                }
+
+                // Complete Native Settings Screen
+                AnimatedVisibility(
+                    visible = showSettings,
+                    enter = fadeIn() + slideInVertically { it / 4 },
+                    exit = fadeOut() + slideOutVertically { it / 4 }
+                ) {
+                    SettingsScreen(
+                        profile = currentAuth.profile,
+                        settings = settings,
+                        currentTrack = currentTrack,
+                        cacheSizeMb = cacheSizeMb,
+                        deviceIslandInfo = viewModel.deviceIslandInfo,
+                        appUpdateChecking = appUpdateChecking,
+                        appUpdateInfo = appUpdateInfo,
+                        dominantGlow = playbackState.dominantColor,
+                        secondaryGlow = playbackState.secondaryGlowColor,
+                        onUpdateSettings = viewModel::updateSettings,
+                        onSetFloatingDynamicIsland = viewModel::setFloatingDynamicIsland,
+                        onTestNotificationMorph = viewModel::triggerNotificationMorphPreview,
+                        onCheckForAppUpdates = viewModel::checkForAppUpdates,
+                        onSetLanguage = viewModel::setLanguage,
+                        onSetThemeMode = viewModel::setThemeMode,
+                        onSetAudioQuality = viewModel::setAudioQuality,
+                        onOpenDsp = {
+                            if (currentTrack == null) {
+                                val fallback = picksForYou.firstOrNull() ?: indonesiaHits.firstOrNull()
+                                if (fallback != null) viewModel.playTrack(fallback)
+                            }
+                            showSettings = false
+                            openDspOnSheet = true
+                            viewModel.openNowPlaying()
+                        },
+                        onOpenStudio = {
+                            showSettings = false
+                            showStudio = true
+                        },
+                        onOpenEditProfile = {
+                            showSettings = false
+                            showEditProfile = true
+                        },
+                        onScanLocalAudio = viewModel::scanDeviceMediaStoreAudio,
+                        onImportLocalAudio = viewModel::importLocalAudioUris,
+                        onClearCache = viewModel::clearAllCaches,
+                        onSignOut = {
+                            showSettings = false
+                            viewModel.signOut()
+                        },
+                        onClose = { showSettings = false }
+                    )
+                }
+
+                // Full-Screen Edit Profile Screen
+                AnimatedVisibility(
+                    visible = showEditProfile,
+                    enter = fadeIn() + slideInVertically { it / 4 },
+                    exit = fadeOut() + slideOutVertically { it / 4 }
+                ) {
+                    EditProfileScreen(
+                        profile = currentAuth.profile,
+                        settings = settings,
+                        currentTrack = currentTrack,
+                        fallbackTracks = (picksForYou + indonesiaHits + globalTop50).distinctBy { it.id },
+                        onSearchCoverTracks = viewModel::searchCoverArtTracks,
+                        onSaveFullProfile = { name, handle, bio, moodStatus, avatarUri, tags, bgMode, mediaUri, blur, dim, mono ->
+                            viewModel.updateFullProfile(
+                                displayName = name,
+                                username = handle,
+                                bio = bio,
+                                moodStatus = moodStatus,
+                                localAvatarUri = avatarUri,
+                                moodTags = tags,
+                                profileBackgroundMode = bgMode,
+                                profileCustomMediaUri = mediaUri,
+                                profileBackgroundBlur = blur,
+                                profileBackgroundDim = dim,
+                                profileBackgroundMonochrome = mono
+                            )
+                            showEditProfile = false
+                        },
+                        onSignOut = {
+                            showEditProfile = false
+                            viewModel.signOut()
+                        },
+                        onCancel = { showEditProfile = false }
+                    )
+                }
+
+                // Nocty Studio Screen (Audio DSP, Ambient Mixer, Lyric Card Maker)
+                AnimatedVisibility(
+                    visible = showStudio,
+                    enter = fadeIn() + slideInVertically { it / 4 },
+                    exit = fadeOut() + slideOutVertically { it / 4 }
+                ) {
+                    NoctyStudioScreen(
+                        dspState = playbackState.dspState,
+                        ambientLayers = ambientLayers,
+                        currentTrack = currentTrack,
+                        fallbackTrack = picksForYou.firstOrNull() ?: indonesiaHits.firstOrNull(),
+                        dominantColor = playbackState.dominantColor,
+                        secondaryColor = playbackState.secondaryGlowColor,
+                        profile = currentAuth.profile,
+                        recapSummary = viewModel.buildRecapSummary(currentAuth.profile),
+                        recentTracks = recentTracks,
+                        lyricWhispers = lyricWhispers,
+                        onSaveLyricWhisper = viewModel::saveLyricWhisper,
+                        onPlayTrack = viewModel::playTrack,
+                        onApplyStudioPreset = viewModel::applyStudioPreset,
+                        onApplyEqPreset = viewModel::applyEqPreset,
+                        onUpdateEqBand = viewModel::updateEqBand,
+                        onSetBassBoost = viewModel::setBassBoost,
+                        onSetReverbPreset = viewModel::setReverbPreset,
+                        onSetPlaybackSpeed = viewModel::setPlaybackSpeed,
+                        onSetPitchLock = viewModel::setPitchLock,
+                        onSetLoudnessGain = viewModel::setLoudnessGain,
+                        onToggleAmbientLayer = viewModel::toggleAmbientLayer,
+                        onSetAmbientVolume = viewModel::setAmbientLayerVolume,
+                        onMuteAllAmbient = viewModel::muteAllAmbient,
+                        onClose = { showStudio = false }
+                    )
+                }
+
+                // Full-screen Now Playing Sheet (rendered above overlays when triggered)
+                AnimatedVisibility(
+                    visible = showNowPlaying && currentTrack != null,
+                    enter = fadeIn() + slideInVertically { it },
+                    exit = fadeOut() + slideOutVertically { it }
+                ) {
+                    val activeTrack = currentTrack
+                    val currentDownloadStatus = remember(activeTrack?.id, downloadsState) {
+                        runCatching {
+                            downloadsState[activeTrack?.id]?.status?.let { TrackDownloadStatus.valueOf(it) }
+                        }.getOrNull() ?: TrackDownloadStatus.NONE
+                    }
+                    NowPlayingSheet(
+                        playbackState = playbackState,
+                        lyrics = lyrics,
+                        lyricsLoading = lyricsLoading,
+                        lyricOffsetMs = lyricOffsetMs,
+                        lyricWhisper = activeTrack?.let { lyricWhispers[it.id] },
+                        playlists = userPlaylists,
+                        downloadStatus = currentDownloadStatus,
+                        showDspModalInitial = openDspOnSheet,
+                        showQualityModalInitial = openQualityOnSheet,
+                        onDismiss = {
+                            viewModel.closeNowPlaying()
+                            openDspOnSheet = false
+                            openQualityOnSheet = false
+                        },
+                        onTogglePlayPause = viewModel::togglePlayPause,
+                        onSeekTo = viewModel::seekTo,
+                        onSkipNext = viewModel::skipNext,
+                        onSkipPrevious = viewModel::skipPrevious,
+                        onToggleShuffle = viewModel::toggleShuffle,
+                        onCycleRepeat = viewModel::cycleRepeatMode,
+                        onToggleFavorite = viewModel::toggleFavorite,
+                        onDownloadOffline = viewModel::downloadTrackOffline,
+                        onSelectTrackFromQueue = { t -> viewModel.playTrack(t, playbackState.queue) },
+                        onSetSleepTimer = viewModel::setSleepTimer,
+                        onAdjustLyricOffset = viewModel::adjustLyricOffset,
+                        onResetLyricOffset = viewModel::resetLyricOffset,
+                        onApplyEqPreset = viewModel::applyEqPreset,
+                        onUpdateEqBand = viewModel::updateEqBand,
+                        onSetBassBoost = viewModel::setBassBoost,
+                        onSetReverbPreset = viewModel::setReverbPreset,
+                        onSetPlaybackSpeed = viewModel::setPlaybackSpeed,
+                        onSetPitchLock = viewModel::setPitchLock,
+                        onApplyStudioPreset = viewModel::applyStudioPreset,
+                        onSetLoudnessGain = viewModel::setLoudnessGain,
+                        onSetAudioQuality = viewModel::setAudioQuality,
+                        onSaveLyricWhisper = viewModel::saveLyricWhisper,
+                        onAddToPlaylist = viewModel::addTrackToPlaylist,
+                        onCreatePlaylistWithTrack = { name, track -> viewModel.createPlaylist(name, track) },
+                        onOpenArtistProfile = { artist ->
+                            viewModel.closeNowPlaying()
+                            viewModel.openArtistProfile(artist)
+                        },
+                        onLoadMvStreams = viewModel::loadMvStreamsForCurrentTrack,
+                        onCycleMvSource = viewModel::cycleMvSource,
+                        onVibeShuffle = viewModel::vibeShuffle,
+                        onOpenStudio = {
+                            viewModel.closeNowPlaying()
+                            showStudio = true
+                        },
+                        onOpenTwin = {
+                            viewModel.closeNowPlaying()
+                            viewModel.selectTab(NoctyTab.TWIN)
+                        },
+                        onOpenIslandSettings = {
+                            viewModel.closeNowPlaying()
+                            viewModel.refreshCacheSize()
+                            showSettings = true
+                        },
+                        onOpenSlipNocty = {
+                            viewModel.closeNowPlaying()
+                            viewModel.selectTab(NoctyTab.PROFILE)
+                        },
+                        onRetryPlayback = viewModel::retryCurrentTrack
+                    )
+                }
+
+                // Artist Profile Modal
+                artistProfile?.let { artistData ->
+                    ArtistProfileDialog(
+                        artistData = artistData,
+                        isLoading = artistLoading,
+                        onPlayTrack = viewModel::playTrack,
+                        onDismiss = viewModel::closeArtistProfile
+                    )
+                }
+            }
+        }
+    }
+}

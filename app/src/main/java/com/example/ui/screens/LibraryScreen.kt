@@ -1,0 +1,560 @@
+package com.example.ui.screens
+
+import android.Manifest
+import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.example.data.local.LocalAudioScanner
+import com.example.data.model.ArtistProfileData
+import com.example.data.model.LibraryFilter
+import com.example.data.model.Track
+import com.example.data.model.UserPlaylist
+import com.example.i18n.LocalNoctyStrings
+import com.example.ui.components.LiquidGlassSurface
+import com.example.ui.components.NoctyCoverArt
+import com.example.ui.theme.NoctyPalette
+import com.example.ui.theme.NoctyTheme
+
+@Composable
+fun LibraryScreen(
+    activeFilter: LibraryFilter,
+    playlists: List<UserPlaylist>,
+    likedTracks: List<Track>,
+    localAudioTracks: List<Track>,
+    currentTrackId: String?,
+    isPlaying: Boolean,
+    isScanningLocalAudio: Boolean = false,
+    topOverlayPadding: Dp,
+    bottomContentPadding: Dp,
+    onSelectFilter: (LibraryFilter) -> Unit,
+    onCreatePlaylist: (String) -> Unit,
+    onOpenStudio: () -> Unit = {},
+    onScanLocalAudio: () -> Unit = {},
+    onImportLocalAudio: (List<Uri>) -> Unit,
+    onPlayTrack: (Track, List<Track>) -> Unit,
+    onToggleFavorite: (Track) -> Unit,
+    onOpenArtist: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val strings = LocalNoctyStrings.current
+    val colors = NoctyTheme.colors
+    val context = LocalContext.current
+    var showCreatePlaylistDialog by remember { mutableStateOf(false) }
+
+    // Zero-permission SAF Audio Picker (`audio/*`) fallback & manual multi-file import
+    val audioPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            onImportLocalAudio(uris)
+        }
+    }
+
+    // Scoped READ_MEDIA_AUDIO runtime permission flow for automatic MediaStore MP3/FLAC/M4A/WAV scan
+    val readAudioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            onScanLocalAudio()
+        } else {
+            audioPicker.launch(arrayOf("audio/*"))
+        }
+    }
+
+    val triggerMediaStoreScanOrFallback = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !LocalAudioScanner.hasAudioScanPermission(context)
+        ) {
+            readAudioPermissionLauncher.launch(Manifest.permission.READ_MEDIA_AUDIO)
+        } else {
+            onScanLocalAudio()
+        }
+    }
+
+    val allCombined = remember(likedTracks, localAudioTracks, playlists) {
+        (likedTracks + localAudioTracks + playlists.flatMap { it.tracks }).distinctBy { it.id }
+    }
+
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = topOverlayPadding, bottom = bottomContentPadding)
+    ) {
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = strings.libraryTitle,
+                    style = MaterialTheme.typography.displayMedium,
+                    color = colors.textPrimary
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LiquidGlassSurface(
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clickable(onClick = onOpenStudio)
+                            .testTag("library_studio_button")
+                    ) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Rounded.AutoAwesome,
+                                contentDescription = strings.studioTitle,
+                                tint = NoctyPalette.AuroraViolet
+                            )
+                        }
+                    }
+                    LiquidGlassSurface(
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clickable { audioPicker.launch(arrayOf("audio/*")) }
+                            .testTag("library_import_audio_button")
+                    ) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Rounded.FolderOpen, contentDescription = strings.importLocalAudio, tint = colors.textPrimary)
+                        }
+                    }
+                    LiquidGlassSurface(
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clickable { showCreatePlaylistDialog = true }
+                            .testTag("library_create_playlist_button")
+                    ) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Rounded.Add, contentDescription = strings.createPlaylist, tint = colors.textPrimary)
+                        }
+                    }
+                }
+            }
+
+            // Filter Pills (`All` | `Playlists` | `Liked Songs` | `Local Audio`)
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                val filters = listOf(
+                    LibraryFilter.ALL to strings.filterAll,
+                    LibraryFilter.PLAYLISTS to strings.filterPlaylists,
+                    LibraryFilter.LIKED to strings.filterLiked,
+                    LibraryFilter.LOCAL_AUDIO to strings.filterLocalAudio
+                )
+                items(filters) { (filter, label) ->
+                    val selected = activeFilter == filter
+                    LiquidGlassSurface(
+                        shape = CircleShape,
+                        elevated = selected,
+                        accentBorderColor = if (selected) NoctyPalette.LimeVolt else null,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clickable { onSelectFilter(filter) }
+                            .testTag("library_filter_${filter.name.lowercase()}")
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (selected) colors.textPrimary else colors.textSecondary,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+
+        // Local Audio Quick Scan & Import Card when viewing Local Audio or All
+        if (activeFilter == LibraryFilter.LOCAL_AUDIO || activeFilter == LibraryFilter.ALL) {
+            item {
+                LiquidGlassSurface(
+                    shape = RoundedCornerShape(22.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 6.dp)
+                        .clickable { triggerMediaStoreScanOrFallback() }
+                        .testTag("library_scan_media_store_card")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(Icons.Rounded.AudioFile, contentDescription = null, tint = colors.textPrimary)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(strings.importLocalAudio, style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
+                            Text(
+                                "${localAudioTracks.size} MP3 / FLAC / M4A / WAV",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.textSecondary
+                            )
+                        }
+                        if (isScanningLocalAudio) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = colors.textPrimary
+                            )
+                        } else {
+                            Icon(Icons.Rounded.Add, contentDescription = null, tint = colors.textSecondary)
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+            }
+        }
+
+        // Playlists Section
+        if ((activeFilter == LibraryFilter.ALL || activeFilter == LibraryFilter.PLAYLISTS) && playlists.isNotEmpty()) {
+            item {
+                Text(
+                    text = strings.filterPlaylists,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = colors.textPrimary,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
+                )
+            }
+            items(playlists, key = { it.id }) { pl ->
+                LiquidGlassSurface(
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 5.dp)
+                        .clickable {
+                            pl.tracks.firstOrNull()?.let { first -> onPlayTrack(first, pl.tracks) }
+                        }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        NoctyCoverArt(
+                            coverUrl = pl.tracks.firstOrNull()?.coverUrl,
+                            contentDescription = pl.name,
+                            modifier = Modifier
+                                .size(50.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(pl.name, style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
+                            Text("${pl.tracks.size} songs", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
+                        }
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = "Play playlist", tint = colors.textPrimary)
+                    }
+                }
+            }
+        }
+
+        // Track list according to active filter
+        val displayTracks = when (activeFilter) {
+            LibraryFilter.ALL -> allCombined
+            LibraryFilter.LIKED -> likedTracks
+            LibraryFilter.LOCAL_AUDIO -> localAudioTracks
+            LibraryFilter.PLAYLISTS -> emptyList()
+        }
+
+        if (displayTracks.isEmpty() && (activeFilter != LibraryFilter.PLAYLISTS || playlists.isEmpty())) {
+            item {
+                LiquidGlassSurface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 14.dp)
+                ) {
+                    Text(
+                        text = strings.emptyLibraryHint,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textSecondary,
+                        modifier = Modifier.padding(20.dp)
+                    )
+                }
+            }
+        } else {
+            items(displayTracks, key = { "${activeFilter.name}_${it.id}" }) { track ->
+                Box(modifier = Modifier.padding(horizontal = 20.dp, vertical = 5.dp)) {
+                    TrackListRow(
+                        track = track,
+                        rank = null,
+                        isCurrent = track.id == currentTrackId,
+                        isPlaying = track.id == currentTrackId && isPlaying,
+                        onPlay = { onPlayTrack(track, displayTracks) },
+                        onToggleFavorite = { onToggleFavorite(track) },
+                        onOpenArtist = { onOpenArtist(track.artist) }
+                    )
+                }
+            }
+        }
+    }
+
+    if (showCreatePlaylistDialog) {
+        CreatePlaylistGlassSheet(
+            onDismiss = { showCreatePlaylistDialog = false },
+            onSave = { name ->
+                onCreatePlaylist(name)
+                showCreatePlaylistDialog = false
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CreatePlaylistGlassSheet(
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit
+) {
+    val strings = LocalNoctyStrings.current
+    val colors = NoctyTheme.colors
+    var name by remember { mutableStateOf("") }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = if (colors.isDark) Color(0xF2141418) else Color(0xF8F7F9FC),
+        contentColor = colors.textPrimary,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text(
+                text = strings.createPlaylist,
+                style = MaterialTheme.typography.headlineMedium,
+                color = colors.textPrimary
+            )
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                placeholder = { Text(strings.playlistNameHint) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onDismiss,
+                    shape = CircleShape,
+                    modifier = Modifier.weight(1f)
+                ) { Text(strings.cancel) }
+                Button(
+                    onClick = { if (name.isNotBlank()) onSave(name) },
+                    enabled = name.isNotBlank(),
+                    shape = CircleShape,
+                    modifier = Modifier.weight(1f)
+                ) { Text(strings.save) }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ArtistProfileDialog(
+    artistData: ArtistProfileData,
+    isLoading: Boolean,
+    onPlayTrack: (Track, List<Track>) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val strings = LocalNoctyStrings.current
+    val colors = NoctyTheme.colors
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = if (colors.isDark) Color(0xF2141418) else Color(0xF8F7F9FC),
+        contentColor = colors.textPrimary,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 22.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                NoctyCoverArt(
+                    coverUrl = artistData.artworkUrl,
+                    contentDescription = artistData.artistName,
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(CircleShape)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = artistData.artistName,
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = strings.artistProfileTitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textSecondary
+                    )
+                }
+            }
+
+            if (isLoading) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(220.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(color = colors.accent)
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(340.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (artistData.albums.isNotEmpty()) {
+                        item {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(artistData.albums) { album ->
+                                    LiquidGlassSurface(shape = CircleShape) {
+                                        Text(
+                                            text = album,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    item {
+                        Text(
+                            text = strings.topTracksByArtist,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.textPrimary,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
+                    items(artistData.topTracks, key = { it.id }) { track ->
+                        LiquidGlassSurface(
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    onPlayTrack(track, artistData.topTracks)
+                                    onDismiss()
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                NoctyCoverArt(
+                                    coverUrl = track.coverUrl,
+                                    contentDescription = track.title,
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(track.title, style = MaterialTheme.typography.titleMedium, color = colors.textPrimary, maxLines = 1)
+                                    Text(track.album, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary, maxLines = 1)
+                                }
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = "Play", tint = colors.textPrimary)
+                            }
+                        }
+                    }
+                }
+            }
+
+            OutlinedButton(
+                onClick = onDismiss,
+                shape = CircleShape,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(strings.close)
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+        }
+    }
+}

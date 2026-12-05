@@ -1,0 +1,336 @@
+package com.example.data.remote
+
+import android.content.Context
+import android.content.Intent
+import com.example.data.local.LocalProfileOverrides
+import com.example.data.local.NoctyLocalLibraryRepository
+import com.example.data.local.PreferencesRepository
+import com.example.data.model.ArtistProfileData
+import com.example.data.model.AudioQuality
+import com.example.data.model.CuratedMoodChannel
+import com.example.data.model.LyricLine
+import com.example.data.model.SupabaseFavoriteDto
+import com.example.data.model.SupabaseProfileDto
+import com.example.data.model.Track
+import com.example.data.model.UserPlaylist
+import com.example.data.model.UserProfile
+import com.example.player.NoctyMediaCache
+import io.github.jan.supabase.SupabaseClient
+import io.github.jan.supabase.auth.auth
+import io.github.jan.supabase.auth.handleDeeplinks
+import io.github.jan.supabase.auth.providers.Google
+import io.github.jan.supabase.auth.providers.builtin.Email
+import io.github.jan.supabase.auth.status.SessionStatus
+import io.github.jan.supabase.postgrest.from
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
+import java.io.File
+
+data class HomeFeedData(
+    val indonesiaHits: List<Track>,
+    val globalTop50: List<Track>,
+    val picksForYou: List<Track>,
+    val channels: List<CuratedMoodChannel>
+)
+
+class NoctyRepository(
+    private val preferencesRepository: PreferencesRepository,
+    val localLibraryRepository: NoctyLocalLibraryRepository? = null,
+    val playbackHistorySyncRepository: PlaybackHistorySyncRepository? = null,
+    val musicCatalogApi: MusicCatalogApi = MusicCatalogApi(),
+    val lrcLibApi: LrcLibApi = LrcLibApi(localLibraryRepository),
+    private val supabase: SupabaseClient = SupabaseClientProvider.client
+) {
+    val sessionStatus: Flow<SessionStatus> = supabase.auth.sessionStatus
+
+    fun handleDeeplink(intent: Intent?) {
+        if (intent != null) {
+            runCatching { supabase.handleDeeplinks(intent) }
+        }
+    }
+
+    suspend fun signInWithGoogle(): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            supabase.auth.signInWith(Google)
+            preferencesRepository.setGuestActive(false)
+        }
+    }
+
+    suspend fun signInWithEmail(email: String, password: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            supabase.auth.signInWith(Email) {
+                this.email = email.trim()
+                this.password = password
+            }
+            preferencesRepository.setGuestActive(false)
+        }
+    }
+
+    suspend fun signUpWithEmail(
+        email: String,
+        password: String,
+        displayName: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            supabase.auth.signUpWith(Email) {
+                this.email = email.trim()
+                this.password = password
+            }
+            val cleanName = displayName.trim().ifBlank { email.substringBefore("@") }
+            val cleanHandle = cleanName.lowercase().replace(Regex("[^a-z0-9_]"), "")
+                .ifBlank { "nocty_listener" }
+            preferencesRepository.saveProfileOverrides(
+                displayName = cleanName,
+                username = cleanHandle,
+                bio = "Listening in pure iOS 26 liquid glass.",
+                localAvatarUri = null,
+                moodTags = listOf("Tengah Malam", "Indie", "R&B")
+            )
+            preferencesRepository.setGuestActive(false)
+        }
+    }
+
+    suspend fun enterGuestMode() {
+        preferencesRepository.setGuestActive(true)
+    }
+
+    suspend fun signOut() = withContext(Dispatchers.IO) {
+        runCatching { supabase.auth.signOut() }
+        preferencesRepository.setGuestActive(false)
+    }
+
+    suspend fun loadHomeFeed(): HomeFeedData = withContext(Dispatchers.IO) {
+        val favoriteIds = preferencesRepository.favoriteTracksFlow.first().map { it.id }.toSet()
+        coroutineScope {
+            val idHitsDeferred = async { musicCatalogApi.fetchTopCharts("id", 25) }
+            val usHitsDeferred = async { musicCatalogApi.fetchTopCharts("us", 25) }
+            val picksDeferred = async {
+                musicCatalogApi.fetchPicksForMood(
+                    query = "Bernadya Tulus Reality Club The Weeknd",
+                    moodLabel = "Pilihan Buatmu"
+                )
+            }
+
+            val idHits = idHitsDeferred.await().map { it.copy(isFavorite = it.id in favoriteIds) }
+            val usHits = usHitsDeferred.await().map { it.copy(isFavorite = it.id in favoriteIds) }
+            val picksRaw = picksDeferred.await().ifEmpty { idHits.take(12) }
+            val picks = picksRaw.map { it.copy(isFavorite = it.id in favoriteIds) }
+
+            HomeFeedData(
+                indonesiaHits = idHits,
+                globalTop50 = usHits,
+                picksForYou = picks,
+                channels = musicCatalogApi.curatedChannels
+            )
+        }
+    }
+
+    suspend fun searchTracks(query: String): List<Track> = withContext(Dispatchers.IO) {
+        val favoriteIds = preferencesRepository.favoriteTracksFlow.first().map { it.id }.toSet()
+        musicCatalogApi.searchDualMarket(query).map { it.copy(isFavorite = it.id in favoriteIds) }
+    }
+
+    suspend fun fetchChannelTracks(channel: CuratedMoodChannel, isIndonesian: Boolean): List<Track> =
+        withContext(Dispatchers.IO) {
+            val favoriteIds = preferencesRepository.favoriteTracksFlow.first().map { it.id }.toSet()
+            val label = if (isIndonesian) channel.titleId else channel.titleEn
+            musicCatalogApi.fetchPicksForMood(channel.query, label)
+                .map { it.copy(isFavorite = it.id in favoriteIds) }
+        }
+
+    suspend fun fetchArtistProfile(artistName: String): ArtistProfileData =
+        musicCatalogApi.fetchArtistProfile(artistName)
+
+    suspend fun resolveStream(track: Track, quality: AudioQuality, offlineUri: String? = null): ResolvedStream =
+        musicCatalogApi.resolvePlayableAudioUrl(track, quality, offlineUri)
+
+    suspend fun resolveMvStreams(track: Track): List<com.example.data.model.MvStreamCandidate> =
+        musicCatalogApi.resolveMvStreams(track)
+
+    suspend fun fetchLyrics(track: Track): List<LyricLine> =
+        lrcLibApi.fetchLyricsWithOffset(track.id, track.title, track.artist, track.durationMs).first
+
+    suspend fun fetchLyricsWithOffset(track: Track): Pair<List<LyricLine>, Long> =
+        lrcLibApi.fetchLyricsWithOffset(track.id, track.title, track.artist, track.durationMs)
+
+    suspend fun saveLyricOffset(trackId: String, offsetMs: Long) {
+        runCatching { localLibraryRepository?.saveLyricOffset(trackId, offsetMs) }
+    }
+
+    suspend fun recordPlayEvent(track: Track) {
+        val syncRepo = playbackHistorySyncRepository
+        if (syncRepo != null) {
+            runCatching { syncRepo.recordPlayback(track) }
+        } else {
+            runCatching { localLibraryRepository?.recordPlayEvent(track) }
+        }
+    }
+
+    suspend fun syncPlaybackHistory() {
+        playbackHistorySyncRepository?.syncPendingHistory()
+    }
+
+    suspend fun pullRemotePlaybackHistory() {
+        playbackHistorySyncRepository?.pullRemoteHistory()
+    }
+
+    suspend fun syncLocalTracksToRoom(tracks: List<Track>) {
+        runCatching { localLibraryRepository?.upsertTracks(tracks) }
+    }
+
+    suspend fun syncPlaylistToRoom(playlist: UserPlaylist) {
+        runCatching { localLibraryRepository?.savePlaylist(playlist) }
+    }
+
+    suspend fun computeCacheSizeMb(context: Context): Double = withContext(Dispatchers.IO) {
+        val cacheBytes = folderSizeBytes(context.cacheDir)
+        val offlineBytes = NoctyMediaCache.offlineStorageBytes(context)
+        (cacheBytes + offlineBytes) / (1024.0 * 1024.0)
+    }
+
+    suspend fun clearAllCaches(context: Context) = withContext(Dispatchers.IO) {
+        musicCatalogApi.clearStreamCache()
+        NoctyMediaCache.clearOfflineAndSimpleCache(context)
+        runCatching { localLibraryRepository?.clearAllDownloads() }
+        runCatching { localLibraryRepository?.clearLyricsCache() }
+        runCatching { context.cacheDir.listFiles()?.forEach { it.deleteRecursively() } }
+    }
+
+    private fun folderSizeBytes(dir: File?): Long {
+        if (dir == null || !dir.exists()) return 0L
+        if (dir.isFile) return dir.length()
+        return dir.listFiles()?.sumOf { folderSizeBytes(it) } ?: 0L
+    }
+
+    suspend fun loadUserProfile(isGuest: Boolean): UserProfile = withContext(Dispatchers.IO) {
+        val overrides: LocalProfileOverrides = preferencesRepository.localProfileOverridesFlow.first()
+        val user = runCatching { supabase.auth.currentUserOrNull() }.getOrNull()
+
+        if (isGuest || user == null) {
+            return@withContext UserProfile(
+                id = "guest",
+                username = overrides.username ?: "sena_nocty",
+                displayName = overrides.displayName ?: "Sena Ardhana",
+                bio = overrides.bio ?: "Koleksi musik tengah malam & suara kaca cair di NOCTY",
+                moodStatus = overrides.moodStatus ?: "",
+                avatarUrl = null,
+                localAvatarUri = overrides.localAvatarUri,
+                followersCount = 342,
+                followingCount = 6,
+                listeningMinutes = overrides.listeningMinutes ?: 342,
+                twinFriendsCount = 6,
+                dailyStreak = 7,
+                moodTags = overrides.moodTags ?: listOf("Tengah Malam", "Mellow", "Hi-Fi", "Fokus"),
+                avatarStickers = overrides.avatarStickers ?: listOf("🙂", "😢", "😅"),
+                isGuest = true
+            )
+        }
+
+        val remoteProfile = runCatching {
+            supabase.from("profiles")
+                .select { filter { eq("id", user.id) } }
+                .decodeSingleOrNull<SupabaseProfileDto>()
+        }.getOrNull()
+
+        val emailPrefix = user.email?.substringBefore("@").orEmpty().ifBlank { "nocty_user" }
+        val resolvedName = overrides.displayName
+            ?: remoteProfile?.displayName
+            ?: emailPrefix.replaceFirstChar { it.uppercase() }
+
+        UserProfile(
+            id = user.id,
+            username = overrides.username ?: remoteProfile?.username ?: emailPrefix.lowercase(),
+            displayName = resolvedName,
+            bio = overrides.bio ?: remoteProfile?.bio ?: "Koleksi musik tengah malam & suara kaca cair di NOCTY",
+            moodStatus = overrides.moodStatus ?: "",
+            avatarUrl = remoteProfile?.avatarUrl,
+            localAvatarUri = overrides.localAvatarUri,
+            followersCount = remoteProfile?.listeningMinutes ?: 342,
+            followingCount = remoteProfile?.twinFriends ?: 6,
+            listeningMinutes = overrides.listeningMinutes ?: remoteProfile?.listeningMinutes ?: 342,
+            twinFriendsCount = remoteProfile?.twinFriends ?: 6,
+            dailyStreak = remoteProfile?.dailyStreak ?: 7,
+            moodTags = overrides.moodTags ?: remoteProfile?.moodTags ?: listOf("Tengah Malam", "Mellow", "Hi-Fi", "Fokus"),
+            avatarStickers = overrides.avatarStickers ?: listOf("🙂", "😢", "😅"),
+            isGuest = false
+        )
+    }
+
+    suspend fun updateProfile(
+        current: UserProfile,
+        displayName: String,
+        username: String,
+        bio: String,
+        localAvatarUri: String?,
+        moodTags: List<String>,
+        moodStatus: String = current.moodStatus
+    ): UserProfile = withContext(Dispatchers.IO) {
+        val cleanUsername = username.trim().removePrefix("@").ifBlank { current.username }
+        val cleanDisplayName = displayName.trim().ifBlank { current.displayName }
+        val cleanBio = bio.trim().ifBlank { current.bio }
+        val cleanMoodStatus = moodStatus.trim()
+        val cleanTags = moodTags.take(4).ifEmpty { listOf("Tengah Malam") }
+
+        preferencesRepository.saveProfileOverrides(
+            displayName = cleanDisplayName,
+            username = cleanUsername,
+            bio = cleanBio,
+            localAvatarUri = localAvatarUri,
+            moodTags = cleanTags,
+            moodStatus = cleanMoodStatus
+        )
+
+        if (!current.isGuest) {
+            runCatching {
+                supabase.from("profiles").upsert(
+                    SupabaseProfileDto(
+                        id = current.id,
+                        username = cleanUsername,
+                        displayName = cleanDisplayName,
+                        bio = cleanBio,
+                        avatarUrl = current.avatarUrl,
+                        listeningMinutes = current.listeningMinutes,
+                        twinFriends = current.twinFriendsCount,
+                        dailyStreak = current.dailyStreak,
+                        moodTags = cleanTags
+                    )
+                )
+            }
+        }
+
+        current.copy(
+            displayName = cleanDisplayName,
+            username = cleanUsername,
+            bio = cleanBio,
+            moodStatus = cleanMoodStatus,
+            localAvatarUri = localAvatarUri ?: current.localAvatarUri,
+            moodTags = cleanTags
+        )
+    }
+
+    suspend fun toggleFavorite(track: Track, isGuest: Boolean): List<Track> = withContext(Dispatchers.IO) {
+        val updated = preferencesRepository.toggleFavoriteTrack(track)
+        val isNowFav = updated.any { it.id == track.id }
+        runCatching { localLibraryRepository?.setFavorite(track, isNowFav) }
+        val userId = runCatching { supabase.auth.currentUserOrNull()?.id }.getOrNull()
+        if (!isGuest && userId != null) {
+            runCatching {
+                if (updated.any { it.id == track.id }) {
+                    supabase.from("favorites").upsert(SupabaseFavoriteDto(userId = userId, trackId = track.id))
+                } else {
+                    supabase.from("favorites").delete {
+                        filter {
+                            eq("user_id", userId)
+                            eq("track_id", track.id)
+                        }
+                    }
+                }
+            }
+        }
+        updated
+    }
+}

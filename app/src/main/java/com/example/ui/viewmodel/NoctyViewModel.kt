@@ -1,0 +1,1056 @@
+package com.example.ui.viewmodel
+
+import android.app.Application
+import android.content.Intent
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.local.DownloadEntity
+import com.example.data.local.LocalAudioScanner
+import com.example.data.local.NoctyDatabase
+import com.example.data.local.NoctyLocalLibraryRepository
+import com.example.data.local.PreferencesRepository
+import com.example.data.model.ArtistProfileData
+import com.example.data.model.AudioQuality
+import com.example.data.model.AuthState
+import com.example.data.model.CuratedMoodChannel
+import com.example.data.model.EqPreset
+import com.example.data.model.LibraryFilter
+import com.example.data.model.LyricLine
+import com.example.data.model.NoctySettingsState
+import com.example.data.model.NoctyTab
+import com.example.data.model.RecapSummary
+import com.example.data.model.RecentTrackEntry
+import com.example.data.model.SpaceCardItem
+import com.example.data.model.SpaceCardType
+import com.example.data.model.Track
+import com.example.data.model.TrackDownloadStatus
+import com.example.data.model.TwinPresenceStatus
+import com.example.data.model.TwinRoomUiState
+import com.example.data.model.UserPlaylist
+import com.example.data.model.UserProfile
+import com.example.data.remote.NoctyRepository
+import com.example.data.remote.PlaybackHistorySyncRepository
+import com.example.data.remote.TwinWebSocketClient
+import com.example.i18n.NoctyLanguage
+import com.example.player.AmbientLayerState
+import com.example.player.AmbientLayerType
+import com.example.player.AmbientSoundscapeEngine
+import com.example.player.NoctyFloatingIslandService
+import com.example.player.NoctyIncomingNotification
+import com.example.player.NoctyIslandConfig
+import com.example.player.NoctyOverlayStateBridge
+import com.example.player.NoctyPlayerManager
+import com.example.player.PlaybackUiState
+import com.example.system.AppUpdateChecker
+import com.example.system.AppUpdateInfo
+import com.example.system.DeviceCapabilityDetector
+import com.example.system.DeviceIslandInfo
+import com.example.ui.theme.NoctyThemeMode
+import io.github.jan.supabase.auth.status.SessionStatus
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.UUID
+
+class NoctyViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val preferencesRepository = PreferencesRepository(application)
+    private val localDatabase = NoctyDatabase.getInstance(application)
+    private val localLibraryRepository = NoctyLocalLibraryRepository(localDatabase)
+    private val playbackHistorySyncRepository = PlaybackHistorySyncRepository(application, localLibraryRepository)
+    private val repository = NoctyRepository(
+        preferencesRepository = preferencesRepository,
+        localLibraryRepository = localLibraryRepository,
+        playbackHistorySyncRepository = playbackHistorySyncRepository
+    )
+    private val playerManager = NoctyPlayerManager(application, repository.musicCatalogApi, localLibraryRepository)
+    private val ambientEngine = AmbientSoundscapeEngine()
+    private val twinClient = TwinWebSocketClient()
+
+    val settings: StateFlow<NoctySettingsState> = preferencesRepository.settingsFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, NoctySettingsState())
+
+    val twinServerUrl: StateFlow<String> = preferencesRepository.twinServerUrlFlow
+        .stateIn(
+            viewModelScope,
+            SharingStarted.Eagerly,
+            "wss://ais-dev-bthyuabtnj4esbhqiyoib5-519239937671.asia-southeast1.run.app/ws/twin"
+        )
+
+    private val _authState = MutableStateFlow<AuthState>(AuthState.Splash)
+    val authState: StateFlow<AuthState> = _authState.asStateFlow()
+
+    private val _selectedTab = MutableStateFlow(NoctyTab.HOME)
+    val selectedTab: StateFlow<NoctyTab> = _selectedTab.asStateFlow()
+
+    private val _isSearchOpen = MutableStateFlow(false)
+    val isSearchOpen: StateFlow<Boolean> = _isSearchOpen.asStateFlow()
+
+    private val _isNowPlayingOpen = MutableStateFlow(false)
+    val isNowPlayingOpen: StateFlow<Boolean> = _isNowPlayingOpen.asStateFlow()
+
+    private val _authLoading = MutableStateFlow(false)
+    val authLoading: StateFlow<Boolean> = _authLoading.asStateFlow()
+
+    private val _authError = MutableStateFlow<String?>(null)
+    val authError: StateFlow<String?> = _authError.asStateFlow()
+
+    // Home feed states
+    private val _homeLoading = MutableStateFlow(false)
+    val homeLoading: StateFlow<Boolean> = _homeLoading.asStateFlow()
+
+    private val _indonesiaHits = MutableStateFlow<List<Track>>(emptyList())
+    val indonesiaHits: StateFlow<List<Track>> = _indonesiaHits.asStateFlow()
+
+    private val _globalTop50 = MutableStateFlow<List<Track>>(emptyList())
+    val globalTop50: StateFlow<List<Track>> = _globalTop50.asStateFlow()
+
+    private val _picksForYou = MutableStateFlow<List<Track>>(emptyList())
+    val picksForYou: StateFlow<List<Track>> = _picksForYou.asStateFlow()
+
+    val curatedChannels: List<CuratedMoodChannel> = repository.musicCatalogApi.curatedChannels
+
+    private val _selectedChannelId = MutableStateFlow<String?>(null)
+    val selectedChannelId: StateFlow<String?> = _selectedChannelId.asStateFlow()
+
+    private val _channelTracks = MutableStateFlow<List<Track>>(emptyList())
+    val channelTracks: StateFlow<List<Track>> = _channelTracks.asStateFlow()
+
+    // Library states
+    private val _libraryFilter = MutableStateFlow(LibraryFilter.ALL)
+    val libraryFilter: StateFlow<LibraryFilter> = _libraryFilter.asStateFlow()
+
+    val userPlaylists: StateFlow<List<UserPlaylist>> = preferencesRepository.playlistsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val localAudioTracks: StateFlow<List<Track>> = preferencesRepository.localTracksFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val _scanningLocalAudio = MutableStateFlow(false)
+    val scanningLocalAudio: StateFlow<Boolean> = _scanningLocalAudio.asStateFlow()
+
+    // Search states
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    private val _searchResults = MutableStateFlow<List<Track>>(emptyList())
+    val searchResults: StateFlow<List<Track>> = _searchResults.asStateFlow()
+
+    private val _searchLoading = MutableStateFlow(false)
+    val searchLoading: StateFlow<Boolean> = _searchLoading.asStateFlow()
+
+    val recentSearches: StateFlow<List<String>> = preferencesRepository.recentSearchesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val favoriteTracks: StateFlow<List<Track>> = preferencesRepository.favoriteTracksFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val recentEntries: StateFlow<List<RecentTrackEntry>> = preferencesRepository.recentEntriesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val spaceCards: StateFlow<List<SpaceCardItem>> = preferencesRepository.spaceCardsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val lyricWhispers: StateFlow<Map<String, String>> = preferencesRepository.lyricWhispersFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+
+    val downloadsState: StateFlow<Map<String, DownloadEntity>> = localLibraryRepository.downloadedStatusFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+
+    val playbackState: StateFlow<PlaybackUiState> = playerManager.state
+    val ambientLayers: StateFlow<List<AmbientLayerState>> = ambientEngine.layers
+    val incomingIslandNotification: StateFlow<NoctyIncomingNotification?> =
+        NoctyOverlayStateBridge.incomingNotification
+
+    // Lyrics states (LRCLIB)
+    private val _lyrics = MutableStateFlow<List<LyricLine>>(emptyList())
+    val lyrics: StateFlow<List<LyricLine>> = _lyrics.asStateFlow()
+
+    private val _lyricsLoading = MutableStateFlow(false)
+    val lyricsLoading: StateFlow<Boolean> = _lyricsLoading.asStateFlow()
+
+    private val _lyricOffsetMs = MutableStateFlow(0L)
+    val lyricOffsetMs: StateFlow<Long> = _lyricOffsetMs.asStateFlow()
+
+    // Artist profile modal state
+    private val _artistProfile = MutableStateFlow<ArtistProfileData?>(null)
+    val artistProfile: StateFlow<ArtistProfileData?> = _artistProfile.asStateFlow()
+
+    private val _artistLoading = MutableStateFlow(false)
+    val artistLoading: StateFlow<Boolean> = _artistLoading.asStateFlow()
+
+    // Cache stats, device capability & update checker
+    private val _cacheSizeMb = MutableStateFlow(0.0)
+    val cacheSizeMb: StateFlow<Double> = _cacheSizeMb.asStateFlow()
+
+    val deviceIslandInfo: DeviceIslandInfo = DeviceCapabilityDetector.detect()
+
+    private val _appUpdateChecking = MutableStateFlow(false)
+    val appUpdateChecking: StateFlow<Boolean> = _appUpdateChecking.asStateFlow()
+
+    private val _appUpdateInfo = MutableStateFlow<AppUpdateInfo?>(null)
+    val appUpdateInfo: StateFlow<AppUpdateInfo?> = _appUpdateInfo.asStateFlow()
+
+    // Nocty Twin state
+    val twinState: StateFlow<TwinRoomUiState> = twinClient.state
+
+    private var searchDebounceJob: Job? = null
+    private var lyricsJob: Job? = null
+    private var lastLyricsTrackId: String? = null
+    private var applyingRemoteTwinSync = false
+
+    init {
+        bootstrapApp()
+        observeSupabaseSession()
+        observeSettingsToPlayer()
+        observeFavorites()
+        observeCurrentTrackForLyrics()
+        setupTwinCallbacks()
+        refreshCacheSize()
+        if (LocalAudioScanner.hasAudioScanPermission(application)) {
+            scanDeviceMediaStoreAudio()
+        }
+    }
+
+    private fun observeSettingsToPlayer() {
+        viewModelScope.launch {
+            settings.collect { s ->
+                playerManager.setAudioQuality(s.audioQuality)
+                playerManager.setPitchLock(s.defaultPitchLock)
+                NoctyOverlayStateBridge.updateConfig(
+                    NoctyIslandConfig(
+                        enabled = s.floatingDynamicIslandEnabled,
+                        model = s.dynamicIslandModel,
+                        material = s.dynamicIslandMaterial,
+                        offsetX = s.dynamicIslandOffsetX,
+                        lockScreenStyle = s.lockScreenStyle
+                    )
+                )
+            }
+        }
+        viewModelScope.launch {
+            combine(settings, playbackState) { s, pb ->
+                s.floatingDynamicIslandEnabled to (pb.currentTrack != null)
+            }.collect { (enabled, hasTrack) ->
+                NoctyFloatingIslandService.syncServiceState(getApplication(), enabled, hasTrack)
+            }
+        }
+    }
+
+    private fun setupTwinCallbacks() {
+        twinClient.setPlaybackSyncCallback { remoteTrack, isPlaying, posSec ->
+            viewModelScope.launch {
+                applyingRemoteTwinSync = true
+                val cur = playbackState.value.currentTrack
+                if (remoteTrack != null && remoteTrack.id != cur?.id) {
+                    playerManager.playTrack(
+                        remoteTrack,
+                        listOf(remoteTrack) + playbackState.value.queue.filterNot { it.id == remoteTrack.id },
+                        startPositionMs = (posSec * 1000.0).toLong()
+                    )
+                } else {
+                    if (isPlaying && !playbackState.value.isPlaying) {
+                        playerManager.togglePlayPause()
+                    } else if (!isPlaying && playbackState.value.isPlaying) {
+                        playerManager.pauseOnly()
+                    }
+                    val targetMs = (posSec * 1000.0).toLong()
+                    if (kotlin.math.abs(playbackState.value.positionMs - targetMs) > 2_500L) {
+                        playerManager.seekTo(targetMs)
+                    }
+                }
+                delay(400L)
+                applyingRemoteTwinSync = false
+            }
+        }
+
+        playerManager.setPlaybackChangedCallback { track, isPlaying, posMs ->
+            if (!applyingRemoteTwinSync && twinState.value.roomCode != null) {
+                twinClient.sendPlaybackSync(track, isPlaying, posMs / 1000.0)
+            }
+        }
+    }
+
+    private fun bootstrapApp() {
+        viewModelScope.launch {
+            delay(850L)
+            val isGuest = preferencesRepository.isGuestActiveFlow.first()
+            val status = repository.sessionStatus.first()
+            when {
+                status is SessionStatus.Authenticated -> {
+                    val profile = repository.loadUserProfile(isGuest = false)
+                    _authState.value = AuthState.Authenticated(profile)
+                    refreshHomeFeed()
+                }
+                isGuest -> {
+                    val profile = repository.loadUserProfile(isGuest = true)
+                    _authState.value = AuthState.Authenticated(profile)
+                    refreshHomeFeed()
+                }
+                else -> {
+                    _authState.value = AuthState.Unauthenticated
+                }
+            }
+        }
+    }
+
+    private fun observeSupabaseSession() {
+        viewModelScope.launch {
+            repository.sessionStatus.collect { status ->
+                if (_authState.value is AuthState.Splash) return@collect
+                when (status) {
+                    is SessionStatus.Authenticated -> {
+                        val profile = repository.loadUserProfile(isGuest = false)
+                        _authState.value = AuthState.Authenticated(profile)
+                        _authLoading.value = false
+                        _authError.value = null
+                        refreshHomeFeed()
+                        playbackHistorySyncRepository.triggerBackgroundSync()
+                        launch { playbackHistorySyncRepository.pullRemoteHistory() }
+                    }
+                    is SessionStatus.NotAuthenticated -> {
+                        val isGuest = preferencesRepository.isGuestActiveFlow.first()
+                        if (!isGuest && _authState.value is AuthState.Authenticated) {
+                            _authState.value = AuthState.Unauthenticated
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+        }
+    }
+
+    private fun observeFavorites() {
+        viewModelScope.launch {
+            favoriteTracks.collect { favs ->
+                val favIds = favs.map { it.id }.toSet()
+                _indonesiaHits.value = _indonesiaHits.value.map { it.copy(isFavorite = it.id in favIds) }
+                _globalTop50.value = _globalTop50.value.map { it.copy(isFavorite = it.id in favIds) }
+                _picksForYou.value = _picksForYou.value.map { it.copy(isFavorite = it.id in favIds) }
+                _channelTracks.value = _channelTracks.value.map { it.copy(isFavorite = it.id in favIds) }
+                _searchResults.value = _searchResults.value.map { it.copy(isFavorite = it.id in favIds) }
+                playerManager.syncFavoriteStatus(favIds)
+            }
+        }
+    }
+
+    private fun observeCurrentTrackForLyrics() {
+        viewModelScope.launch {
+            playbackState.collect { state ->
+                val track = state.currentTrack ?: return@collect
+                if (track.id != lastLyricsTrackId) {
+                    lastLyricsTrackId = track.id
+                    _lyricOffsetMs.value = 0L
+                    loadLyricsForTrack(track)
+                }
+            }
+        }
+    }
+
+    private fun loadLyricsForTrack(track: Track) {
+        lyricsJob?.cancel()
+        lyricsJob = viewModelScope.launch {
+            _lyricsLoading.value = true
+            _lyrics.value = emptyList()
+            val (lines, savedOffset) = repository.fetchLyricsWithOffset(track)
+            _lyrics.value = lines
+            _lyricOffsetMs.value = savedOffset
+            _lyricsLoading.value = false
+        }
+    }
+
+    fun refreshHomeFeed() {
+        viewModelScope.launch {
+            _homeLoading.value = true
+            val feed = repository.loadHomeFeed()
+            _indonesiaHits.value = feed.indonesiaHits
+            _globalTop50.value = feed.globalTop50
+            _picksForYou.value = feed.picksForYou
+            _homeLoading.value = false
+        }
+    }
+
+    fun selectChannel(channel: CuratedMoodChannel?) {
+        if (channel == null || _selectedChannelId.value == channel.id) {
+            _selectedChannelId.value = null
+            _channelTracks.value = emptyList()
+            return
+        }
+        _selectedChannelId.value = channel.id
+        viewModelScope.launch {
+            _homeLoading.value = true
+            val tracks = repository.fetchChannelTracks(
+                channel = channel,
+                isIndonesian = settings.value.language == NoctyLanguage.INDONESIAN
+            )
+            _channelTracks.value = tracks
+            _homeLoading.value = false
+        }
+    }
+
+    fun handleDeeplink(intent: Intent?) {
+        repository.handleDeeplink(intent)
+    }
+
+    fun selectTab(tab: NoctyTab) {
+        _isSearchOpen.value = false
+        _selectedTab.value = tab
+        if (tab == NoctyTab.TWIN) {
+            refreshPublicTwinRooms()
+        }
+    }
+
+    fun openSearch() {
+        _isSearchOpen.value = true
+    }
+
+    fun closeSearch() {
+        _isSearchOpen.value = false
+    }
+
+    fun openNowPlaying() {
+        _isNowPlayingOpen.value = true
+    }
+
+    fun closeNowPlaying() {
+        _isNowPlayingOpen.value = false
+    }
+
+    fun setLibraryFilter(filter: LibraryFilter) {
+        _libraryFilter.value = filter
+    }
+
+    fun createPlaylist(name: String, initialTrack: Track? = null) {
+        viewModelScope.launch {
+            preferencesRepository.createPlaylist(name, initialTrack)
+            userPlaylists.value.firstOrNull { it.name == name.trim() }?.let {
+                repository.syncPlaylistToRoom(it)
+            }
+        }
+    }
+
+    fun addTrackToPlaylist(playlistId: String, track: Track) {
+        viewModelScope.launch {
+            preferencesRepository.addTrackToPlaylist(playlistId, track)
+            userPlaylists.value.firstOrNull { it.id == playlistId }?.let {
+                repository.syncPlaylistToRoom(it)
+            }
+        }
+    }
+
+    fun scanDeviceMediaStoreAudio() {
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            _scanningLocalAudio.value = true
+            val scanned = LocalAudioScanner.scanDeviceAudio(app)
+            if (scanned.isNotEmpty()) {
+                preferencesRepository.addLocalTracks(scanned)
+                repository.syncLocalTracksToRoom(scanned)
+            }
+            _scanningLocalAudio.value = false
+        }
+    }
+
+    fun importLocalAudioUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            val imported = withContext(Dispatchers.IO) {
+                uris.mapNotNull { uri ->
+                    runCatching {
+                        app.contentResolver.takePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        )
+                    }
+                    extractLocalTrackMetadata(app, uri)
+                }
+            }
+            preferencesRepository.addLocalTracks(imported)
+            repository.syncLocalTracksToRoom(imported)
+        }
+    }
+
+    private fun extractLocalTrackMetadata(app: Application, uri: Uri): Track? {
+        val retriever = MediaMetadataRetriever()
+        return runCatching {
+            retriever.setDataSource(app, uri)
+            val titleMeta = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
+            val artistMeta = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
+            val albumMeta = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
+            val durationMeta = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+
+            val fileName = app.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (c.moveToFirst() && idx >= 0) c.getString(idx) else null
+            }?.substringBeforeLast(".")
+
+            Track(
+                id = "local_${uri.toString().hashCode()}",
+                title = titleMeta?.takeIf { it.isNotBlank() } ?: fileName ?: "Local Track",
+                artist = artistMeta?.takeIf { it.isNotBlank() } ?: "Device Audio",
+                album = albumMeta.orEmpty(),
+                localUri = uri.toString(),
+                durationMs = durationMeta?.coerceAtLeast(1_000L) ?: 180_000L,
+                moodTag = "Offline Audio",
+                isLocalAudio = true
+            )
+        }.also {
+            runCatching { retriever.release() }
+        }.getOrNull()
+    }
+
+    fun openArtistProfile(artistName: String) {
+        _artistLoading.value = true
+        _artistProfile.value = ArtistProfileData(artistName, emptyList(), emptyList(), null)
+        viewModelScope.launch {
+            val data = repository.fetchArtistProfile(artistName)
+            _artistProfile.value = data
+            _artistLoading.value = false
+        }
+    }
+
+    fun closeArtistProfile() {
+        _artistProfile.value = null
+    }
+
+    fun updateSearchQuery(query: String) {
+        _searchQuery.value = query
+        searchDebounceJob?.cancel()
+        val trimmed = query.trim()
+        if (trimmed.isBlank()) {
+            _searchResults.value = emptyList()
+            _searchLoading.value = false
+            return
+        }
+        searchDebounceJob = viewModelScope.launch {
+            delay(360L)
+            executeSearch(trimmed, saveHistory = false)
+        }
+    }
+
+    fun submitSearch(query: String = _searchQuery.value) {
+        val trimmed = query.trim()
+        if (trimmed.isBlank()) return
+        _searchQuery.value = trimmed
+        searchDebounceJob?.cancel()
+        viewModelScope.launch {
+            executeSearch(trimmed, saveHistory = true)
+        }
+    }
+
+    private suspend fun executeSearch(query: String, saveHistory: Boolean) {
+        _searchLoading.value = true
+        val results = repository.searchTracks(query)
+        _searchResults.value = results
+        _searchLoading.value = false
+        if (saveHistory) {
+            preferencesRepository.addSearchQuery(query)
+        }
+    }
+
+    fun clearSearchHistory() {
+        viewModelScope.launch { preferencesRepository.clearSearchHistory() }
+    }
+
+    fun clearAuthError() {
+        _authError.value = null
+    }
+
+    fun signInWithGoogle() {
+        viewModelScope.launch {
+            _authLoading.value = true
+            _authError.value = null
+            repository.signInWithGoogle()
+                .onFailure { err -> _authError.value = err.localizedMessage ?: "Google Sign-In gagal dimulai." }
+            _authLoading.value = false
+        }
+    }
+
+    fun signInWithEmail(email: String, password: String) {
+        viewModelScope.launch {
+            _authLoading.value = true
+            _authError.value = null
+            repository.signInWithEmail(email, password)
+                .onSuccess {
+                    val profile = repository.loadUserProfile(isGuest = false)
+                    _authState.value = AuthState.Authenticated(profile)
+                    refreshHomeFeed()
+                }
+                .onFailure { err -> _authError.value = err.localizedMessage ?: "Gagal masuk dengan email." }
+            _authLoading.value = false
+        }
+    }
+
+    fun signUpWithEmail(email: String, password: String, displayName: String) {
+        viewModelScope.launch {
+            _authLoading.value = true
+            _authError.value = null
+            repository.signUpWithEmail(email, password, displayName)
+                .onSuccess {
+                    val profile = repository.loadUserProfile(isGuest = false)
+                    _authState.value = AuthState.Authenticated(profile)
+                    refreshHomeFeed()
+                }
+                .onFailure { err -> _authError.value = err.localizedMessage ?: "Gagal membuat akun." }
+            _authLoading.value = false
+        }
+    }
+
+    fun enterGuestMode() {
+        viewModelScope.launch {
+            _authLoading.value = true
+            repository.enterGuestMode()
+            val profile = repository.loadUserProfile(isGuest = true)
+            _authState.value = AuthState.Authenticated(profile)
+            _authLoading.value = false
+            refreshHomeFeed()
+        }
+    }
+
+    fun signOut() {
+        viewModelScope.launch {
+            twinClient.leaveOrEndRoom()
+            repository.signOut()
+            _isSearchOpen.value = false
+            _isNowPlayingOpen.value = false
+            _selectedTab.value = NoctyTab.HOME
+            _authState.value = AuthState.Unauthenticated
+        }
+    }
+
+    fun playTrack(track: Track, customQueue: List<Track> = defaultQueue()) {
+        _isSearchOpen.value = false
+        _isNowPlayingOpen.value = true
+        playerManager.playTrack(track, customQueue)
+        if (twinState.value.roomCode != null) {
+            twinClient.sendPlaybackSync(track, true, 0.0)
+        }
+        viewModelScope.launch {
+            preferencesRepository.recordRecentTrack(track)
+            repository.recordPlayEvent(track)
+            preferencesRepository.incrementListeningMinutes(1)
+            val currentAuth = _authState.value
+            if (currentAuth is AuthState.Authenticated) {
+                _authState.value = AuthState.Authenticated(
+                    currentAuth.profile.copy(
+                        listeningMinutes = currentAuth.profile.listeningMinutes + 1
+                    )
+                )
+            }
+            // Keep Space Music card synced with latest played track
+            val updatedSpace = spaceCards.value.map { card ->
+                if (card.type == SpaceCardType.MUSIC) {
+                    card.copy(
+                        title = track.title,
+                        subtitle = track.artist,
+                        track = track,
+                        imageUri = track.coverUrl ?: card.imageUri
+                    )
+                } else card
+            }
+            preferencesRepository.saveSpaceCards(updatedSpace)
+        }
+    }
+
+    private fun defaultQueue(): List<Track> {
+        return (_picksForYou.value + _indonesiaHits.value + _globalTop50.value)
+            .distinctBy { it.id }
+            .ifEmpty { recentEntries.value.map { it.track } }
+    }
+
+    fun togglePlayPause() = playerManager.togglePlayPause()
+
+    fun retryCurrentTrack() = playerManager.retryCurrentTrack()
+
+    fun seekTo(positionMs: Long) = playerManager.seekTo(positionMs)
+
+    fun skipNext() = playerManager.skipNext()
+
+    fun skipPrevious() = playerManager.skipPrevious()
+
+    fun toggleShuffle() = playerManager.toggleShuffle()
+
+    fun cycleRepeatMode() = playerManager.cycleRepeatMode()
+
+    fun setSleepTimer(minutes: Int?) = playerManager.setSleepTimer(minutes)
+
+    fun applyEqPreset(preset: EqPreset) = playerManager.applyEqPreset(preset)
+
+    fun updateEqBand(index: Int, db: Float) = playerManager.updateEqBand(index, db)
+
+    fun setPlaybackSpeed(speed: Float) = playerManager.setPlaybackSpeed(speed)
+
+    fun setPitchLock(enabled: Boolean) {
+        playerManager.setPitchLock(enabled)
+        updateSettings { it.copy(defaultPitchLock = enabled) }
+    }
+
+    fun setBassBoost(strength: Int) = playerManager.setBassBoost(strength)
+
+    fun setReverbPreset(preset: Int) = playerManager.setReverbPreset(preset)
+
+    fun setLoudnessGain(gainMb: Int) = playerManager.setLoudnessGain(gainMb)
+
+    fun setPlaybackSpeedAndPitch(speed: Float, pitch: Float, reverbPreset: Int = 0) {
+        playerManager.setPlaybackSpeedAndPitch(speed = speed, pitch = pitch, pitchLock = false)
+        playerManager.setReverbPreset(reverbPreset)
+    }
+
+    fun applyStudioPreset(mode: String) {
+        when (mode) {
+            "slowed_reverb" -> {
+                playerManager.setPlaybackSpeedAndPitch(speed = 0.85f, pitch = 0.92f, pitchLock = false)
+                playerManager.setReverbPreset(3)
+                playerManager.setBassBoost(320)
+                playerManager.applyEqPreset(EqPreset.LATE_NIGHT)
+            }
+            "sped_up" -> {
+                playerManager.setPlaybackSpeedAndPitch(speed = 1.20f, pitch = 1.08f, pitchLock = false)
+                playerManager.setReverbPreset(0)
+                playerManager.setBassBoost(180)
+                playerManager.applyEqPreset(EqPreset.ELECTRONIC)
+            }
+            "nightcore" -> {
+                playerManager.setPlaybackSpeedAndPitch(speed = 1.25f, pitch = 1.15f, pitchLock = false)
+                playerManager.setReverbPreset(0)
+                playerManager.setBassBoost(240)
+                playerManager.applyEqPreset(EqPreset.ELECTRONIC)
+            }
+            else -> {
+                playerManager.setPlaybackSpeedAndPitch(speed = 1.0f, pitch = 1.0f, pitchLock = true)
+                playerManager.setReverbPreset(0)
+                playerManager.setBassBoost(0)
+                playerManager.setLoudnessGain(0)
+                playerManager.applyEqPreset(EqPreset.FLAT)
+            }
+        }
+    }
+
+    fun toggleAmbientLayer(type: AmbientLayerType) = ambientEngine.toggleLayer(type)
+
+    fun setAmbientLayerVolume(type: AmbientLayerType, volume: Float) =
+        ambientEngine.setLayerVolume(type, volume)
+
+    fun muteAllAmbient() = ambientEngine.muteAll()
+
+    fun triggerNotificationMorphPreview() {
+        val isIndo = settings.value.language == NoctyLanguage.INDONESIAN
+        NoctyOverlayStateBridge.pushIncomingNotification(
+            sender = "Nocty Twin • @sena_nocty",
+            message = if (isIndo) {
+                "Mengajak dengar bareng & mengirim pulse ❤️"
+            } else {
+                "Invited you to listen together & sent ❤️"
+            }
+        )
+        viewModelScope.launch {
+            delay(4_500L)
+            NoctyOverlayStateBridge.clearIncomingNotification()
+        }
+    }
+
+    fun dismissNotificationMorph() {
+        NoctyOverlayStateBridge.clearIncomingNotification()
+    }
+
+    fun loadMvStreamsForCurrentTrack() = playerManager.loadMvStreamsForCurrentTrack()
+
+    fun cycleMvSource() = playerManager.cycleMvSource()
+
+    fun pauseAudioForMv() = playerManager.pauseOnly()
+
+    fun vibeShuffle() {
+        val pool = defaultQueue().ifEmpty { _indonesiaHits.value + _globalTop50.value + _picksForYou.value }
+            .distinctBy { it.id }
+            .shuffled()
+        if (pool.isNotEmpty()) {
+            if (!playbackState.value.shuffleEnabled) {
+                playerManager.toggleShuffle()
+            }
+            playerManager.playTrack(pool.first(), pool)
+        }
+    }
+
+    fun adjustLyricOffset(deltaMs: Long) {
+        val next = (_lyricOffsetMs.value + deltaMs).coerceIn(-10_000L, 10_000L)
+        _lyricOffsetMs.value = next
+        val trackId = playbackState.value.currentTrack?.id ?: return
+        viewModelScope.launch {
+            repository.saveLyricOffset(trackId, next)
+        }
+    }
+
+    fun resetLyricOffset() {
+        _lyricOffsetMs.value = 0L
+        val trackId = playbackState.value.currentTrack?.id ?: return
+        viewModelScope.launch {
+            repository.saveLyricOffset(trackId, 0L)
+        }
+    }
+
+    fun downloadTrackOffline(track: Track) {
+        playerManager.downloadTrackForOffline(track)
+    }
+
+    fun saveLyricWhisper(trackId: String, whisper: String) {
+        viewModelScope.launch {
+            preferencesRepository.saveLyricWhisper(trackId, whisper)
+        }
+    }
+
+    fun toggleFavorite(track: Track) {
+        viewModelScope.launch {
+            val isGuest = (_authState.value as? AuthState.Authenticated)?.profile?.isGuest ?: true
+            repository.toggleFavorite(track, isGuest)
+        }
+    }
+
+    fun setLanguage(newLanguage: NoctyLanguage) {
+        viewModelScope.launch { preferencesRepository.setLanguage(newLanguage) }
+    }
+
+    fun setThemeMode(mode: NoctyThemeMode) {
+        viewModelScope.launch { preferencesRepository.setThemeMode(mode) }
+    }
+
+    fun setAudioQuality(quality: AudioQuality) {
+        playerManager.switchQualityAndReload(quality)
+        viewModelScope.launch { preferencesRepository.setAudioQuality(quality) }
+    }
+
+    fun updateSettings(transform: (NoctySettingsState) -> NoctySettingsState) {
+        viewModelScope.launch { preferencesRepository.updateSettings(transform) }
+    }
+
+    fun setFloatingDynamicIsland(enabled: Boolean) {
+        updateSettings {
+            it.copy(
+                floatingDynamicIslandEnabled = enabled,
+                hasUserSetDynamicIsland = true
+            )
+        }
+    }
+
+    fun checkForAppUpdates() {
+        viewModelScope.launch {
+            _appUpdateChecking.value = true
+            AppUpdateChecker.checkForUpdates()
+                .onSuccess { _appUpdateInfo.value = it }
+            _appUpdateChecking.value = false
+        }
+    }
+
+    fun refreshCacheSize() {
+        viewModelScope.launch {
+            _cacheSizeMb.value = repository.computeCacheSizeMb(getApplication())
+        }
+    }
+
+    fun clearAllCaches() {
+        viewModelScope.launch {
+            repository.clearAllCaches(getApplication())
+            _cacheSizeMb.value = repository.computeCacheSizeMb(getApplication())
+        }
+    }
+
+    suspend fun searchCoverArtTracks(query: String): List<Track> {
+        val clean = query.trim()
+        if (clean.isBlank()) {
+            return (_picksForYou.value + _indonesiaHits.value + _globalTop50.value)
+                .distinctBy { it.id }
+                .take(18)
+        }
+        return repository.searchTracks(clean)
+    }
+
+    fun syncCurrentTrackCoverAsProfileBg() {
+        val cover = playbackState.value.currentTrack?.coverUrl ?: return
+        updateSettings {
+            it.copy(
+                profileBackgroundMode = com.example.data.model.ProfileBackgroundMode.TRACK_COVER,
+                profileCustomMediaUri = cover
+            )
+        }
+    }
+
+    fun updateProfile(
+        displayName: String,
+        username: String,
+        bio: String,
+        localAvatarUri: String?,
+        moodTags: List<String>,
+        moodStatus: String = ""
+    ) {
+        viewModelScope.launch {
+            val currentAuth = _authState.value as? AuthState.Authenticated ?: return@launch
+            val updated = repository.updateProfile(
+                current = currentAuth.profile,
+                displayName = displayName,
+                username = username,
+                bio = bio,
+                localAvatarUri = localAvatarUri,
+                moodTags = moodTags,
+                moodStatus = moodStatus
+            )
+            _authState.value = AuthState.Authenticated(updated)
+        }
+    }
+
+    fun updateFullProfile(
+        displayName: String,
+        username: String,
+        bio: String,
+        moodStatus: String,
+        localAvatarUri: String?,
+        moodTags: List<String>,
+        profileBackgroundMode: com.example.data.model.ProfileBackgroundMode,
+        profileCustomMediaUri: String?,
+        profileBackgroundBlur: Float,
+        profileBackgroundDim: Float,
+        profileBackgroundMonochrome: Boolean
+    ) {
+        viewModelScope.launch {
+            val currentAuth = _authState.value as? AuthState.Authenticated ?: return@launch
+            val updated = repository.updateProfile(
+                current = currentAuth.profile,
+                displayName = displayName,
+                username = username,
+                bio = bio,
+                localAvatarUri = localAvatarUri,
+                moodTags = moodTags,
+                moodStatus = moodStatus
+            )
+            _authState.value = AuthState.Authenticated(updated)
+            preferencesRepository.updateSettings { s ->
+                s.copy(
+                    profileBackgroundMode = profileBackgroundMode,
+                    profileCustomMediaUri = profileCustomMediaUri,
+                    profileBackgroundBlur = profileBackgroundBlur,
+                    profileBackgroundDim = profileBackgroundDim,
+                    profileBackgroundMonochrome = profileBackgroundMonochrome
+                )
+            }
+        }
+    }
+
+    fun addAvatarSticker(sticker: String) {
+        val currentAuth = _authState.value as? AuthState.Authenticated ?: return
+        val next = (listOf(sticker) + currentAuth.profile.avatarStickers).distinct().take(5)
+        _authState.value = AuthState.Authenticated(currentAuth.profile.copy(avatarStickers = next))
+        viewModelScope.launch { preferencesRepository.saveAvatarStickers(next) }
+    }
+
+    fun updateSpaceCard(cardId: String, transform: (SpaceCardItem) -> SpaceCardItem) {
+        viewModelScope.launch {
+            val updated = spaceCards.value.map { if (it.id == cardId) transform(it) else it }
+            preferencesRepository.saveSpaceCards(updated)
+        }
+    }
+
+    fun addStickerToSpaceCard(cardId: String, sticker: String) {
+        updateSpaceCard(cardId) { card ->
+            val next = (card.stickers + sticker).distinct().take(6)
+            card.copy(stickers = next)
+        }
+    }
+
+    fun buildRecapSummary(profile: UserProfile): RecapSummary {
+        val topMood = profile.moodTags.firstOrNull() ?: "Tengah Malam"
+        val topTrack = playbackState.value.currentTrack
+            ?: favoriteTracks.value.firstOrNull()
+            ?: recentEntries.value.firstOrNull()?.track
+            ?: _indonesiaHits.value.firstOrNull()
+        val topArtists = (recentEntries.value.map { it.track.artist } + favoriteTracks.value.map { it.artist })
+            .distinct()
+            .take(4)
+        return RecapSummary(
+            totalMinutes = profile.listeningMinutes,
+            dailyStreak = profile.dailyStreak,
+            twinFriends = profile.twinFriendsCount,
+            topMood = topMood,
+            topTrack = topTrack,
+            topArtists = topArtists,
+            auraHeadline = when (topMood.lowercase()) {
+                "indie", "santai sore" -> "Sunlit Velvet"
+                "fokus", "asia pop" -> "Prism Pulse"
+                "patah hati" -> "Rainlight Echo"
+                else -> "Midnight Liquid Aura"
+            }
+        )
+    }
+
+    // Nocty Twin actions
+    fun refreshPublicTwinRooms() {
+        viewModelScope.launch { twinClient.fetchPublicRooms(twinServerUrl.value) }
+    }
+
+    fun updateTwinServerUrl(url: String) {
+        viewModelScope.launch { preferencesRepository.setTwinServerUrl(url) }
+    }
+
+    fun createTwinRoom(
+        nickname: String,
+        roomName: String,
+        isPublic: Boolean = settings.value.defaultTwinRoomPublic
+    ) {
+        val cur = playbackState.value
+        twinClient.createRoom(
+            wsUrl = twinServerUrl.value,
+            nickname = nickname,
+            roomName = roomName,
+            isPublic = isPublic,
+            currentTrack = cur.currentTrack,
+            isPlaying = cur.isPlaying,
+            positionSec = cur.positionMs / 1000.0
+        )
+    }
+
+    fun joinTwinRoom(code: String, nickname: String) {
+        twinClient.joinRoom(wsUrl = twinServerUrl.value, code = code, nickname = nickname)
+    }
+
+    fun leaveOrEndTwinRoom() = twinClient.leaveOrEndRoom()
+
+    fun sendTwinChat(text: String) = twinClient.sendChat(text)
+
+    fun sendTwinPulse(emoji: String = "❤️") = twinClient.sendHeartPulse(emoji)
+
+    fun queueCurrentToTwin() {
+        val track = playbackState.value.currentTrack ?: _indonesiaHits.value.firstOrNull() ?: return
+        twinClient.addTrackToQueue(track)
+    }
+
+    fun syncPlaybackToTwin() {
+        val cur = playbackState.value
+        twinClient.sendPlaybackSync(cur.currentTrack, cur.isPlaying, cur.positionMs / 1000.0)
+    }
+
+    fun approveTwinQueueItem(queueId: String) = twinClient.approveQueueItem(queueId)
+
+    fun rejectTwinQueueItem(queueId: String) = twinClient.rejectQueueItem(queueId)
+
+    fun updateTwinPresence(status: TwinPresenceStatus) = twinClient.updatePresence(status)
+
+    override fun onCleared() {
+        searchDebounceJob?.cancel()
+        lyricsJob?.cancel()
+        playbackHistorySyncRepository.release()
+        ambientEngine.release()
+        twinClient.release()
+        playerManager.release()
+        super.onCleared()
+    }
+}
