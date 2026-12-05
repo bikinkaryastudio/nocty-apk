@@ -99,6 +99,7 @@ import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.SearchOverlayScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SplashScreen
+import com.example.ui.screens.StudioSection
 import com.example.ui.screens.WelcomeAuthGateScreen
 import com.example.ui.theme.NoctyPalette
 import com.example.ui.theme.NoctyTheme
@@ -184,12 +185,16 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
     val ambientLayers by viewModel.ambientLayers.collectAsStateWithLifecycle()
     val incomingIslandNotification by viewModel.incomingIslandNotification.collectAsStateWithLifecycle()
     val downloadsState by viewModel.downloadsState.collectAsStateWithLifecycle()
+    val playHistoryEvents by viewModel.playHistoryEvents.collectAsStateWithLifecycle()
+    val critterState by viewModel.critterState.collectAsStateWithLifecycle()
+    val capsuleOutcome by viewModel.capsuleOutcome.collectAsStateWithLifecycle()
 
     val showNowPlaying by viewModel.isNowPlayingOpen.collectAsStateWithLifecycle()
     var openDspOnSheet by remember { mutableStateOf(false) }
     var openQualityOnSheet by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showStudio by remember { mutableStateOf(false) }
+    var studioInitialSection by remember { mutableStateOf(StudioSection.AUDIO_DSP) }
     var showEditProfile by rememberSaveable { mutableStateOf(false) }
 
     val context = LocalContext.current
@@ -308,6 +313,7 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                                 currentTrackId = currentTrack?.id,
                                 isPlaying = playbackState.isPlaying,
                                 bottomContentPadding = bottomPadding,
+                                shazamCatalogPool = (picksForYou + indonesiaHits + globalTop50).distinctBy { it.id },
                                 onQueryChange = viewModel::updateSearchQuery,
                                 onSubmitQuery = viewModel::submitSearch,
                                 onClearHistory = viewModel::clearSearchHistory,
@@ -337,7 +343,10 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                                         viewModel.refreshCacheSize()
                                         showSettings = true
                                     },
-                                    onOpenStudio = { showStudio = true },
+                                    onOpenStudio = {
+                                        studioInitialSection = StudioSection.AUDIO_DSP
+                                        showStudio = true
+                                    },
                                     onRefreshFeed = viewModel::refreshHomeFeed,
                                     onSelectChannel = viewModel::selectChannel,
                                     onPlayTrack = viewModel::playTrack,
@@ -375,7 +384,10 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                                     bottomContentPadding = bottomPadding,
                                     onSelectFilter = viewModel::setLibraryFilter,
                                     onCreatePlaylist = { name -> viewModel.createPlaylist(name) },
-                                    onOpenStudio = { showStudio = true },
+                                    onOpenStudio = {
+                                        studioInitialSection = StudioSection.AUDIO_DSP
+                                        showStudio = true
+                                    },
                                     onScanLocalAudio = viewModel::scanDeviceMediaStoreAudio,
                                     onImportLocalAudio = viewModel::importLocalAudioUris,
                                     onPlayTrack = viewModel::playTrack,
@@ -417,6 +429,8 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                                     isPlaying = playbackState.isPlaying,
                                     recapSummary = viewModel.buildRecapSummary(currentAuth.profile),
                                     lyricWhispers = lyricWhispers,
+                                    critterState = critterState,
+                                    capsuleOutcome = capsuleOutcome,
                                     profileBackgroundMode = settings.profileBackgroundMode,
                                     profileCustomMediaUri = settings.profileCustomMediaUri,
                                     profileBackgroundBlur = settings.profileBackgroundBlur,
@@ -430,11 +444,21 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                                         viewModel.refreshCacheSize()
                                         showSettings = true
                                     },
-                                    onOpenStudio = { showStudio = true },
+                                    onOpenStudio = {
+                                        studioInitialSection = StudioSection.AUDIO_DSP
+                                        showStudio = true
+                                    },
+                                    onOpenSlipStudio = {
+                                        studioInitialSection = StudioSection.SLIP_NOCTY
+                                        showStudio = true
+                                    },
                                     onOpenTwin = { viewModel.selectTab(NoctyTab.TWIN) },
                                     onPlayTrack = viewModel::playTrack,
                                     onUpdateSpaceCard = viewModel::updateSpaceCard,
-                                    onSaveLyricWhisper = viewModel::saveLyricWhisper
+                                    onSaveLyricWhisper = viewModel::saveLyricWhisper,
+                                    onSelectCritter = viewModel::selectActiveCritter,
+                                    onOpenCapsule = viewModel::openMysteryVinylCapsule,
+                                    onDismissCapsule = viewModel::dismissCapsuleOutcome
                                 )
                             }
                         }
@@ -572,6 +596,7 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                         },
                         onOpenStudio = {
                             showSettings = false
+                            studioInitialSection = StudioSection.AUDIO_DSP
                             showStudio = true
                         },
                         onOpenEditProfile = {
@@ -580,6 +605,7 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                         },
                         onScanLocalAudio = viewModel::scanDeviceMediaStoreAudio,
                         onImportLocalAudio = viewModel::importLocalAudioUris,
+                        onSelectAppIcon = viewModel::setActiveAppIcon,
                         onClearCache = viewModel::clearAllCaches,
                         onSignOut = {
                             showSettings = false
@@ -600,13 +626,15 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                         settings = settings,
                         currentTrack = currentTrack,
                         fallbackTracks = (picksForYou + indonesiaHits + globalTop50).distinctBy { it.id },
+                        unlockedCritterCount = critterState.unlockedCritterIds.size,
                         onSearchCoverTracks = viewModel::searchCoverArtTracks,
-                        onSaveFullProfile = { name, handle, bio, moodStatus, avatarUri, tags, bgMode, mediaUri, blur, dim, mono ->
+                        onSaveFullProfile = { name, handle, bio, moodStatus, externalLink, avatarUri, tags, bgMode, mediaUri, blur, dim, mono ->
                             viewModel.updateFullProfile(
                                 displayName = name,
                                 username = handle,
                                 bio = bio,
                                 moodStatus = moodStatus,
+                                externalLink = externalLink,
                                 localAvatarUri = avatarUri,
                                 moodTags = tags,
                                 profileBackgroundMode = bgMode,
@@ -641,9 +669,16 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                         profile = currentAuth.profile,
                         recapSummary = viewModel.buildRecapSummary(currentAuth.profile),
                         recentTracks = recentTracks,
+                        playEvents = playHistoryEvents,
+                        recentEntries = recentEntries,
+                        fallbackPool = (picksForYou + indonesiaHits + globalTop50).distinctBy { it.id },
+                        initialSection = studioInitialSection,
                         lyricWhispers = lyricWhispers,
+                        lyrics = lyrics,
+                        activeCritterId = critterState.activeCritterId,
                         onSaveLyricWhisper = viewModel::saveLyricWhisper,
                         onPlayTrack = viewModel::playTrack,
+                        onSlipShared = viewModel::markSlipShared,
                         onApplyStudioPreset = viewModel::applyStudioPreset,
                         onApplyEqPreset = viewModel::applyEqPreset,
                         onUpdateEqBand = viewModel::updateEqBand,
@@ -679,6 +714,8 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                         lyricWhisper = activeTrack?.let { lyricWhispers[it.id] },
                         playlists = userPlaylists,
                         downloadStatus = currentDownloadStatus,
+                        activeCritterId = critterState.activeCritterId,
+                        dailyStreak = currentAuth.profile.dailyStreak,
                         showDspModalInitial = openDspOnSheet,
                         showQualityModalInitial = openQualityOnSheet,
                         onDismiss = {
@@ -719,6 +756,7 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                         onVibeShuffle = viewModel::vibeShuffle,
                         onOpenStudio = {
                             viewModel.closeNowPlaying()
+                            studioInitialSection = StudioSection.AUDIO_DSP
                             showStudio = true
                         },
                         onOpenTwin = {
@@ -732,7 +770,8 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                         },
                         onOpenSlipNocty = {
                             viewModel.closeNowPlaying()
-                            viewModel.selectTab(NoctyTab.PROFILE)
+                            studioInitialSection = StudioSection.SLIP_NOCTY
+                            showStudio = true
                         },
                         onRetryPlayback = viewModel::retryCurrentTrack
                     )

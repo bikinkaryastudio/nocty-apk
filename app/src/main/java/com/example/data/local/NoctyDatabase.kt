@@ -126,7 +126,7 @@ interface NoctyPlaylistDao {
 @Dao
 interface NoctyPlayEventDao {
     @Query("SELECT * FROM play_events ORDER BY playedAtMs DESC LIMIT :limit")
-    fun observeRecentEvents(limit: Int = 50): Flow<List<PlayEventEntity>>
+    fun observeRecentEvents(limit: Int = 200): Flow<List<PlayEventEntity>>
 
     @Query("SELECT COUNT(*) FROM play_events WHERE isSynced = 0")
     fun observePendingSyncCount(): Flow<Int>

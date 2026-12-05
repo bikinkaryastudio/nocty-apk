@@ -83,9 +83,11 @@ import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Spa
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.ui.input.pointer.pointerInput
+import com.example.data.local.PlayEventEntity
 import com.example.data.model.AudioDspState
 import com.example.data.model.EqPreset
 import com.example.data.model.RecapSummary
+import com.example.data.model.RecentTrackEntry
 import com.example.data.model.Track
 import com.example.data.model.UserProfile
 import com.example.i18n.LocalNoctyStrings
@@ -103,7 +105,7 @@ import dev.chrisbanes.haze.hazeSource
 import java.io.File
 import java.io.FileOutputStream
 
-private enum class StudioSection {
+enum class StudioSection {
     AUDIO_DSP,
     AMBIENT_MIXER,
     LYRIC_CARD,
@@ -121,7 +123,13 @@ fun NoctyStudioScreen(
     profile: UserProfile = UserProfile(id = "guest", username = "sena_nocty", displayName = "Sena Ardhana"),
     recapSummary: RecapSummary = RecapSummary(342, 7, 6, "Tengah Malam", currentTrack ?: fallbackTrack),
     recentTracks: List<Track> = emptyList(),
+    playEvents: List<PlayEventEntity> = emptyList(),
+    recentEntries: List<RecentTrackEntry> = emptyList(),
+    fallbackPool: List<Track> = emptyList(),
+    initialSection: StudioSection = StudioSection.AUDIO_DSP,
     lyricWhispers: Map<String, String> = emptyMap(),
+    lyrics: List<com.example.data.model.LyricLine> = emptyList(),
+    activeCritterId: String = "kapibara",
     dominantColor: Color,
     secondaryColor: Color,
     onApplyStudioPreset: (String) -> Unit,
@@ -137,6 +145,7 @@ fun NoctyStudioScreen(
     onMuteAllAmbient: () -> Unit,
     onSaveLyricWhisper: (String, String) -> Unit = { _, _ -> },
     onPlayTrack: (Track, List<Track>) -> Unit = { _, _ -> },
+    onSlipShared: () -> Unit = {},
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -144,7 +153,7 @@ fun NoctyStudioScreen(
 
     val strings = LocalNoctyStrings.current
     val colors = NoctyTheme.colors
-    var activeSection by remember { mutableStateOf(StudioSection.AUDIO_DSP) }
+    var activeSection by remember(initialSection) { mutableStateOf(initialSection) }
     val bgHaze = remember { HazeState() }
     val studioTabs = remember(strings) {
         listOf(
@@ -276,16 +285,22 @@ fun NoctyStudioScreen(
                             onMuteAll = onMuteAllAmbient
                         )
 
-                        StudioSection.LYRIC_CARD -> StudioLyricCardTab(
+                        StudioSection.LYRIC_CARD -> KaraokeLyricStudioTab(
                             track = activeTrack,
+                            lyrics = lyrics,
                             dominantColor = dominantColor,
                             secondaryColor = secondaryColor
                         )
 
-                        StudioSection.SLIP_NOCTY -> StudioSlipNoctyTab(
+                        StudioSection.SLIP_NOCTY -> SlipNoctyReceiptTab(
                             profile = profile,
                             recapSummary = recapSummary,
-                            recentTracks = recentTracks.ifEmpty { listOf(activeTrack) }
+                            playEvents = playEvents,
+                            recentEntries = recentEntries,
+                            recentTracks = recentTracks.ifEmpty { listOf(activeTrack) },
+                            fallbackTracks = fallbackPool.ifEmpty { listOf(activeTrack) },
+                            activeCritterId = activeCritterId,
+                            onSlipShared = onSlipShared
                         )
 
                         StudioSection.WEEKLY_AURA -> StudioWeeklyAuraTab(
@@ -941,127 +956,7 @@ private fun exportAndShareStudioCard(
     }
 }
 
-@Composable
-private fun StudioSlipNoctyTab(
-    profile: UserProfile,
-    recapSummary: RecapSummary,
-    recentTracks: List<Track>
-) {
-    val strings = LocalNoctyStrings.current
-    val colors = NoctyTheme.colors
-    val context = LocalContext.current
-    val receiptItems = recentTracks.take(6)
-
-    val shareBody = buildString {
-        appendLine("NOCTY AUDIO RECEIPT")
-        appendLine("@${profile.username} • ${recapSummary.auraHeadline}")
-        appendLine("-------------------------")
-        receiptItems.forEachIndexed { idx, t ->
-            appendLine("${idx + 1}. ${t.title} — ${t.artist}")
-        }
-        appendLine("-------------------------")
-        appendLine("${recapSummary.totalMinutes} MIN • ${recapSummary.dailyStreak}D STREAK")
-    }
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        item {
-            LiquidGlassSurface(
-                shape = RoundedCornerShape(26.dp),
-                elevated = true,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.ReceiptLong, contentDescription = null, tint = colors.textPrimary)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(strings.slipNoctyTitle, style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
-                        }
-                        Text(
-                            text = "@${profile.username}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.textSecondary
-                        )
-                    }
-                    HorizontalDivider(color = colors.glassBorderMid)
-                    receiptItems.forEachIndexed { idx, track ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "${(idx + 1).toString().padStart(2, '0')}. ${track.title}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(
-                                text = track.artist,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.textSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    HorizontalDivider(color = colors.glassBorderMid)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "${recapSummary.totalMinutes} ${strings.minutesListened}",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = colors.textPrimary
-                        )
-                        Text(
-                            text = "${recapSummary.dailyStreak}d ${strings.streakLabel}",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = colors.textPrimary
-                        )
-                    }
-                }
-            }
-        }
-
-        item {
-            Button(
-                onClick = {
-                    runCatching {
-                        val intent = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_TEXT, shareBody)
-                        }
-                        context.startActivity(Intent.createChooser(intent, strings.slipNocty))
-                    }
-                },
-                shape = CircleShape,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp)
-            ) {
-                Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(strings.share)
-            }
-        }
-    }
-}
+// Slip Nocty receipt maker now lives in SlipNoctyReceiptTab.kt
 
 @Composable
 private fun StudioWeeklyAuraTab(

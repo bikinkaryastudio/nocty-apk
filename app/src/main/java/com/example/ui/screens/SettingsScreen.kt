@@ -177,6 +177,7 @@ fun SettingsScreen(
     onOpenEditProfile: () -> Unit,
     onScanLocalAudio: () -> Unit = {},
     onImportLocalAudio: (List<Uri>) -> Unit,
+    onSelectAppIcon: (String) -> Unit = {},
     onClearCache: () -> Unit,
     onSignOut: () -> Unit,
     onClose: () -> Unit,
@@ -311,6 +312,7 @@ fun SettingsScreen(
                             settings = settings,
                             onSetThemeMode = onSetThemeMode,
                             onSetLanguage = onSetLanguage,
+                            onSelectAppIcon = onSelectAppIcon,
                             onUpdateSettings = onUpdateSettings
                         )
                         SettingsCategory.AUDIO_DSP.name -> AudioDspSubPage(
@@ -873,6 +875,7 @@ private fun AppearanceLanguageSubPage(
     settings: NoctySettingsState,
     onSetThemeMode: (NoctyThemeMode) -> Unit,
     onSetLanguage: (NoctyLanguage) -> Unit,
+    onSelectAppIcon: (String) -> Unit,
     onUpdateSettings: ((NoctySettingsState) -> NoctySettingsState) -> Unit
 ) {
     val strings = LocalNoctyStrings.current
@@ -952,6 +955,31 @@ private fun AppearanceLanguageSubPage(
                     valueRange = 0.4f..1.5f,
                     activeColor = colors.textPrimary
                 )
+                // FPS & Glass Calibrator 3 One-Tap Presets
+                val isIndo = strings.language == NoctyLanguage.INDONESIAN
+                Text(
+                    text = if (isIndo) "Kalibrator FPS & Kaca Cair" else "FPS & Liquid Glass Calibrator",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.textSecondary
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(
+                        Triple(1.35f, "Ultra Liquid", "Ultra Liquid"),
+                        Triple(1.0f, "Balanced 60FPS", "Balanced 60FPS"),
+                        Triple(0.45f, "Hemat Baterai", "Battery Saver")
+                    ).forEach { (presetIntensity, labelId, labelEn) ->
+                        val active = kotlin.math.abs(settings.glassIntensity - presetIntensity) < 0.08f
+                        NoctyGlassChip(
+                            selected = active,
+                            label = if (isIndo) labelId else labelEn,
+                            onClick = { onUpdateSettings { it.copy(glassIntensity = presetIntensity) } },
+                            modifier = Modifier.testTag("glass_calibrator_${presetIntensity}")
+                        )
+                    }
+                }
                 SettingsSwitchRow(
                     label = strings.settingsHapticFeedback,
                     checked = settings.hapticFeedbackEnabled,
@@ -966,6 +994,68 @@ private fun AppearanceLanguageSubPage(
                         onUpdateSettings { it.copy(dataSaverEnabled = checked) }
                     }
                 )
+            }
+        }
+
+        // 20 Custom App Icons (iOS 26 Style)
+        item {
+            val isIndo = strings.language == NoctyLanguage.INDONESIAN
+            SettingsSectionCard(
+                title = if (isIndo) "20 Ikon Aplikasi Gaya iOS 26" else "20 iOS 26 App Icons"
+            ) {
+                Text(
+                    text = if (isIndo) {
+                        "Pilih gaya ikon NOCTY untuk layar utama HP. Sistem launcher akan menyesuaikan otomatis."
+                    } else {
+                        "Choose your NOCTY home screen icon style. Your launcher updates automatically."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    com.example.system.NoctyAppIconCatalog.options.chunked(4).forEach { rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            rowItems.forEach { option ->
+                                val selected = settings.activeAppIconKey == option.key
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .clickable { onSelectAppIcon(option.key) }
+                                        .padding(vertical = 4.dp)
+                                        .testTag("app_icon_${option.key}")
+                                ) {
+                                    androidx.compose.foundation.Image(
+                                        painter = androidx.compose.ui.res.painterResource(id = option.previewDrawable),
+                                        contentDescription = option.labelEn,
+                                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(54.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .border(
+                                                width = if (selected) 2.2.dp else 0.8.dp,
+                                                color = if (selected) Color.White else colors.glassBorderMid,
+                                                shape = RoundedCornerShape(14.dp)
+                                            )
+                                    )
+                                    Text(
+                                        text = if (isIndo) option.labelId else option.labelEn,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (selected) colors.textPrimary else colors.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 

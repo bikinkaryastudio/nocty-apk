@@ -34,10 +34,6 @@
             android:theme="@style/Theme.MyApplication"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-            <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
@@ -46,7 +42,49 @@
                     android:host="auth"
                     android:pathPrefix="/callback" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="nocty"
+                    android:host="twin" />
+            </intent-filter>
         </activity>
+
+        <!-- 20 Selectable iOS 26 App Icons -->
+        <activity-alias
+            android:name=".MainActivityAliasDefault"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@drawable/ic_nocty_launcher"
+            android:label="@string/app_name"
+            android:roundIcon="@drawable/ic_nocty_launcher"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".MainActivityAliasObsidian" android:enabled="false" android:exported="true" android:icon="@drawable/ic_launcher_theme_obsidian" android:roundIcon="@drawable/ic_launcher_theme_obsidian" android:label="@string/app_name" android:targetActivity=".MainActivity"><intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter></activity-alias>
+        <activity-alias android:name=".MainActivityAliasClearGlass" android:enabled="false" android:exported="true" android:icon="@drawable/ic_launcher_theme_clear_glass" android:roundIcon="@drawable/ic_launcher_theme_clear_glass" android:label="@string/app_name" android:targetActivity=".MainActivity"><intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter></activity-alias>
+        <activity-alias android:name=".MainActivityAliasSilverChrome" android:enabled="false" android:exported="true" android:icon="@drawable/ic_launcher_theme_silver_chrome" android:roundIcon="@drawable/ic_launcher_theme_silver_chrome" android:label="@string/app_name" android:targetActivity=".MainActivity"><intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter></activity-alias>
+        <activity-alias android:name=".MainActivityAliasTahoeBlue" android:enabled="false" android:exported="true" android:icon="@drawable/ic_launcher_theme_tahoe_blue" android:roundIcon="@drawable/ic_launcher_theme_tahoe_blue" android:label="@string/app_name" android:targetActivity=".MainActivity"><intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter></activity-alias>
+        <activity-alias android:name=".MainActivityAliasAuroraViolet" android:enabled="false" android:exported="true" android:icon="@drawable/ic_launcher_theme_aurora_violet" android:roundIcon="@drawable/ic_launcher_theme_aurora_violet" android:label="@string/app_name" android:targetActivity=".MainActivity"><intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter></activity-alias>
+        <activity-alias android:name=".MainActivityAliasCyberCyan" android:enabled="false" android:exported="true" android:icon="@drawable/ic_launcher_theme_cyber_cyan" android:roundIcon="@drawable/ic_launcher_theme_cyber_cyan" android:label="@string/app_name" android:targetActivity=".MainActivity"><intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter></activity-alias>
+        <activity-alias android:name=".MainActivityAliasCrimsonVinyl" android:enabled="false" android:exported="true" android:icon="@drawable/ic_launcher_theme_crimson_vinyl" android:roundIcon="@drawable/ic_launcher_theme_crimson_vinyl" android:label="@string/app_name" android:targetActivity=".MainActivity"><intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter></activity-alias>
+        <activity-alias android:name=".MainActivityAliasEmeraldMoss" android:enabled="false" android:exported="true" android:icon="@drawable/ic_launcher_theme_emerald_moss" android:roundIcon="@drawable/ic_launcher_theme_emerald_moss" android:label="@string/app_name" android:targetActivity=".MainActivity"><intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter></activity-alias>
+        <activity-alias android:name=".MainActivityAliasGoldSovereign" android:enabled="false" android:exported="true" android:icon="@drawable/ic_launcher_theme_gold_sovereign" android:roundIcon="@drawable/ic_launcher_theme_gold_sovereign" android:label="@string/app_name" android:targetActivity=".MainActivity"><intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter></activity-alias>
+        <activity-alias android:name=".MainActivityAliasRoseQuartz" android:enabled="false" android:exported="true" android:icon="@drawable/ic_launcher_theme_rose_quartz" android:roundIcon="@drawable/ic_launcher_theme_rose_quartz" android:label="@string/app_name" android:targetActivity=".MainActivity"><intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter></activity-alias>
+        <activity-alias android:name=".MainActivityAliasIndigoDusk" android:enabled="false" android:exported="true" android:icon="@drawable/ic_launcher_theme_indigo_dusk" android:roundIcon="@drawable/ic_launcher_theme_indigo_dusk" android:label="@string/app_name" android:targetActivity=".MainActivity"><intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter></activity-alias>
+        <activity-alias android:name=".MainActivityAliasSunsetCoral" android:enabled="false" android:exported="true" android:icon="@drawable/ic_launcher_theme_sunset_coral" android:roundIcon="@drawable/ic_launcher_theme_sunset_coral" android:label="@string/app_name" android:targetActivity=".MainActivity"><intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter></activity-alias>
+        <activity-alias android:name=".MainActivityAliasArcticIce" android:enabled="false" android:exported="true" android:icon="@drawable/ic_launcher_theme_arctic_ice" android:roundIcon="@drawable/ic_launcher_theme_arctic_ice" android:label="@string/app_name" android:targetActivity=".MainActivity"><intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter></activity-alias>
+        <activity-alias android:name=".MainActivityAliasPlumVelvet" android:enabled="false" android:exported="true" android:icon="@drawable/ic_launcher_theme_plum_velvet" android:roundIcon="@drawable/ic_launcher_theme_plum_velvet" android:label="@string/app_name" android:targetActivity=".MainActivity"><intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter></activity-alias>
+        <activity-alias android:name=".MainActivityAliasDeepOcean" android:enabled="false" android:exported="true" android:icon="@drawable/ic_launcher_theme_deep_ocean" android:roundIcon="@drawable/ic_launcher_theme_deep_ocean" android:label="@string/app_name" android:targetActivity=".MainActivity"><intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter></activity-alias>
+        <activity-alias android:name=".MainActivityAliasNeonLime" android:enabled="false" android:exported="true" android:icon="@drawable/ic_launcher_theme_neon_lime" android:roundIcon="@drawable/ic_launcher_theme_neon_lime" android:label="@string/app_name" android:targetActivity=".MainActivity"><intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter></activity-alias>
+        <activity-alias android:name=".MainActivityAliasWarmTerracotta" android:enabled="false" android:exported="true" android:icon="@drawable/ic_launcher_theme_warm_terracotta" android:roundIcon="@drawable/ic_launcher_theme_warm_terracotta" android:label="@string/app_name" android:targetActivity=".MainActivity"><intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter></activity-alias>
+        <activity-alias android:name=".MainActivityAliasStarlightPearl" android:enabled="false" android:exported="true" android:icon="@drawable/ic_launcher_theme_starlight_pearl" android:roundIcon="@drawable/ic_launcher_theme_starlight_pearl" android:label="@string/app_name" android:targetActivity=".MainActivity"><intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter></activity-alias>
+        <activity-alias android:name=".MainActivityAliasMonoBrutalist" android:enabled="false" android:exported="true" android:icon="@drawable/ic_launcher_theme_mono_brutalist" android:roundIcon="@drawable/ic_launcher_theme_mono_brutalist" android:label="@string/app_name" android:targetActivity=".MainActivity"><intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter></activity-alias>
 
         <service
             android:name=".player.NoctyPlaybackService"

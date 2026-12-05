@@ -1,6 +1,10 @@
 package com.example.ui.screens
 
+import android.Manifest
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -32,6 +36,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
@@ -47,13 +52,18 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -61,6 +71,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.example.system.NoctyShazamEngine
+import kotlinx.coroutines.launch
 import coil3.compose.AsyncImage
 import com.example.data.model.CuratedMoodChannel
 import com.example.data.model.Track
@@ -540,6 +552,7 @@ fun SearchOverlayScreen(
     currentTrackId: String?,
     isPlaying: Boolean,
     bottomContentPadding: Dp,
+    shazamCatalogPool: List<Track> = emptyList(),
     onQueryChange: (String) -> Unit,
     onSubmitQuery: (String) -> Unit,
     onClearHistory: () -> Unit,
@@ -552,9 +565,61 @@ fun SearchOverlayScreen(
 ) {
     val strings = LocalNoctyStrings.current
     val colors = NoctyTheme.colors
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val isIndonesian = strings.language == NoctyLanguage.INDONESIAN
     val keyboard = LocalSoftwareKeyboardController.current
     val searchScrollHaze = remember { HazeState() }
+
+    var shazamListening by remember { mutableStateOf(false) }
+    var shazamBands by remember { mutableStateOf(List(8) { 0.25f }) }
+    var shazamStatus by remember { mutableStateOf<String?>(null) }
+
+    fun launchShazamCapture() {
+        if (shazamListening) return
+        shazamListening = true
+        shazamStatus = if (isIndonesian) "Mendengarkan audio sekitar..." else "Listening to ambient audio..."
+        scope.launch {
+            val capture = NoctyShazamEngine.captureAmbientSignature(durationMs = 3200L) { liveBands ->
+                shazamBands = liveBands
+            }
+            shazamListening = false
+            val pool = (shazamCatalogPool + results).distinctBy { it.id }
+            if (capture != null && pool.isNotEmpty()) {
+                val matched = NoctyShazamEngine.matchTrackByAcousticProfile(capture, pool)
+                if (matched != null) {
+                    shazamStatus = if (isIndonesian) {
+                        "Cocok: ${matched.title} — ${matched.artist}"
+                    } else {
+                        "Matched: ${matched.title} — ${matched.artist}"
+                    }
+                    onPlayTrack(matched, pool)
+                } else {
+                    shazamStatus = if (isIndonesian) "Belum menemukan kecocokan." else "No acoustic match found."
+                }
+            } else {
+                shazamStatus = if (isIndonesian) {
+                    "Mikrofon sedang dipakai atau katalog kosong."
+                } else {
+                    "Microphone unavailable or catalog empty."
+                }
+            }
+        }
+    }
+
+    val micPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            launchShazamCapture()
+        } else {
+            shazamStatus = if (isIndonesian) {
+                "Izin mikrofon diperlukan untuk Nocty Shazam."
+            } else {
+                "Microphone permission needed for Nocty Shazam."
+            }
+        }
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
         LazyColumn(
@@ -725,9 +790,28 @@ fun SearchOverlayScreen(
                         placeholder = { Text(strings.searchPlaceholder, color = colors.textSecondary) },
                         leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = colors.textSecondary) },
                         trailingIcon = {
-                            if (query.isNotEmpty()) {
-                                IconButton(onClick = { onQueryChange("") }) {
-                                    Icon(Icons.Rounded.Close, contentDescription = strings.close, tint = colors.textSecondary)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (query.isNotEmpty()) {
+                                    IconButton(onClick = { onQueryChange("") }) {
+                                        Icon(Icons.Rounded.Close, contentDescription = strings.close, tint = colors.textSecondary)
+                                    }
+                                }
+                                IconButton(
+                                    onClick = {
+                                        keyboard?.hide()
+                                        if (NoctyShazamEngine.hasRecordPermission(context)) {
+                                            launchShazamCapture()
+                                        } else {
+                                            micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("nocty_shazam_mic_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Mic,
+                                        contentDescription = "Nocty Shazam",
+                                        tint = if (shazamListening) Color(0xFF7CE8FF) else colors.textPrimary
+                                    )
                                 }
                             }
                         },
@@ -752,6 +836,43 @@ fun SearchOverlayScreen(
                             .fillMaxWidth()
                             .testTag("search_input_field")
                     )
+
+                    if (shazamListening || !shazamStatus.isNullOrBlank()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Color.White.copy(alpha = 0.08f))
+                                .border(0.8.dp, Color(0xFF7CE8FF).copy(alpha = 0.36f), RoundedCornerShape(16.dp))
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.height(22.dp)
+                            ) {
+                                shazamBands.forEach { level ->
+                                    Box(
+                                        modifier = Modifier
+                                            .width(3.dp)
+                                            .height((6f + level * 16f).dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFF7CE8FF))
+                                    )
+                                }
+                            }
+                            Text(
+                                text = shazamStatus.orEmpty(),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
                 }
             }
         }

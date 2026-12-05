@@ -45,11 +45,13 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Gradient
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -88,15 +90,19 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.TextUnitType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.example.R
 import com.example.data.model.NoctySettingsState
 import com.example.data.model.ProfileBackgroundMode
+import com.example.data.model.SonicTier
 import com.example.data.model.Track
 import com.example.data.model.UserProfile
 import com.example.i18n.LocalNoctyStrings
+import com.example.i18n.NoctyLanguage
 import com.example.ui.components.IosEmojiInputField
 import com.example.ui.components.IosEmojiText
 import com.example.ui.components.LiquidGlassSurface
@@ -118,12 +124,14 @@ fun EditProfileScreen(
     settings: NoctySettingsState,
     currentTrack: Track?,
     fallbackTracks: List<Track>,
+    unlockedCritterCount: Int = 1,
     onSearchCoverTracks: suspend (String) -> List<Track>,
     onSaveFullProfile: (
         displayName: String,
         username: String,
         bio: String,
         moodStatus: String,
+        externalLink: String,
         localAvatarUri: String?,
         moodTags: List<String>,
         profileBackgroundMode: ProfileBackgroundMode,
@@ -143,13 +151,18 @@ fun EditProfileScreen(
     val context = LocalContext.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
+    val isIndonesian = strings.language == NoctyLanguage.INDONESIAN
 
     var displayName by remember(profile) { mutableStateOf(profile.displayName) }
     var username by remember(profile) { mutableStateOf(profile.username) }
     var bio by remember(profile) { mutableStateOf(profile.bio) }
     var moodStatus by remember(profile) { mutableStateOf(profile.moodStatus) }
+    var externalLink by remember(profile) { mutableStateOf(profile.externalLink) }
     var avatarUri by remember(profile) { mutableStateOf(profile.localAvatarUri ?: profile.avatarUrl) }
     var selectedTags by remember(profile) { mutableStateOf(profile.moodTags) }
+    val sonicTier = remember(profile.listeningMinutes, unlockedCritterCount) {
+        SonicTier.computeFor(profile.listeningMinutes, unlockedCritterCount)
+    }
 
     var bgMode by remember(settings.profileBackgroundMode) { mutableStateOf(settings.profileBackgroundMode) }
     var customMediaUri by remember(settings.profileCustomMediaUri) { mutableStateOf(settings.profileCustomMediaUri) }
@@ -323,6 +336,7 @@ fun EditProfileScreen(
                             username.trim().ifBlank { profile.username },
                             bio,
                             moodStatus,
+                            externalLink.trim(),
                             avatarUri,
                             selectedTags,
                             bgMode,
@@ -371,6 +385,9 @@ fun EditProfileScreen(
                         username = username.ifBlank { profile.username },
                         bio = bio,
                         moodStatus = moodStatus,
+                        externalLink = externalLink.trim(),
+                        sonicTier = sonicTier,
+                        isIndonesian = isIndonesian,
                         avatarUri = avatarUri,
                         moodTags = selectedTags,
                         followersCount = profile.followersCount,
@@ -510,6 +527,17 @@ fun EditProfileScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("edit_profile_mood_status_input")
+                        )
+
+                        IosEmojiInputField(
+                            value = externalLink,
+                            onValueChange = { externalLink = it.take(120) },
+                            label = if (isIndonesian) "Tautan Eksternal (Instagram / Spotify / Web)" else "External Link (Instagram / Spotify / Web)",
+                            placeholder = "https://open.spotify.com/...",
+                            maxLines = 1,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("edit_profile_external_link_input")
                         )
 
                         Text(
@@ -947,6 +975,9 @@ private fun EditProfileLivePreviewCard(
     username: String,
     bio: String,
     moodStatus: String,
+    externalLink: String,
+    sonicTier: SonicTier,
+    isIndonesian: Boolean,
     avatarUri: String?,
     moodTags: List<String>,
     followersCount: Int,
@@ -1109,13 +1140,44 @@ private fun EditProfileLivePreviewCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Text(
-                        text = "@$username",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Color.White.copy(alpha = 0.72f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "@$username",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White.copy(alpha = 0.72f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Surface(
+                            shape = CircleShape,
+                            color = sonicTier.accentColor.copy(alpha = 0.22f),
+                            border = BorderStroke(0.8.dp, sonicTier.accentColor.copy(alpha = 0.7f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.WorkspacePremium,
+                                    contentDescription = null,
+                                    tint = sonicTier.accentColor,
+                                    modifier = Modifier.size(11.dp)
+                                )
+                                Text(
+                                    text = if (isIndonesian) sonicTier.titleId else sonicTier.titleEn,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = TextUnit(10f, TextUnitType.Sp),
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = Color.White
+                                )
+                            }
+                        }
+                    }
                     if (moodStatus.isNotBlank()) {
                         Spacer(modifier = Modifier.height(4.dp))
                         Box(
@@ -1145,6 +1207,32 @@ private fun EditProfileLivePreviewCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+
+            if (externalLink.isNotBlank()) {
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.10f))
+                        .border(0.8.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Link,
+                        contentDescription = null,
+                        tint = Color(0xFF8BE2FF),
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = externalLink.removePrefix("https://").removePrefix("http://"),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFF8BE2FF),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
 
             Row(

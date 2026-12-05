@@ -11,10 +11,13 @@ import com.example.data.local.DownloadEntity
 import com.example.data.local.LocalAudioScanner
 import com.example.data.local.NoctyDatabase
 import com.example.data.local.NoctyLocalLibraryRepository
+import com.example.data.local.PlayEventEntity
 import com.example.data.local.PreferencesRepository
 import com.example.data.model.ArtistProfileData
 import com.example.data.model.AudioQuality
 import com.example.data.model.AuthState
+import com.example.data.model.CritterDefinition
+import com.example.data.model.CritterGamificationState
 import com.example.data.model.CuratedMoodChannel
 import com.example.data.model.EqPreset
 import com.example.data.model.LibraryFilter
@@ -49,6 +52,7 @@ import com.example.system.AppUpdateChecker
 import com.example.system.AppUpdateInfo
 import com.example.system.DeviceCapabilityDetector
 import com.example.system.DeviceIslandInfo
+import com.example.system.NoctyAppIconCatalog
 import com.example.ui.theme.NoctyThemeMode
 import io.github.jan.supabase.auth.status.SessionStatus
 import kotlinx.coroutines.Dispatchers
@@ -82,6 +86,12 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
 
     val settings: StateFlow<NoctySettingsState> = preferencesRepository.settingsFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, NoctySettingsState())
+
+    val critterState: StateFlow<CritterGamificationState> = preferencesRepository.critterGamificationFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, CritterGamificationState())
+
+    private val _capsuleOutcome = MutableStateFlow<Triple<CritterDefinition, Boolean, List<String>>?>(null)
+    val capsuleOutcome: StateFlow<Triple<CritterDefinition, Boolean, List<String>>?> = _capsuleOutcome.asStateFlow()
 
     val twinServerUrl: StateFlow<String> = preferencesRepository.twinServerUrlFlow
         .stateIn(
@@ -169,6 +179,9 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
 
     val downloadsState: StateFlow<Map<String, DownloadEntity>> = localLibraryRepository.downloadedStatusFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+
+    val playHistoryEvents: StateFlow<List<PlayEventEntity>> = localLibraryRepository.recentPlayEventsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val playbackState: StateFlow<PlaybackUiState> = playerManager.state
     val ambientLayers: StateFlow<List<AmbientLayerState>> = ambientEngine.layers
@@ -425,6 +438,15 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun handleLaunchIntent(intent: Intent?) {
         repository.handleDeeplink(intent)
+        val uri = intent?.data
+        if (uri != null && uri.scheme == "nocty" && uri.host == "twin") {
+            val code = uri.lastPathSegment?.trim()?.uppercase()
+            if (!code.isNullOrBlank()) {
+                val nick = (_authState.value as? AuthState.Authenticated)?.profile?.displayName ?: "Nocty Listener"
+                _selectedTab.value = NoctyTab.TWIN
+                joinTwinRoom(code, nick)
+            }
+        }
         if (intent?.getBooleanExtra(NoctyPlaybackService.EXTRA_OPEN_NOW_PLAYING, false) == true &&
             playbackState.value.currentTrack != null
         ) {
@@ -671,6 +693,8 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
             repository.recordPlayEvent(track)
             preferencesRepository.incrementListeningMinutes(1)
             val currentAuth = _authState.value
+            val streak = (currentAuth as? AuthState.Authenticated)?.profile?.dailyStreak ?: 7
+            preferencesRepository.recordDailyPlayMission(streak)
             if (currentAuth is AuthState.Authenticated) {
                 _authState.value = AuthState.Authenticated(
                     currentAuth.profile.copy(
@@ -876,6 +900,35 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         updateSettings { it.copy(hasDismissedPermissionPrompt = true) }
     }
 
+    fun selectActiveCritter(critterId: String) {
+        if (critterId in critterState.value.unlockedCritterIds) {
+            viewModelScope.launch { preferencesRepository.setActiveCritter(critterId) }
+        }
+    }
+
+    fun openMysteryVinylCapsule() {
+        val streak = (_authState.value as? AuthState.Authenticated)?.profile?.dailyStreak ?: 7
+        viewModelScope.launch {
+            val result = preferencesRepository.openVinylCapsule(streak)
+            if (result != null) {
+                _capsuleOutcome.value = result
+            }
+        }
+    }
+
+    fun dismissCapsuleOutcome() {
+        _capsuleOutcome.value = null
+    }
+
+    fun markSlipShared() {
+        viewModelScope.launch { preferencesRepository.markDailySlipShared() }
+    }
+
+    fun setActiveAppIcon(iconKey: String) {
+        NoctyAppIconCatalog.switchLauncherIcon(getApplication(), iconKey)
+        updateSettings { it.copy(activeAppIconKey = iconKey) }
+    }
+
     fun checkForAppUpdates() {
         viewModelScope.launch {
             _appUpdateChecking.value = true
@@ -924,7 +977,8 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         bio: String,
         localAvatarUri: String?,
         moodTags: List<String>,
-        moodStatus: String = ""
+        moodStatus: String = "",
+        externalLink: String = ""
     ) {
         viewModelScope.launch {
             val currentAuth = _authState.value as? AuthState.Authenticated ?: return@launch
@@ -935,7 +989,8 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                 bio = bio,
                 localAvatarUri = localAvatarUri,
                 moodTags = moodTags,
-                moodStatus = moodStatus
+                moodStatus = moodStatus,
+                externalLink = externalLink
             )
             _authState.value = AuthState.Authenticated(updated)
         }
@@ -946,6 +1001,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         username: String,
         bio: String,
         moodStatus: String,
+        externalLink: String = "",
         localAvatarUri: String?,
         moodTags: List<String>,
         profileBackgroundMode: com.example.data.model.ProfileBackgroundMode,
@@ -963,7 +1019,8 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                 bio = bio,
                 localAvatarUri = localAvatarUri,
                 moodTags = moodTags,
-                moodStatus = moodStatus
+                moodStatus = moodStatus,
+                externalLink = externalLink
             )
             _authState.value = AuthState.Authenticated(updated)
             preferencesRepository.updateSettings { s ->
@@ -1046,12 +1103,18 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
             isPublic = isPublic,
             currentTrack = cur.currentTrack,
             isPlaying = cur.isPlaying,
-            positionSec = cur.positionMs / 1000.0
+            positionSec = cur.positionMs / 1000.0,
+            critterId = critterState.value.activeCritterId
         )
     }
 
     fun joinTwinRoom(code: String, nickname: String) {
-        twinClient.joinRoom(wsUrl = twinServerUrl.value, code = code, nickname = nickname)
+        twinClient.joinRoom(
+            wsUrl = twinServerUrl.value,
+            code = code,
+            nickname = nickname,
+            critterId = critterState.value.activeCritterId
+        )
     }
 
     fun leaveOrEndTwinRoom() = twinClient.leaveOrEndRoom()

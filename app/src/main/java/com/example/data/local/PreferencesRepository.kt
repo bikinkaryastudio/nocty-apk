@@ -11,6 +11,8 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.AudioQuality
+import com.example.data.model.CritterCatalog
+import com.example.data.model.CritterGamificationState
 import com.example.data.model.DynamicIslandMaterial
 import com.example.data.model.DynamicIslandModel
 import com.example.data.model.LockScreenStyle
@@ -82,6 +84,19 @@ class PreferencesRepository(private val context: Context) {
         val PROFILE_BG_DIM = floatPreferencesKey("profile_bg_dim")
         val PROFILE_BG_MONOCHROME = booleanPreferencesKey("profile_bg_monochrome")
         val HAS_DISMISSED_PERMISSION_PROMPT = booleanPreferencesKey("has_dismissed_permission_prompt")
+        val EXTERNAL_LINK = stringPreferencesKey("profile_external_link")
+        val ACTIVE_APP_ICON_KEY = stringPreferencesKey("active_app_icon_key")
+
+        // Critters & Gamification
+        val UNLOCKED_CRITTERS = stringSetPreferencesKey("unlocked_critter_ids")
+        val ACTIVE_CRITTER_ID = stringPreferencesKey("active_critter_id")
+        val VINYL_COINS = intPreferencesKey("vinyl_coins")
+        val OPENED_CAPSULES_COUNT = intPreferencesKey("opened_capsules_count")
+        val DAILY_PLAYS_COUNT = intPreferencesKey("daily_plays_count")
+        val DAILY_PLAYS_DATE = stringPreferencesKey("daily_plays_date")
+        val DAILY_PLAYS_CLAIMED = booleanPreferencesKey("daily_plays_claimed")
+        val DAILY_SLIP_SHARED = booleanPreferencesKey("daily_slip_shared")
+        val LAST_COIN_HOUR_BUCKET = intPreferencesKey("last_coin_hour_bucket")
     }
 
     private val defaultDynamicIslandEnabled: Boolean by lazy {
@@ -120,7 +135,25 @@ class PreferencesRepository(private val context: Context) {
             dynamicIslandOffsetX = prefs[Keys.DYNAMIC_ISLAND_OFFSET_X] ?: 0,
             lockScreenWidgetEnabled = prefs[Keys.LOCK_SCREEN_WIDGET] ?: true,
             lockScreenStyle = LockScreenStyle.fromCode(prefs[Keys.LOCK_SCREEN_STYLE]),
-            hasDismissedPermissionPrompt = prefs[Keys.HAS_DISMISSED_PERMISSION_PROMPT] ?: false
+            hasDismissedPermissionPrompt = prefs[Keys.HAS_DISMISSED_PERMISSION_PROMPT] ?: false,
+            activeAppIconKey = prefs[Keys.ACTIVE_APP_ICON_KEY] ?: "default"
+        )
+    }
+
+    val critterGamificationFlow: Flow<CritterGamificationState> = context.noctyDataStore.data.map { prefs ->
+        val today = java.time.LocalDate.now().toString()
+        val sameDay = prefs[Keys.DAILY_PLAYS_DATE] == today
+        val rawUnlocked = prefs[Keys.UNLOCKED_CRITTERS] ?: setOf("kapibara")
+        val opened = prefs[Keys.OPENED_CAPSULES_COUNT] ?: 0
+        CritterGamificationState(
+            unlockedCritterIds = rawUnlocked + "kapibara",
+            activeCritterId = prefs[Keys.ACTIVE_CRITTER_ID] ?: "kapibara",
+            vinylCoins = prefs[Keys.VINYL_COINS] ?: 120,
+            openedCapsulesCount = opened,
+            dailyPlaysCount = if (sameDay) (prefs[Keys.DAILY_PLAYS_COUNT] ?: 0) else 0,
+            dailyMissionPlaysClaimed = if (sameDay) (prefs[Keys.DAILY_PLAYS_CLAIMED] ?: false) else false,
+            dailyMissionSlipShared = if (sameDay) (prefs[Keys.DAILY_SLIP_SHARED] ?: false) else false,
+            lastListeningCoinBucket = prefs[Keys.LAST_COIN_HOUR_BUCKET] ?: 0
         )
     }
 
@@ -190,6 +223,7 @@ class PreferencesRepository(private val context: Context) {
             username = prefs[Keys.USERNAME],
             bio = prefs[Keys.BIO],
             moodStatus = prefs[Keys.MOOD_STATUS],
+            externalLink = prefs[Keys.EXTERNAL_LINK],
             localAvatarUri = prefs[Keys.LOCAL_AVATAR_URI],
             moodTags = prefs[Keys.MOOD_TAGS]?.toList(),
             avatarStickers = prefs[Keys.AVATAR_STICKERS]?.split("|")?.filter { it.isNotBlank() },
@@ -246,7 +280,8 @@ class PreferencesRepository(private val context: Context) {
                 dynamicIslandOffsetX = prefs[Keys.DYNAMIC_ISLAND_OFFSET_X] ?: 0,
                 lockScreenWidgetEnabled = prefs[Keys.LOCK_SCREEN_WIDGET] ?: true,
                 lockScreenStyle = LockScreenStyle.fromCode(prefs[Keys.LOCK_SCREEN_STYLE]),
-                hasDismissedPermissionPrompt = prefs[Keys.HAS_DISMISSED_PERMISSION_PROMPT] ?: false
+                hasDismissedPermissionPrompt = prefs[Keys.HAS_DISMISSED_PERMISSION_PROMPT] ?: false,
+                activeAppIconKey = prefs[Keys.ACTIVE_APP_ICON_KEY] ?: "default"
             )
             val updated = transform(current)
             prefs[Keys.SHOW_NOW_PLAYING_FRIENDS] = updated.showNowPlayingToFriends
@@ -279,6 +314,7 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.LOCK_SCREEN_WIDGET] = updated.lockScreenWidgetEnabled
             prefs[Keys.LOCK_SCREEN_STYLE] = updated.lockScreenStyle.code
             prefs[Keys.HAS_DISMISSED_PERMISSION_PROMPT] = updated.hasDismissedPermissionPrompt
+            prefs[Keys.ACTIVE_APP_ICON_KEY] = updated.activeAppIconKey
         }
     }
 
@@ -300,7 +336,8 @@ class PreferencesRepository(private val context: Context) {
         localAvatarUri: String?,
         moodTags: List<String>,
         avatarStickers: List<String>? = null,
-        moodStatus: String? = null
+        moodStatus: String? = null,
+        externalLink: String? = null
     ) {
         context.noctyDataStore.edit { prefs ->
             prefs[Keys.DISPLAY_NAME] = displayName
@@ -308,6 +345,9 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.BIO] = bio
             if (moodStatus != null) {
                 prefs[Keys.MOOD_STATUS] = moodStatus
+            }
+            if (externalLink != null) {
+                prefs[Keys.EXTERNAL_LINK] = externalLink
             }
             if (localAvatarUri != null) {
                 prefs[Keys.LOCAL_AVATAR_URI] = localAvatarUri
@@ -317,6 +357,86 @@ class PreferencesRepository(private val context: Context) {
                 prefs[Keys.AVATAR_STICKERS] = avatarStickers.joinToString("|")
             }
         }
+    }
+
+    suspend fun setActiveCritter(critterId: String) {
+        context.noctyDataStore.edit { prefs ->
+            prefs[Keys.ACTIVE_CRITTER_ID] = critterId
+        }
+    }
+
+    suspend fun syncCritterAutoUnlocks(dailyStreak: Int) {
+        context.noctyDataStore.edit { prefs ->
+            val current = prefs[Keys.UNLOCKED_CRITTERS] ?: setOf("kapibara")
+            val opened = prefs[Keys.OPENED_CAPSULES_COUNT] ?: 0
+            prefs[Keys.UNLOCKED_CRITTERS] = CritterCatalog.checkAutoUnlocks(current, dailyStreak, opened)
+        }
+    }
+
+    suspend fun recordDailyPlayMission(dailyStreak: Int): Int {
+        var bonusAwarded = 0
+        context.noctyDataStore.edit { prefs ->
+            val today = java.time.LocalDate.now().toString()
+            val sameDay = prefs[Keys.DAILY_PLAYS_DATE] == today
+            val plays = (if (sameDay) (prefs[Keys.DAILY_PLAYS_COUNT] ?: 0) else 0) + 1
+            var claimed = if (sameDay) (prefs[Keys.DAILY_PLAYS_CLAIMED] ?: false) else false
+            prefs[Keys.DAILY_PLAYS_DATE] = today
+            prefs[Keys.DAILY_PLAYS_COUNT] = plays
+            if (!sameDay) {
+                prefs[Keys.DAILY_SLIP_SHARED] = false
+            }
+            if (plays >= 5 && !claimed) {
+                claimed = true
+                bonusAwarded = 40
+                prefs[Keys.VINYL_COINS] = (prefs[Keys.VINYL_COINS] ?: 120) + bonusAwarded
+            }
+            prefs[Keys.DAILY_PLAYS_CLAIMED] = claimed
+            val currentUnlocked = prefs[Keys.UNLOCKED_CRITTERS] ?: setOf("kapibara")
+            val opened = prefs[Keys.OPENED_CAPSULES_COUNT] ?: 0
+            prefs[Keys.UNLOCKED_CRITTERS] = CritterCatalog.checkAutoUnlocks(currentUnlocked, dailyStreak, opened)
+        }
+        return bonusAwarded
+    }
+
+    suspend fun markDailySlipShared(): Int {
+        var bonusAwarded = 0
+        context.noctyDataStore.edit { prefs ->
+            val today = java.time.LocalDate.now().toString()
+            val sameDay = prefs[Keys.DAILY_PLAYS_DATE] == today
+            val alreadyShared = sameDay && (prefs[Keys.DAILY_SLIP_SHARED] ?: false)
+            prefs[Keys.DAILY_PLAYS_DATE] = today
+            if (!alreadyShared) {
+                bonusAwarded = 35
+                prefs[Keys.DAILY_SLIP_SHARED] = true
+                prefs[Keys.VINYL_COINS] = (prefs[Keys.VINYL_COINS] ?: 120) + bonusAwarded
+            }
+        }
+        return bonusAwarded
+    }
+
+    suspend fun openVinylCapsule(dailyStreak: Int): Triple<com.example.data.model.CritterDefinition, Boolean, List<String>>? {
+        var outcome: Triple<com.example.data.model.CritterDefinition, Boolean, List<String>>? = null
+        context.noctyDataStore.edit { prefs ->
+            val coins = prefs[Keys.VINYL_COINS] ?: 120
+            if (coins < CritterCatalog.CAPSULE_COST_COINS) return@edit
+            val currentUnlocked = (prefs[Keys.UNLOCKED_CRITTERS] ?: setOf("kapibara")).toMutableSet()
+            val rolled = CritterCatalog.rollBotanicalCapsule(currentUnlocked)
+            val isDuplicate = rolled.id in currentUnlocked
+            val nextOpened = (prefs[Keys.OPENED_CAPSULES_COUNT] ?: 0) + 1
+            var nextCoins = coins - CritterCatalog.CAPSULE_COST_COINS
+            if (isDuplicate) {
+                nextCoins += 35
+            } else {
+                currentUnlocked.add(rolled.id)
+            }
+            val withSecrets = CritterCatalog.checkAutoUnlocks(currentUnlocked, dailyStreak, nextOpened)
+            val newlyUnlockedSecrets = (withSecrets - currentUnlocked).toList()
+            prefs[Keys.VINYL_COINS] = nextCoins
+            prefs[Keys.OPENED_CAPSULES_COUNT] = nextOpened
+            prefs[Keys.UNLOCKED_CRITTERS] = withSecrets
+            outcome = Triple(rolled, isDuplicate, newlyUnlockedSecrets)
+        }
+        return outcome
     }
 
     suspend fun saveAvatarStickers(stickers: List<String>) {
@@ -429,7 +549,15 @@ class PreferencesRepository(private val context: Context) {
     suspend fun incrementListeningMinutes(minutes: Int = 1) {
         context.noctyDataStore.edit { prefs ->
             val current = prefs[Keys.LISTENING_MINUTES] ?: 0
-            prefs[Keys.LISTENING_MINUTES] = current + minutes
+            val next = current + minutes
+            prefs[Keys.LISTENING_MINUTES] = next
+            val nextBucket = next / 60
+            val prevBucket = prefs[Keys.LAST_COIN_HOUR_BUCKET] ?: (current / 60)
+            if (nextBucket > prevBucket) {
+                val earned = (nextBucket - prevBucket) * 50
+                prefs[Keys.VINYL_COINS] = (prefs[Keys.VINYL_COINS] ?: 120) + earned
+                prefs[Keys.LAST_COIN_HOUR_BUCKET] = nextBucket
+            }
         }
     }
 
@@ -470,6 +598,7 @@ data class LocalProfileOverrides(
     val username: String? = null,
     val bio: String? = null,
     val moodStatus: String? = null,
+    val externalLink: String? = null,
     val localAvatarUri: String? = null,
     val moodTags: List<String>? = null,
     val avatarStickers: List<String>? = null,

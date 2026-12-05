@@ -181,6 +181,7 @@ data class UserProfile(
     val displayName: String,
     val bio: String = "Koleksi musik tengah malam & suara kaca cair di NOCTY",
     val moodStatus: String = "",
+    val externalLink: String = "",
     val avatarUrl: String? = null,
     val localAvatarUri: String? = null,
     val followersCount: Int = 342,
@@ -191,6 +192,17 @@ data class UserProfile(
     val moodTags: List<String> = listOf("Tengah Malam", "Mellow", "Hi-Fi", "Fokus"),
     val avatarStickers: List<String> = listOf("🙂", "😢", "😅"),
     val isGuest: Boolean = true
+)
+
+data class CritterGamificationState(
+    val unlockedCritterIds: Set<String> = setOf("kapibara"),
+    val activeCritterId: String = "kapibara",
+    val vinylCoins: Int = 120,
+    val openedCapsulesCount: Int = 0,
+    val dailyPlaysCount: Int = 0,
+    val dailyMissionPlaysClaimed: Boolean = false,
+    val dailyMissionSlipShared: Boolean = false,
+    val lastListeningCoinBucket: Int = 0
 )
 
 enum class SettingsCategory {
@@ -270,7 +282,8 @@ data class NoctySettingsState(
     val dynamicIslandOffsetX: Int = 0,
     val lockScreenWidgetEnabled: Boolean = true,
     val lockScreenStyle: LockScreenStyle = LockScreenStyle.GLASS_FROSTED,
-    val hasDismissedPermissionPrompt: Boolean = false
+    val hasDismissedPermissionPrompt: Boolean = false,
+    val activeAppIconKey: String = "default"
 )
 
 sealed interface AuthState {
@@ -313,7 +326,8 @@ data class TwinParticipant(
     val name: String,
     val isHost: Boolean,
     val avatarUrl: String? = null,
-    val presence: TwinPresenceStatus = TwinPresenceStatus.LISTENING
+    val presence: TwinPresenceStatus = TwinPresenceStatus.LISTENING,
+    val critterId: String = "kapibara"
 )
 
 data class TwinChatMessage(

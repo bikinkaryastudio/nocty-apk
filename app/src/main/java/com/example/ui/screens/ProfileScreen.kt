@@ -47,17 +47,23 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChatBubble
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -91,14 +97,26 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.TextUnitType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.example.R
+import com.example.data.model.CritterCatalog
+import com.example.data.model.CritterDefinition
+import com.example.data.model.CritterEvolutionStage
+import com.example.data.model.CritterGamificationState
+import com.example.data.model.CritterPack
+import com.example.data.model.CritterRarity
+import com.example.data.model.NoctyCritterArtwork
 import com.example.data.model.ProfileBackgroundMode
 import com.example.data.model.ProfileTab
+import com.example.data.model.SecretDeluxeIridescentFrame
+import com.example.data.model.SonicTier
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.example.data.model.RecapSummary
@@ -108,12 +126,14 @@ import com.example.data.model.SpaceCardType
 import com.example.data.model.Track
 import com.example.data.model.UserProfile
 import com.example.i18n.LocalNoctyStrings
+import com.example.i18n.NoctyLanguage
 import com.example.ui.components.AestheticStickerPickerSheet
 import com.example.ui.components.AnimatedAudioWaveform
 import com.example.ui.components.AppleGlossyStickerBadge
 import com.example.ui.components.IosEmojiInputField
 import com.example.ui.components.IosEmojiText
 import com.example.ui.components.RenderAestheticSticker
+import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.NoctyPalette
 import com.example.ui.theme.NoctyTheme
 import dev.chrisbanes.haze.HazeState
@@ -136,6 +156,8 @@ fun ProfileScreen(
     isPlaying: Boolean,
     recapSummary: RecapSummary,
     lyricWhispers: Map<String, String> = emptyMap(),
+    critterState: CritterGamificationState = CritterGamificationState(),
+    capsuleOutcome: Triple<CritterDefinition, Boolean, List<String>>? = null,
     profileBackgroundMode: ProfileBackgroundMode = ProfileBackgroundMode.TRACK_COVER,
     profileCustomMediaUri: String? = null,
     profileBackgroundBlur: Float = 0.22f,
@@ -147,24 +169,38 @@ fun ProfileScreen(
     onOpenEditProfile: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenStudio: () -> Unit = {},
+    onOpenSlipStudio: (() -> Unit)? = null,
     onOpenTwin: () -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
     onUpdateSpaceCard: (String, (SpaceCardItem) -> SpaceCardItem) -> Unit,
     onSaveLyricWhisper: (String, String) -> Unit = { _, _ -> },
+    onSelectCritter: (String) -> Unit = {},
+    onOpenCapsule: () -> Unit = {},
+    onDismissCapsule: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val strings = LocalNoctyStrings.current
     val colors = NoctyTheme.colors
     val context = LocalContext.current
     val intensity = NoctyTheme.glassIntensity
+    val isIndonesian = strings.language == NoctyLanguage.INDONESIAN
 
     var activeProfileTab by remember { mutableStateOf(ProfileTab.RECENT) }
     var showSlipDialog by remember { mutableStateOf(false) }
     var showRecapDialog by remember { mutableStateOf(false) }
     var showAddWhisperDialog by remember { mutableStateOf(false) }
+    var showSonicTierSheet by remember { mutableStateOf(false) }
+    var inspectingCritter by remember { mutableStateOf<CritterDefinition?>(null) }
     var editingQuoteCard by remember { mutableStateOf<SpaceCardItem?>(null) }
     var stickerTargetCard by remember { mutableStateOf<SpaceCardItem?>(null) }
     var activeCardIndex by remember { mutableIntStateOf(1) }
+
+    val currentTier = remember(profile.listeningMinutes, critterState.unlockedCritterIds.size) {
+        SonicTier.computeFor(profile.listeningMinutes, critterState.unlockedCritterIds.size)
+    }
+    val evolutionStage = remember(profile.dailyStreak) {
+        CritterEvolutionStage.forStreak(profile.dailyStreak)
+    }
 
     val spacePhotoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -512,11 +548,46 @@ fun ProfileScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                Text(
-                                    text = "@${profile.username}",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = Color.White.copy(alpha = 0.62f)
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "@${profile.username}",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = Color.White.copy(alpha = 0.62f)
+                                    )
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = currentTier.accentColor.copy(alpha = 0.22f),
+                                        border = BorderStroke(0.9.dp, currentTier.accentColor.copy(alpha = 0.72f)),
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .clickable { showSonicTierSheet = true }
+                                            .testTag("profile_sonic_tier_badge")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.WorkspacePremium,
+                                                contentDescription = null,
+                                                tint = currentTier.accentColor,
+                                                modifier = Modifier.size(12.dp)
+                                            )
+                                            Text(
+                                                text = if (isIndonesian) currentTier.titleId else currentTier.titleEn,
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontSize = TextUnit(10.5f, TextUnitType.Sp),
+                                                    fontWeight = FontWeight.Bold
+                                                ),
+                                                color = Color.White
+                                            )
+                                        }
+                                    }
+                                }
                             }
 
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -532,7 +603,13 @@ fun ProfileScreen(
                                     )
                                 }
                                 FrostedSmallCircleIcon(
-                                    onClick = { showSlipDialog = true },
+                                    onClick = {
+                                        if (onOpenSlipStudio != null) {
+                                            onOpenSlipStudio()
+                                        } else {
+                                            showSlipDialog = true
+                                        }
+                                    },
                                     testTag = "profile_chat_button"
                                 ) {
                                     Icon(
@@ -574,6 +651,49 @@ fun ProfileScreen(
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
+
+                        if (profile.externalLink.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            val rawLink = profile.externalLink.trim()
+                            val normalizedUrl = if (rawLink.startsWith("http://") || rawLink.startsWith("https://")) {
+                                rawLink
+                            } else {
+                                "https://$rawLink"
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = Color.White.copy(alpha = 0.10f),
+                                border = BorderStroke(0.9.dp, Color(0xFF8BE2FF).copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        runCatching {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(normalizedUrl)))
+                                        }
+                                    }
+                                    .testTag("profile_external_link_pill")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Link,
+                                        contentDescription = null,
+                                        tint = Color(0xFF8BE2FF),
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = rawLink.removePrefix("https://").removePrefix("http://"),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Color(0xFF8BE2FF),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
 
                         Spacer(modifier = Modifier.height(16.dp))
 
@@ -783,13 +903,33 @@ fun ProfileScreen(
                     }
                 }
 
+                NoctyCrittersCollectorSection(
+                    critterState = critterState,
+                    dailyStreak = profile.dailyStreak,
+                    evolutionStage = evolutionStage,
+                    currentTier = currentTier,
+                    listeningMinutes = profile.listeningMinutes,
+                    isPlaying = isPlaying,
+                    isIndonesian = isIndonesian,
+                    onInspectCritter = { inspectingCritter = it },
+                    onSelectCritter = onSelectCritter,
+                    onOpenCapsule = onOpenCapsule,
+                    onOpenTierSheet = { showSonicTierSheet = true }
+                )
+
                 WeeklyHighlightCard(
                     recapSummary = recapSummary,
                     monochromeFilter = monochromeFilter,
                     onPlayTopTrack = { topTrack ->
                         onPlayTrack(topTrack, recentDisplayTracks)
                     },
-                    onOpenSlip = { showSlipDialog = true }
+                    onOpenSlip = {
+                        if (onOpenSlipStudio != null) {
+                            onOpenSlipStudio()
+                        } else {
+                            showSlipDialog = true
+                        }
+                    }
                 )
 
                 LyricWhispersSection(
@@ -986,6 +1126,48 @@ fun ProfileScreen(
                 }
             },
             onDismiss = { stickerTargetCard = null }
+        )
+    }
+
+    if (showSonicTierSheet) {
+        SonicTierProgressSheet(
+            currentTier = currentTier,
+            listeningMinutes = profile.listeningMinutes,
+            unlockedCritterCount = critterState.unlockedCritterIds.size,
+            isIndonesian = isIndonesian,
+            onDismiss = { showSonicTierSheet = false }
+        )
+    }
+
+    inspectingCritter?.let { critter ->
+        CritterInspectorSheet(
+            critter = critter,
+            isUnlocked = critter.id in critterState.unlockedCritterIds,
+            isEquipped = critter.id == critterState.activeCritterId,
+            evolutionStage = evolutionStage,
+            botanicalCollected = CritterCatalog.botanicalPackIds.count { it in critterState.unlockedCritterIds },
+            dailyStreak = profile.dailyStreak,
+            openedCapsules = critterState.openedCapsulesCount,
+            isIndonesian = isIndonesian,
+            onEquip = {
+                onSelectCritter(critter.id)
+                inspectingCritter = null
+            },
+            onDismiss = { inspectingCritter = null }
+        )
+    }
+
+    capsuleOutcome?.let { (rolledCritter, isNewUnlock, deluxeUnlocks) ->
+        MysteryCapsuleRevealSheet(
+            critter = rolledCritter,
+            isNewUnlock = isNewUnlock,
+            deluxeUnlocks = deluxeUnlocks,
+            isIndonesian = isIndonesian,
+            onEquip = {
+                onSelectCritter(rolledCritter.id)
+                onDismissCapsule()
+            },
+            onDismiss = onDismissCapsule
         )
     }
 }

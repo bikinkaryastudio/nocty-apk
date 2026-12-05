@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.content.Intent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -44,19 +46,24 @@ import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberModalBottomSheetState
 import com.example.ui.components.NoctyGlassSwitch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -75,6 +82,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontStyle
@@ -85,6 +93,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.model.CritterCatalog
+import com.example.data.model.CritterPack
+import com.example.data.model.NoctyCritterArtwork
 import com.example.data.model.Track
 import com.example.data.model.TwinConnectionStatus
 import com.example.data.model.TwinPresenceStatus
@@ -93,6 +104,7 @@ import com.example.data.model.TwinRoomUiState
 import com.example.data.model.UserProfile
 import com.example.i18n.LocalNoctyStrings
 import com.example.i18n.NoctyLanguage
+import com.example.system.NoctyQrCodeCard
 import com.example.ui.components.AppleGlossyStickerBadge
 import com.example.ui.components.IosEmojiInputField
 import com.example.ui.components.IosEmojiText
@@ -411,6 +423,7 @@ private fun TwinLobbyContent(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TwinActiveRoomContent(
     twinState: TwinRoomUiState,
@@ -432,7 +445,9 @@ private fun TwinActiveRoomContent(
     val strings = LocalNoctyStrings.current
     val colors = NoctyTheme.colors
     val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     var chatDraft by remember { mutableStateOf("") }
+    var showQrInviteSheet by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
@@ -472,25 +487,51 @@ private fun TwinActiveRoomContent(
                                 } else colors.textSecondary
                             )
                         }
-                        Surface(
-                            shape = CircleShape,
-                            color = colors.pillBackground,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .clickable { twinState.roomCode?.let { clipboard.setText(AnnotatedString(it)) } }
-                                .testTag("twin_copy_code_button")
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                            Surface(
+                                shape = CircleShape,
+                                color = colors.pillBackground,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable { showQrInviteSheet = true }
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("twin_qr_invite_button")
                             ) {
-                                Text(
-                                    twinState.roomCode.orEmpty(),
-                                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
-                                    color = colors.textPrimary
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy room code", tint = colors.textSecondary, modifier = Modifier.size(14.dp))
+                                Box(
+                                    modifier = Modifier.padding(9.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.QrCode2,
+                                        contentDescription = if (isIndonesian) "QR Undangan" else "QR Invite",
+                                        tint = NoctyPalette.AuroraViolet,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = colors.pillBackground,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable { twinState.roomCode?.let { clipboard.setText(AnnotatedString(it)) } }
+                                    .testTag("twin_copy_code_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        twinState.roomCode.orEmpty(),
+                                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+                                        color = colors.textPrimary
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy room code", tint = colors.textSecondary, modifier = Modifier.size(14.dp))
+                                }
                             }
                         }
                     }
@@ -548,11 +589,18 @@ private fun TwinActiveRoomContent(
                         TwinPresenceStatus.HIDDEN -> colors.textMuted
                     }
                     val matchingPulse = latestPulses.lastOrNull { it.senderName == p.name } ?: latestPulses.lastOrNull()
+                    val critterDef = CritterCatalog.findById(p.critterId)
+                    val (critterRes, critterAnimated) = CritterCatalog.resolvePoseDrawable(
+                        critterId = critterDef.id,
+                        isPlaying = isPlaying,
+                        isBuffering = false,
+                        isNight = false
+                    )
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Box(modifier = Modifier.size(62.dp)) {
+                        Box(modifier = Modifier.size(66.dp)) {
                             Box(
                                 modifier = Modifier
                                     .size(54.dp)
@@ -585,6 +633,24 @@ private fun TwinActiveRoomContent(
                                     .background(statusColor)
                                     .border(1.5.dp, Color.Black, CircleShape)
                             )
+                            Surface(
+                                shape = CircleShape,
+                                color = Color(0xCC12141E),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .align(Alignment.BottomEnd)
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(2.dp)) {
+                                    NoctyCritterArtwork(
+                                        resId = critterRes,
+                                        isAnimatedWebp = critterAnimated,
+                                        contentDescription = critterDef.name,
+                                        isDeluxeMythic = critterDef.pack == CritterPack.SECRET_DELUXE_3D,
+                                        size = 24.dp
+                                    )
+                                }
+                            }
                             if (matchingPulse != null) {
                                 AppleGlossyStickerBadge(
                                     emoji = matchingPulse.emoji,
@@ -765,6 +831,108 @@ private fun TwinActiveRoomContent(
                         Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send", tint = colors.onAccent, modifier = Modifier.size(20.dp))
                     }
                 }
+            }
+        }
+    }
+
+    val roomCodeForQr = twinState.roomCode
+    if (showQrInviteSheet && !roomCodeForQr.isNullOrBlank()) {
+        val deepLinkUrl = "nocty://twin/$roomCodeForQr"
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showQrInviteSheet = false },
+            sheetState = sheetState,
+            containerColor = if (colors.isDark) Color(0xF513151C) else Color(0xF8F7F9FC),
+            contentColor = colors.textPrimary,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 24.dp, vertical = 14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text(
+                    text = if (isIndonesian) "Undangan QR Nocty Twin" else "Nocty Twin QR Invite",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = if (isIndonesian) {
+                        "Pindai kode QR atau bagikan tautan instan untuk mendengarkan bersama."
+                    } else {
+                        "Scan this QR code or share the instant link to join this listening room."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary,
+                    textAlign = TextAlign.Center
+                )
+                NoctyQrCodeCard(
+                    payload = deepLinkUrl,
+                    modifier = Modifier.size(216.dp)
+                )
+                Surface(
+                    shape = CircleShape,
+                    color = colors.pillBackground,
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f))
+                ) {
+                    Text(
+                        text = "$roomCodeForQr  •  $deepLinkUrl",
+                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+                        color = colors.textPrimary,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { clipboard.setText(AnnotatedString(deepLinkUrl)) },
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .testTag("twin_qr_copy_button")
+                    ) {
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (isIndonesian) "Salin Link" else "Copy Link")
+                    }
+                    Button(
+                        onClick = {
+                            runCatching {
+                                val inviteMsg = if (isIndonesian) {
+                                    "Gabung ruang Nocty Twin '${twinState.roomName}' ($roomCodeForQr): $deepLinkUrl"
+                                } else {
+                                    "Join my Nocty Twin room '${twinState.roomName}' ($roomCodeForQr): $deepLinkUrl"
+                                }
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, inviteMsg)
+                                }
+                                context.startActivity(Intent.createChooser(sendIntent, strings.share))
+                            }
+                        },
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color.White,
+                            contentColor = Color.Black
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .testTag("twin_qr_share_button")
+                    ) {
+                        Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(strings.share, fontWeight = FontWeight.Bold)
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
             }
         }
     }

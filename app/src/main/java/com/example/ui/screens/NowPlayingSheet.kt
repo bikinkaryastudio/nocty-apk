@@ -161,9 +161,13 @@ import coil3.compose.AsyncImage
 import com.example.data.model.AudioDspState
 import com.example.data.model.AudioQuality
 import com.example.data.model.AudioStreamTier
+import com.example.data.model.CritterCatalog
+import com.example.data.model.CritterEvolutionStage
+import com.example.data.model.CritterPack
 import com.example.data.model.EqPreset
 import com.example.data.model.LyricLine
 import com.example.data.model.MvStreamCandidate
+import com.example.data.model.NoctyCritterArtwork
 import com.example.data.model.NoctyRepeatMode
 import com.example.data.model.NowPlayingViewMode
 import com.example.data.model.Track
@@ -202,6 +206,8 @@ fun NowPlayingSheet(
     lyricWhisper: String?,
     playlists: List<UserPlaylist>,
     downloadStatus: TrackDownloadStatus = TrackDownloadStatus.NONE,
+    activeCritterId: String = "kapibara",
+    dailyStreak: Int = 7,
     showDspModalInitial: Boolean = false,
     showQualityModalInitial: Boolean = false,
     onDismiss: () -> Unit,
@@ -262,6 +268,7 @@ fun NowPlayingSheet(
     var lyricCardQuote by remember { mutableStateOf<String?>(null) }
     var showPlaylistPicker by remember { mutableStateOf(false) }
     var copiedBanner by remember { mutableStateOf(false) }
+    var critterTapTick by remember { mutableIntStateOf(0) }
 
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubValue by remember { mutableFloatStateOf(0f) }
@@ -522,6 +529,65 @@ fun NowPlayingSheet(
                                                 overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                                             )
+                                        }
+                                    }
+
+                                    // Interactive Reactive Nocty Critter Companion Buddy
+                                    val critterDef = remember(activeCritterId) { CritterCatalog.findById(activeCritterId) }
+                                    val hour = remember { java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY) }
+                                    val isNight = hour >= 22 || hour < 5
+                                    val (poseRes, isAnimatedWebp) = remember(
+                                        activeCritterId,
+                                        playbackState.isPlaying,
+                                        playbackState.isBuffering,
+                                        isNight,
+                                        critterTapTick
+                                    ) {
+                                        CritterCatalog.resolvePoseDrawable(
+                                            critterId = activeCritterId,
+                                            isPlaying = playbackState.isPlaying,
+                                            isBuffering = playbackState.isBuffering,
+                                            isNight = isNight,
+                                            tapEmotionTick = critterTapTick
+                                        )
+                                    }
+                                    val stage = remember(dailyStreak) { CritterEvolutionStage.forStreak(dailyStreak) }
+                                    LiquidGlassSurface(
+                                        shape = CircleShape,
+                                        hazeState = sheetBgHaze,
+                                        modifier = Modifier
+                                            .align(Alignment.BottomStart)
+                                            .padding(bottom = 8.dp)
+                                            .clickable { critterTapTick++ }
+                                            .testTag("now_playing_critter_companion")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            NoctyCritterArtwork(
+                                                resId = poseRes,
+                                                isAnimatedWebp = isAnimatedWebp,
+                                                contentDescription = critterDef.name,
+                                                isDeluxeMythic = critterDef.pack == CritterPack.SECRET_DELUXE_3D,
+                                                size = 34.dp
+                                            )
+                                            Column {
+                                                Text(
+                                                    text = critterDef.name,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color.White
+                                                )
+                                                Text(
+                                                    text = if (isIndonesian) stage.labelId else stage.labelEn,
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontSize = TextUnit(9f, TextUnitType.Sp)
+                                                    ),
+                                                    color = Color.White.copy(alpha = 0.72f)
+                                                )
+                                            }
                                         }
                                     }
 

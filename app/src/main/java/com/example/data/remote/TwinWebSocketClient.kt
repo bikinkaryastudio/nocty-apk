@@ -56,6 +56,7 @@ class TwinWebSocketClient {
     private var pulsePruneJob: Job? = null
     private var myParticipantId: String = "usr_${UUID.randomUUID().toString().take(8)}"
     private var myNickname: String = "Listener"
+    private var myCritterId: String = "kapibara"
 
     private var onRemoteSyncPlayback: ((Track?, Boolean, Double) -> Unit)? = null
 
@@ -102,9 +103,11 @@ class TwinWebSocketClient {
         isPublic: Boolean,
         currentTrack: Track?,
         isPlaying: Boolean,
-        positionSec: Double
+        positionSec: Double,
+        critterId: String = "kapibara"
     ) {
         myNickname = nickname.trim().ifBlank { "Nocty Host" }
+        myCritterId = critterId
         val cleanRoomName = roomName.trim().ifBlank { "Midnight Glass Room" }
         val payload = buildJsonObject {
             put("type", "room:create")
@@ -112,6 +115,7 @@ class TwinWebSocketClient {
             put("roomName", cleanRoomName)
             put("isPublic", isPublic)
             put("allowAllPlayback", true)
+            put("critterId", critterId)
             if (currentTrack != null) {
                 put("track", trackToJson(currentTrack))
                 put("isPlaying", isPlaying)
@@ -123,6 +127,7 @@ class TwinWebSocketClient {
                 code = generateRoomCode(),
                 roomName = cleanRoomName,
                 nickname = myNickname,
+                critterId = critterId,
                 isHost = true,
                 isPublic = isPublic,
                 track = currentTrack,
@@ -135,21 +140,25 @@ class TwinWebSocketClient {
     fun joinRoom(
         wsUrl: String,
         code: String,
-        nickname: String
+        nickname: String,
+        critterId: String = "kapibara"
     ) {
         val cleanCode = code.trim().uppercase()
         if (cleanCode.isBlank()) return
         myNickname = nickname.trim().ifBlank { "Nocty Guest" }
+        myCritterId = critterId
         val payload = buildJsonObject {
             put("type", "room:join")
             put("code", cleanCode)
             put("name", myNickname)
+            put("critterId", critterId)
         }
         connectAndSend(wsUrl, payload) {
             activateLocalStandbyRoom(
                 code = cleanCode,
                 roomName = "Nocty Twin ($cleanCode)",
                 nickname = myNickname,
+                critterId = critterId,
                 isHost = false,
                 isPublic = false,
                 track = null,
@@ -471,6 +480,7 @@ class TwinWebSocketClient {
         code: String,
         roomName: String,
         nickname: String,
+        critterId: String = "kapibara",
         isHost: Boolean,
         isPublic: Boolean,
         track: Track?,
@@ -481,7 +491,8 @@ class TwinWebSocketClient {
             id = myParticipantId,
             name = nickname,
             isHost = isHost,
-            presence = TwinPresenceStatus.LISTENING
+            presence = TwinPresenceStatus.LISTENING,
+            critterId = critterId
         )
         val systemWelcome = TwinChatMessage(
             id = UUID.randomUUID().toString(),
@@ -565,7 +576,8 @@ class TwinWebSocketClient {
             name = name,
             isHost = (obj["isHost"] as? JsonPrimitive)?.booleanOrNull ?: false,
             avatarUrl = obj.str("avatarUrl"),
-            presence = TwinPresenceStatus.fromCode(obj.str("presenceStatus"))
+            presence = TwinPresenceStatus.fromCode(obj.str("presenceStatus")),
+            critterId = obj.str("critterId") ?: if (id == myParticipantId) myCritterId else "kapibara"
         )
     }
 

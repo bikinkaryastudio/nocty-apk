@@ -217,6 +217,7 @@ class NoctyRepository(
                 displayName = overrides.displayName ?: "Sena Ardhana",
                 bio = overrides.bio ?: "Koleksi musik tengah malam & suara kaca cair di NOCTY",
                 moodStatus = overrides.moodStatus ?: "",
+                externalLink = overrides.externalLink ?: "",
                 avatarUrl = null,
                 localAvatarUri = overrides.localAvatarUri,
                 followersCount = 342,
@@ -247,6 +248,7 @@ class NoctyRepository(
             displayName = resolvedName,
             bio = overrides.bio ?: remoteProfile?.bio ?: "Koleksi musik tengah malam & suara kaca cair di NOCTY",
             moodStatus = overrides.moodStatus ?: "",
+            externalLink = overrides.externalLink ?: "",
             avatarUrl = remoteProfile?.avatarUrl,
             localAvatarUri = overrides.localAvatarUri,
             followersCount = remoteProfile?.listeningMinutes ?: 342,
@@ -267,12 +269,14 @@ class NoctyRepository(
         bio: String,
         localAvatarUri: String?,
         moodTags: List<String>,
-        moodStatus: String = current.moodStatus
+        moodStatus: String = current.moodStatus,
+        externalLink: String = current.externalLink
     ): UserProfile = withContext(Dispatchers.IO) {
         val cleanUsername = username.trim().removePrefix("@").ifBlank { current.username }
         val cleanDisplayName = displayName.trim().ifBlank { current.displayName }
         val cleanBio = bio.trim().ifBlank { current.bio }
         val cleanMoodStatus = moodStatus.trim()
+        val cleanLink = externalLink.trim()
         val cleanTags = moodTags.take(4).ifEmpty { listOf("Tengah Malam") }
 
         preferencesRepository.saveProfileOverrides(
@@ -281,7 +285,8 @@ class NoctyRepository(
             bio = cleanBio,
             localAvatarUri = localAvatarUri,
             moodTags = cleanTags,
-            moodStatus = cleanMoodStatus
+            moodStatus = cleanMoodStatus,
+            externalLink = cleanLink
         )
 
         if (!current.isGuest) {
@@ -307,6 +312,7 @@ class NoctyRepository(
             username = cleanUsername,
             bio = cleanBio,
             moodStatus = cleanMoodStatus,
+            externalLink = cleanLink,
             localAvatarUri = localAvatarUri ?: current.localAvatarUri,
             moodTags = cleanTags
         )
