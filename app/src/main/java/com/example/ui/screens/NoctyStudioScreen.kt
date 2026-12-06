@@ -33,7 +33,13 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Equalizer
+import androidx.compose.material.icons.outlined.Lyrics
+import androidx.compose.material.icons.outlined.PhotoFilter
+import androidx.compose.material.icons.outlined.ReceiptLong
+import androidx.compose.material.icons.outlined.Spa
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Equalizer
@@ -46,13 +52,11 @@ import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.material.icons.rounded.Waves
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import com.example.ui.components.NoctyGlassChip
 import com.example.ui.components.NoctyGlassSlider
 import com.example.ui.components.NoctyGlassSwitch
@@ -95,6 +99,10 @@ import com.example.i18n.NoctyLanguage
 import com.example.player.AmbientLayerState
 import com.example.player.AmbientLayerType
 import com.example.ui.components.AtmosphericMeshGlow
+import com.example.ui.components.IosCenteredTopBar
+import com.example.ui.components.IosInsetGroupedContainer
+import com.example.ui.components.IosInsetGroupedNavRow
+import com.example.ui.components.IosSectionHeader
 import com.example.ui.components.LiquidGlassSurface
 import com.example.ui.components.LocalBackgroundHazeState
 import com.example.ui.components.NoctyCoverArt
@@ -110,6 +118,7 @@ enum class StudioSection {
     AMBIENT_MIXER,
     LYRIC_CARD,
     SLIP_NOCTY,
+    DEPTH_COLLAGE,
     WEEKLY_AURA,
     LYRIC_WHISPER
 }
@@ -126,7 +135,7 @@ fun NoctyStudioScreen(
     playEvents: List<PlayEventEntity> = emptyList(),
     recentEntries: List<RecentTrackEntry> = emptyList(),
     fallbackPool: List<Track> = emptyList(),
-    initialSection: StudioSection = StudioSection.AUDIO_DSP,
+    initialSection: StudioSection? = null,
     lyricWhispers: Map<String, String> = emptyMap(),
     lyrics: List<com.example.data.model.LyricLine> = emptyList(),
     activeCritterId: String = "kapibara",
@@ -149,28 +158,37 @@ fun NoctyStudioScreen(
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    BackHandler(onBack = onClose)
-
     val strings = LocalNoctyStrings.current
-    val colors = NoctyTheme.colors
+    val isIndo = strings.language == NoctyLanguage.INDONESIAN
     var activeSection by remember(initialSection) { mutableStateOf(initialSection) }
     val bgHaze = remember { HazeState() }
-    val studioTabs = remember(strings) {
-        listOf(
-            StudioSection.AUDIO_DSP to strings.studioTabDsp,
-            StudioSection.AMBIENT_MIXER to strings.studioTabAmbient,
-            StudioSection.LYRIC_CARD to strings.studioTabLyricCard,
-            StudioSection.SLIP_NOCTY to strings.studioTabSlip,
-            StudioSection.WEEKLY_AURA to strings.studioTabAura,
-            StudioSection.LYRIC_WHISPER to strings.studioTabWhisper
-        )
-    }
     val activeTrack = currentTrack ?: fallbackTrack ?: Track(
         id = "studio_default",
         title = "Midnight Liquid Glass",
         artist = "NOCTY Audio",
         album = "Late Night Rotation"
     )
+
+    val navigateBackAction: () -> Unit = {
+        if (activeSection != null && initialSection == null) {
+            activeSection = null
+        } else {
+            onClose()
+        }
+    }
+
+    BackHandler(onBack = navigateBackAction)
+
+    val topTitle = when (activeSection) {
+        null -> strings.studioTitle
+        StudioSection.DEPTH_COLLAGE -> "Depth Collage Studio"
+        StudioSection.LYRIC_CARD -> if (isIndo) "Studio Video Lirik & Karaoke" else "Lyric Video & Karaoke"
+        StudioSection.SLIP_NOCTY -> strings.studioTabSlip
+        StudioSection.AUDIO_DSP -> if (isIndo) "Audio & DSP Equalizer" else "Audio & DSP Equalizer"
+        StudioSection.AMBIENT_MIXER -> "Ambient Soundscape"
+        StudioSection.WEEKLY_AURA -> strings.studioTabAura
+        StudioSection.LYRIC_WHISPER -> strings.studioTabWhisper
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
         AtmosphericMeshGlow(modifier = Modifier.hazeSource(bgHaze))
@@ -184,88 +202,19 @@ fun NoctyStudioScreen(
                     .widthIn(max = 600.dp)
                     .align(Alignment.TopCenter)
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(
-                        onClick = onClose,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("studio_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = strings.back,
-                            tint = colors.textPrimary
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = strings.studioTitle,
-                            style = MaterialTheme.typography.displayMedium,
-                            color = colors.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = strings.studioSubtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.textSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                // Horizontally Scrollable Segmented Glass Pill Tabs (All 6 Studio Tools)
-                LiquidGlassSurface(
-                    shape = CircleShape,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp)
-                ) {
-                    LazyRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        contentPadding = PaddingValues(4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        itemsIndexed(studioTabs, key = { _, item -> item.first.name }) { _, (section, label) ->
-                            val selected = activeSection == section
-                            Surface(
-                                shape = CircleShape,
-                                color = if (selected) colors.lensFill else Color.Transparent,
-                                border = if (selected) BorderStroke(1.dp, colors.lensBorder) else null,
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .clickable { activeSection = section }
-                                    .testTag("studio_tab_${section.name.lowercase()}")
-                            ) {
-                                Box(
-                                    modifier = Modifier.padding(vertical = 9.dp, horizontal = 14.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                        color = if (selected) colors.textPrimary else colors.textSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
+                IosCenteredTopBar(
+                    title = topTitle,
+                    backTag = "studio_back_button",
+                    onBack = navigateBackAction
+                )
 
                 AnimatedContent(targetState = activeSection, label = "studioSection") { section ->
                     when (section) {
+                        null -> NoctyStudioGroupedMenu(
+                            isIndo = isIndo,
+                            onSelectSection = { activeSection = it }
+                        )
+
                         StudioSection.AUDIO_DSP -> StudioAudioDspTab(
                             dspState = dspState,
                             onApplyStudioPreset = onApplyStudioPreset,
@@ -303,6 +252,13 @@ fun NoctyStudioScreen(
                             onSlipShared = onSlipShared
                         )
 
+                        StudioSection.DEPTH_COLLAGE -> DepthCollageStudioTab(
+                            activeTrack = activeTrack,
+                            tracksPool = (listOf(activeTrack) + recentTracks + fallbackPool).distinctBy { it.id },
+                            lyrics = lyrics,
+                            onPlayTrack = onPlayTrack
+                        )
+
                         StudioSection.WEEKLY_AURA -> StudioWeeklyAuraTab(
                             recapSummary = recapSummary,
                             dominantColor = dominantColor,
@@ -319,6 +275,93 @@ fun NoctyStudioScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun NoctyStudioGroupedMenu(
+    isIndo: Boolean,
+    onSelectSection: (StudioSection) -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item {
+            IosSectionHeader(if (isIndo) "Studio Visual & Story (Ekspor Galeri)" else "Visual & Story Studio (Gallery Export)")
+            IosInsetGroupedContainer {
+                IosInsetGroupedNavRow(
+                    icon = Icons.Outlined.PhotoFilter,
+                    title = "Depth Collage Studio",
+                    valueText = if (isIndo) "3D Subjek + Widget" else "3D Depth Stack",
+                    onClick = { onSelectSection(StudioSection.DEPTH_COLLAGE) },
+                    showDivider = true,
+                    testTag = "studio_tab_depth_collage"
+                )
+                IosInsetGroupedNavRow(
+                    icon = Icons.Outlined.Lyrics,
+                    title = if (isIndo) "Studio Video Lirik & Karaoke" else "Lyric Video & Karaoke",
+                    valueText = if (isIndo) "Lirik Sinkron" else "Synced Lyrics",
+                    onClick = { onSelectSection(StudioSection.LYRIC_CARD) },
+                    showDivider = true,
+                    testTag = "studio_tab_lyric_card"
+                )
+                IosInsetGroupedNavRow(
+                    icon = Icons.Outlined.ReceiptLong,
+                    title = "Slip Nocty",
+                    valueText = if (isIndo) "Struk Musik 9:16" else "9:16 Receipt",
+                    onClick = { onSelectSection(StudioSection.SLIP_NOCTY) },
+                    showDivider = false,
+                    testTag = "studio_tab_slip_nocty"
+                )
+            }
+        }
+
+        item {
+            IosSectionHeader(if (isIndo) "Mesin Suara & Atmosfer" else "Sound & Atmosphere Engine")
+            IosInsetGroupedContainer {
+                IosInsetGroupedNavRow(
+                    icon = Icons.Outlined.Equalizer,
+                    title = if (isIndo) "Audio & DSP Equalizer" else "Audio & DSP Equalizer",
+                    valueText = if (isIndo) "5-Band & Reverb" else "5-Band & Reverb",
+                    onClick = { onSelectSection(StudioSection.AUDIO_DSP) },
+                    showDivider = true,
+                    testTag = "studio_tab_audio_dsp"
+                )
+                IosInsetGroupedNavRow(
+                    icon = Icons.Outlined.Spa,
+                    title = "Ambient Soundscape",
+                    valueText = if (isIndo) "Hujan, Kafe & Ombak" else "Rain, Cafe & Waves",
+                    onClick = { onSelectSection(StudioSection.AMBIENT_MIXER) },
+                    showDivider = false,
+                    testTag = "studio_tab_ambient_mixer"
+                )
+            }
+        }
+
+        item {
+            IosSectionHeader(if (isIndo) "Sorotan & Catatan" else "Highlights & Notes")
+            IosInsetGroupedContainer {
+                IosInsetGroupedNavRow(
+                    icon = Icons.Outlined.AutoAwesome,
+                    title = "Weekly Aura",
+                    valueText = if (isIndo) "Kartu Aura" else "Aura Card",
+                    onClick = { onSelectSection(StudioSection.WEEKLY_AURA) },
+                    showDivider = true,
+                    testTag = "studio_tab_weekly_aura"
+                )
+                IosInsetGroupedNavRow(
+                    icon = Icons.Outlined.ChatBubbleOutline,
+                    title = "Lyric Whisper",
+                    valueText = if (isIndo) "Bisikan Lirik" else "Whisper Notes",
+                    onClick = { onSelectSection(StudioSection.LYRIC_WHISPER) },
+                    showDivider = false,
+                    testTag = "studio_tab_lyric_whisper"
+                )
+            }
+            Spacer(modifier = Modifier.height(24.dp))
         }
     }
 }

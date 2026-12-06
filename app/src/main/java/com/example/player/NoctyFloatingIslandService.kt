@@ -74,7 +74,8 @@ data class NoctyIslandConfig(
     val material: DynamicIslandMaterial = DynamicIslandMaterial.OLED_BLACK,
     val offsetX: Int = 0,
     val lockScreenStyle: LockScreenStyle = LockScreenStyle.GLASS_FROSTED,
-    val lockScreenWidgetEnabled: Boolean = true
+    val lockScreenWidgetEnabled: Boolean = true,
+    val lockScreenLyricsEnabled: Boolean = true
 )
 
 data class NoctyIncomingNotification(

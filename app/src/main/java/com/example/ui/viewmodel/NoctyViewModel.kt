@@ -10,30 +10,39 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.local.DownloadEntity
 import com.example.data.local.LocalAudioScanner
 import com.example.data.local.NoctyDatabase
+import com.example.data.local.NoctyEncryptedSessionStore
 import com.example.data.local.NoctyLocalLibraryRepository
 import com.example.data.local.PlayEventEntity
 import com.example.data.local.PreferencesRepository
 import com.example.data.model.ArtistProfileData
 import com.example.data.model.AudioQuality
 import com.example.data.model.AuthState
+import com.example.data.model.ConnectedMusicService
 import com.example.data.model.CritterDefinition
 import com.example.data.model.CritterGamificationState
 import com.example.data.model.CuratedMoodChannel
+import com.example.data.model.DmFriendThread
+import com.example.data.model.DmMessage
 import com.example.data.model.EqPreset
 import com.example.data.model.LibraryFilter
 import com.example.data.model.LyricLine
 import com.example.data.model.NoctySettingsState
 import com.example.data.model.NoctyTab
+import com.example.data.model.PlaylistImportProgress
 import com.example.data.model.RecapSummary
 import com.example.data.model.RecentTrackEntry
+import com.example.data.model.ServiceConnectionState
+import com.example.data.model.ServicePlaylist
 import com.example.data.model.SpaceCardItem
 import com.example.data.model.SpaceCardType
 import com.example.data.model.Track
 import com.example.data.model.TrackDownloadStatus
+import com.example.data.model.TransitionMode
 import com.example.data.model.TwinPresenceStatus
 import com.example.data.model.TwinRoomUiState
 import com.example.data.model.UserPlaylist
 import com.example.data.model.UserProfile
+import com.example.data.remote.MusicPlaylistImporter
 import com.example.data.remote.NoctyRepository
 import com.example.data.remote.PlaybackHistorySyncRepository
 import com.example.data.remote.TwinWebSocketClient
@@ -81,6 +90,8 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         playbackHistorySyncRepository = playbackHistorySyncRepository
     )
     private val playerManager = NoctyPlayerManager(application, repository.musicCatalogApi, localLibraryRepository)
+    private val encryptedSessionStore = NoctyEncryptedSessionStore(application)
+    private val playlistImporter = MusicPlaylistImporter(repository.musicCatalogApi)
     private val ambientEngine = AmbientSoundscapeEngine()
     private val twinClient = TwinWebSocketClient()
 
@@ -220,8 +231,27 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
     // Nocty Twin state
     val twinState: StateFlow<TwinRoomUiState> = twinClient.state
 
+    // Encrypted Spotify & YouTube Music connectors + Live Playlist Importer
+    private val _spotifyConnection = MutableStateFlow(
+        encryptedSessionStore.loadSessionState(ConnectedMusicService.SPOTIFY)
+    )
+    val spotifyConnection: StateFlow<ServiceConnectionState> = _spotifyConnection.asStateFlow()
+
+    private val _ytMusicConnection = MutableStateFlow(
+        encryptedSessionStore.loadSessionState(ConnectedMusicService.YOUTUBE_MUSIC)
+    )
+    val ytMusicConnection: StateFlow<ServiceConnectionState> = _ytMusicConnection.asStateFlow()
+
+    private val _playlistImportProgress = MutableStateFlow(PlaylistImportProgress())
+    val playlistImportProgress: StateFlow<PlaylistImportProgress> = _playlistImportProgress.asStateFlow()
+
+    // Nocty DM Mutual Friends Threads
+    val dmThreads: StateFlow<List<DmFriendThread>> = preferencesRepository.dmThreadsFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
     private var searchDebounceJob: Job? = null
     private var lyricsJob: Job? = null
+    private var importJob: Job? = null
     private var lastLyricsTrackId: String? = null
     private var applyingRemoteTwinSync = false
 
@@ -246,6 +276,11 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
             settings.collect { s ->
                 playerManager.setAudioQuality(s.audioQuality)
                 playerManager.setPitchLock(s.defaultPitchLock)
+                playerManager.setTransitionConfig(
+                    mode = s.transitionMode,
+                    gapless = s.gaplessPlayback,
+                    crossfadeSec = s.crossfadeSeconds
+                )
                 NoctyOverlayStateBridge.updateConfig(
                     NoctyIslandConfig(
                         enabled = s.floatingDynamicIslandEnabled,
@@ -253,7 +288,8 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                         material = s.dynamicIslandMaterial,
                         offsetX = s.dynamicIslandOffsetX,
                         lockScreenStyle = s.lockScreenStyle,
-                        lockScreenWidgetEnabled = s.lockScreenWidgetEnabled
+                        lockScreenWidgetEnabled = s.lockScreenWidgetEnabled,
+                        lockScreenLyricsEnabled = s.lockScreenLyricsEnabled
                     )
                 )
             }
@@ -737,7 +773,8 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun cycleRepeatMode() = playerManager.cycleRepeatMode()
 
-    fun setSleepTimer(minutes: Int?) = playerManager.setSleepTimer(minutes)
+    fun setSleepTimer(minutes: Int?, endOfTrack: Boolean = false) =
+        playerManager.setSleepTimer(minutes, endOfTrack)
 
     fun applyEqPreset(preset: EqPreset) = playerManager.applyEqPreset(preset)
 
@@ -1139,10 +1176,231 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateTwinPresence(status: TwinPresenceStatus) = twinClient.updatePresence(status)
 
+    // Dual-Deck Audio Transition & Automix Configuration
+    fun setTransitionMode(mode: TransitionMode) {
+        updateSettings { it.copy(transitionMode = mode) }
+    }
+
+    fun setCrossfadeSeconds(seconds: Int) {
+        updateSettings { it.copy(crossfadeSeconds = seconds.coerceIn(1, 12)) }
+    }
+
+    // Encrypted Music Service Connector (Spotify & YouTube Music) + Playlist Importer
+    fun isEncryptedVaultReady(): Boolean = encryptedSessionStore.isHardwareVaultReady()
+
+    fun connectMusicService(
+        service: ConnectedMusicService,
+        cookieOrToken: String,
+        accountLabel: String
+    ) {
+        viewModelScope.launch {
+            val initialState = ServiceConnectionState(
+                service = service,
+                isConnected = true,
+                accountLabel = accountLabel.ifBlank { "${service.title} User" },
+                lastSyncedAtMs = System.currentTimeMillis(),
+                playlists = emptyList()
+            )
+            setServiceState(service, initialState)
+            val playlists = playlistImporter.fetchSessionPlaylists(service, cookieOrToken)
+            encryptedSessionStore.saveSession(
+                service = service,
+                accountLabel = initialState.accountLabel,
+                cookieOrToken = cookieOrToken,
+                playlists = playlists
+            )
+            setServiceState(service, encryptedSessionStore.loadSessionState(service))
+        }
+    }
+
+    fun disconnectMusicService(service: ConnectedMusicService) {
+        encryptedSessionStore.clearSession(service)
+        setServiceState(service, ServiceConnectionState(service = service, isConnected = false))
+    }
+
+    private fun setServiceState(service: ConnectedMusicService, state: ServiceConnectionState) {
+        when (service) {
+            ConnectedMusicService.SPOTIFY -> _spotifyConnection.value = state
+            ConnectedMusicService.YOUTUBE_MUSIC -> _ytMusicConnection.value = state
+        }
+    }
+
+    fun startImportServicePlaylist(playlist: ServicePlaylist) {
+        importJob?.cancel()
+        importJob = viewModelScope.launch {
+            val stubs = playlist.trackStubs
+            val service = ConnectedMusicService.fromCode(playlist.serviceCode)
+            _playlistImportProgress.value = PlaylistImportProgress(
+                isImporting = true,
+                title = playlist.name,
+                matchedCount = 0,
+                totalCount = stubs.size,
+                previewTracks = playlist.matchedTracks,
+                sourceService = service
+            )
+            val matched = if (playlist.matchedTracks.isNotEmpty()) {
+                playlist.matchedTracks
+            } else {
+                playlistImporter.matchStubsInCatalog(stubs) { count, total, acc ->
+                    _playlistImportProgress.value = PlaylistImportProgress(
+                        isImporting = count < total,
+                        title = playlist.name,
+                        matchedCount = count,
+                        totalCount = total,
+                        previewTracks = acc,
+                        sourceService = service
+                    )
+                }
+            }
+            val currentPlaylists = when (service) {
+                ConnectedMusicService.SPOTIFY -> _spotifyConnection.value.playlists
+                ConnectedMusicService.YOUTUBE_MUSIC -> _ytMusicConnection.value.playlists
+            }.map {
+                if (it.id == playlist.id) it.copy(matchedTracks = matched) else it
+            }
+            encryptedSessionStore.updatePlaylists(service, currentPlaylists)
+            setServiceState(service, encryptedSessionStore.loadSessionState(service))
+            _playlistImportProgress.value = PlaylistImportProgress(
+                isImporting = false,
+                title = playlist.name,
+                matchedCount = matched.size,
+                totalCount = stubs.size.coerceAtLeast(matched.size),
+                previewTracks = matched,
+                sourceService = service
+            )
+        }
+    }
+
+    fun importPlaylistFromUrl(rawUrl: String) {
+        importJob?.cancel()
+        importJob = viewModelScope.launch {
+            _playlistImportProgress.value = PlaylistImportProgress(
+                isImporting = true,
+                title = "Memindai tautan playlist...",
+                matchedCount = 0,
+                totalCount = 0
+            )
+            val parsed = playlistImporter.parseExternalPlaylistUrl(rawUrl)
+            parsed.onFailure { err ->
+                _playlistImportProgress.value = PlaylistImportProgress(
+                    isImporting = false,
+                    errorMessage = err.message ?: "Gagal membaca tautan playlist."
+                )
+            }.onSuccess { ext ->
+                _playlistImportProgress.value = PlaylistImportProgress(
+                    isImporting = true,
+                    title = ext.title,
+                    matchedCount = 0,
+                    totalCount = ext.stubs.size,
+                    sourceService = ext.sourceService
+                )
+                val matched = playlistImporter.matchStubsInCatalog(ext.stubs) { count, total, acc ->
+                    _playlistImportProgress.value = PlaylistImportProgress(
+                        isImporting = count < total,
+                        title = ext.title,
+                        matchedCount = count,
+                        totalCount = total,
+                        previewTracks = acc,
+                        sourceService = ext.sourceService
+                    )
+                }
+                _playlistImportProgress.value = PlaylistImportProgress(
+                    isImporting = false,
+                    title = ext.title,
+                    matchedCount = matched.size,
+                    totalCount = ext.stubs.size,
+                    previewTracks = matched,
+                    sourceService = ext.sourceService
+                )
+            }
+        }
+    }
+
+    fun saveImportedPlaylistToLibrary(name: String, tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+        viewModelScope.launch {
+            val saved = preferencesRepository.createPlaylistWithTracks(name, tracks)
+            repository.syncPlaylistToRoom(saved)
+        }
+    }
+
+    fun clearImportProgress() {
+        importJob?.cancel()
+        _playlistImportProgress.value = PlaylistImportProgress()
+    }
+
+    // Nocty DM Mutual Friends Inbox & Chat Room Actions
+    fun markDmThreadRead(friendId: String) {
+        viewModelScope.launch {
+            val current = dmThreads.value
+            if (current.none { it.friendId == friendId && it.unreadCount > 0 }) return@launch
+            preferencesRepository.saveDmThreads(
+                current.map { if (it.friendId == friendId) it.copy(unreadCount = 0) else it }
+            )
+        }
+    }
+
+    fun sendDmMessage(
+        friendId: String,
+        text: String,
+        replyToId: String? = null,
+        replyPreview: String? = null,
+        attachedTrack: Track? = null,
+        attachedLyricQuote: String? = null
+    ) {
+        if (text.isBlank() && attachedTrack == null && attachedLyricQuote.isNullOrBlank()) return
+        viewModelScope.launch {
+            val msg = DmMessage(
+                id = "dm_${UUID.randomUUID().toString().take(8)}",
+                senderIsMe = true,
+                text = text.trim(),
+                timestampMs = System.currentTimeMillis(),
+                replyToMessageId = replyToId,
+                replyToPreview = replyPreview,
+                attachedTrack = attachedTrack,
+                attachedLyricQuote = attachedLyricQuote
+            )
+            val updated = dmThreads.value.map { thread ->
+                if (thread.friendId == friendId) {
+                    thread.copy(messages = thread.messages + msg, unreadCount = 0)
+                } else thread
+            }
+            preferencesRepository.saveDmThreads(updated)
+        }
+    }
+
+    fun reactDmMessage(friendId: String, messageId: String, emoji: String) {
+        viewModelScope.launch {
+            val updated = dmThreads.value.map { thread ->
+                if (thread.friendId != friendId) thread
+                else thread.copy(
+                    messages = thread.messages.map { msg ->
+                        if (msg.id == messageId) {
+                            val nextEmoji = if (msg.reactionEmoji == emoji) null else emoji
+                            msg.copy(reactionEmoji = nextEmoji)
+                        } else msg
+                    }
+                )
+            }
+            preferencesRepository.saveDmThreads(updated)
+        }
+    }
+
+    fun deleteDmMessage(friendId: String, messageId: String) {
+        viewModelScope.launch {
+            val updated = dmThreads.value.map { thread ->
+                if (thread.friendId != friendId) thread
+                else thread.copy(messages = thread.messages.filterNot { it.id == messageId })
+            }
+            preferencesRepository.saveDmThreads(updated)
+        }
+    }
+
     override fun onCleared() {
         NoctyOverlayStateBridge.setOnToggleFavoriteHandler(null)
         searchDebounceJob?.cancel()
         lyricsJob?.cancel()
+        importJob?.cancel()
         playbackHistorySyncRepository.release()
         ambientEngine.release()
         twinClient.release()

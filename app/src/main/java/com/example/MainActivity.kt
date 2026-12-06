@@ -75,6 +75,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.AuthState
+import com.example.data.model.ConnectedMusicService
 import com.example.data.model.DynamicIslandModel
 import com.example.data.model.NoctyTab
 import com.example.data.model.TrackDownloadStatus
@@ -92,12 +93,17 @@ import com.example.ui.screens.EditProfileScreen
 import com.example.ui.screens.ExploreScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LibraryScreen
+import com.example.ui.screens.NoctyDmScreen
+import com.example.ui.screens.NoctyRecapScreen
 import com.example.ui.screens.NoctyStudioScreen
 import com.example.ui.screens.NoctyTwinScreen
 import com.example.ui.screens.NowPlayingSheet
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.SearchOverlayScreen
+import com.example.ui.screens.ServiceImportBottomSheet
+import com.example.ui.screens.ServiceManageDialog
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.launchServiceCustomTab
 import com.example.ui.screens.SplashScreen
 import com.example.ui.screens.StudioSection
 import com.example.ui.screens.WelcomeAuthGateScreen
@@ -118,13 +124,18 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val settings by viewModel.settings.collectAsStateWithLifecycle()
+            val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
             val strings = remember(settings.language) { stringsFor(settings.language) }
+            val hasTrack = playbackState.currentTrack != null
 
             CompositionLocalProvider(LocalNoctyStrings provides strings) {
                 NoctyTheme(
                     themeMode = settings.themeMode,
                     glassIntensity = settings.glassIntensity,
-                    hapticsEnabled = settings.hapticFeedbackEnabled
+                    hapticsEnabled = settings.hapticFeedbackEnabled,
+                    dynamicPrimary = if (hasTrack) playbackState.dominantColor else null,
+                    dynamicSecondary = if (hasTrack) playbackState.secondaryGlowColor else null,
+                    dynamicTertiary = if (hasTrack) playbackState.tertiaryGlowColor else null
                 ) {
                     NoctyRootApp(viewModel = viewModel)
                 }
@@ -188,14 +199,24 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
     val playHistoryEvents by viewModel.playHistoryEvents.collectAsStateWithLifecycle()
     val critterState by viewModel.critterState.collectAsStateWithLifecycle()
     val capsuleOutcome by viewModel.capsuleOutcome.collectAsStateWithLifecycle()
+    val spotifyConnection by viewModel.spotifyConnection.collectAsStateWithLifecycle()
+    val ytMusicConnection by viewModel.ytMusicConnection.collectAsStateWithLifecycle()
+    val playlistImportProgress by viewModel.playlistImportProgress.collectAsStateWithLifecycle()
+    val dmThreads by viewModel.dmThreads.collectAsStateWithLifecycle()
+    val dmUnreadCount = remember(dmThreads) { dmThreads.sumOf { it.unreadCount } }
 
     val showNowPlaying by viewModel.isNowPlayingOpen.collectAsStateWithLifecycle()
     var openDspOnSheet by remember { mutableStateOf(false) }
     var openQualityOnSheet by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showStudio by remember { mutableStateOf(false) }
-    var studioInitialSection by remember { mutableStateOf(StudioSection.AUDIO_DSP) }
+    var showRecap by rememberSaveable { mutableStateOf(false) }
+    var studioInitialSection by remember { mutableStateOf<StudioSection?>(null) }
     var showEditProfile by rememberSaveable { mutableStateOf(false) }
+    var showDmScreen by rememberSaveable { mutableStateOf(false) }
+    var activeImportService by remember { mutableStateOf<ConnectedMusicService?>(null) }
+    var showServiceImportSheet by remember { mutableStateOf(false) }
+    var manageDialogService by remember { mutableStateOf<ConnectedMusicService?>(null) }
 
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -258,12 +279,16 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                 !showNowPlaying &&
                 !showSettings &&
                 !showStudio &&
-                !showEditProfile
+                !showRecap &&
+                !showEditProfile &&
+                !showDmScreen
             val showMiniPlayer = currentTrack != null &&
                 !showNowPlaying &&
                 !showSettings &&
                 !showStudio &&
-                !showEditProfile
+                !showRecap &&
+                !showEditProfile &&
+                !showDmScreen
 
             val topOverlayPadding = when {
                 showDynamicIsland && settings.dynamicIslandModel == DynamicIslandModel.CONCAVE_NOTCH -> 60.dp
@@ -272,10 +297,10 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
             }
             val bottomPadding = if (showMiniPlayer) 182.dp else 108.dp
 
-            BackHandler(enabled = isSearchOpen && !showNowPlaying && !showSettings && !showStudio && !showEditProfile) {
+            BackHandler(enabled = isSearchOpen && !showNowPlaying && !showSettings && !showStudio && !showRecap && !showEditProfile && !showDmScreen) {
                 viewModel.closeSearch()
             }
-            BackHandler(enabled = !isSearchOpen && selectedTab != NoctyTab.HOME && !showNowPlaying && !showSettings && !showStudio && !showEditProfile) {
+            BackHandler(enabled = !isSearchOpen && selectedTab != NoctyTab.HOME && !showNowPlaying && !showSettings && !showStudio && !showRecap && !showEditProfile && !showDmScreen) {
                 viewModel.selectTab(NoctyTab.HOME)
             }
 
@@ -344,9 +369,10 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                                         showSettings = true
                                     },
                                     onOpenStudio = {
-                                        studioInitialSection = StudioSection.AUDIO_DSP
+                                        studioInitialSection = null
                                         showStudio = true
                                     },
+                                    onOpenRecap = { showRecap = true },
                                     onRefreshFeed = viewModel::refreshHomeFeed,
                                     onSelectChannel = viewModel::selectChannel,
                                     onPlayTrack = viewModel::playTrack,
@@ -382,10 +408,17 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                                     isScanningLocalAudio = scanningLocalAudio,
                                     topOverlayPadding = topOverlayPadding,
                                     bottomContentPadding = bottomPadding,
+                                    spotifyConnection = spotifyConnection,
+                                    ytMusicConnection = ytMusicConnection,
+                                    onOpenServiceImportSheet = { service ->
+                                        viewModel.clearImportProgress()
+                                        activeImportService = service
+                                        showServiceImportSheet = true
+                                    },
                                     onSelectFilter = viewModel::setLibraryFilter,
                                     onCreatePlaylist = { name -> viewModel.createPlaylist(name) },
                                     onOpenStudio = {
-                                        studioInitialSection = StudioSection.AUDIO_DSP
+                                        studioInitialSection = null
                                         showStudio = true
                                     },
                                     onScanLocalAudio = viewModel::scanDeviceMediaStoreAudio,
@@ -445,14 +478,21 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                                         showSettings = true
                                     },
                                     onOpenStudio = {
-                                        studioInitialSection = StudioSection.AUDIO_DSP
+                                        studioInitialSection = null
                                         showStudio = true
                                     },
                                     onOpenSlipStudio = {
                                         studioInitialSection = StudioSection.SLIP_NOCTY
                                         showStudio = true
                                     },
+                                    onOpenRecap = { showRecap = true },
                                     onOpenTwin = { viewModel.selectTab(NoctyTab.TWIN) },
+                                    onOpenDm = { showDmScreen = true },
+                                    dmUnreadCount = dmUnreadCount,
+                                    spotifyConnection = spotifyConnection,
+                                    ytMusicConnection = ytMusicConnection,
+                                    onConnectServiceClick = { svc -> launchServiceCustomTab(context, svc) },
+                                    onManageServiceClick = { svc -> manageDialogService = svc },
                                     onPlayTrack = viewModel::playTrack,
                                     onUpdateSpaceCard = viewModel::updateSpaceCard,
                                     onSaveLyricWhisper = viewModel::saveLyricWhisper,
@@ -578,6 +618,10 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                         appUpdateInfo = appUpdateInfo,
                         dominantGlow = playbackState.dominantColor,
                         secondaryGlow = playbackState.secondaryGlowColor,
+                        spotifyConnection = spotifyConnection,
+                        ytMusicConnection = ytMusicConnection,
+                        onConnectServiceClick = { svc -> launchServiceCustomTab(context, svc) },
+                        onManageServiceClick = { svc -> manageDialogService = svc },
                         onUpdateSettings = viewModel::updateSettings,
                         onSetFloatingDynamicIsland = viewModel::setFloatingDynamicIsland,
                         onTestNotificationMorph = viewModel::triggerNotificationMorphPreview,
@@ -596,7 +640,7 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                         },
                         onOpenStudio = {
                             showSettings = false
-                            studioInitialSection = StudioSection.AUDIO_DSP
+                            studioInitialSection = null
                             showStudio = true
                         },
                         onOpenEditProfile = {
@@ -694,6 +738,25 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                     )
                 }
 
+                // Full-screen Auvalys-style Nocty Recap Overlay
+                AnimatedVisibility(
+                    visible = showRecap,
+                    enter = fadeIn() + slideInVertically { it / 4 },
+                    exit = fadeOut() + slideOutVertically { it / 4 }
+                ) {
+                    NoctyRecapScreen(
+                        profile = currentAuth.profile,
+                        playEvents = playHistoryEvents,
+                        recentEntries = recentEntries,
+                        favoriteTracks = favoriteTracks,
+                        fallbackPool = (picksForYou + indonesiaHits + globalTop50).distinctBy { it.id },
+                        activeCritterId = critterState.activeCritterId,
+                        isPlaying = playbackState.isPlaying,
+                        onPlayTrack = viewModel::playTrack,
+                        onClose = { showRecap = false }
+                    )
+                }
+
                 // Full-screen Now Playing Sheet (rendered above overlays when triggered)
                 AnimatedVisibility(
                     visible = showNowPlaying && currentTrack != null,
@@ -716,6 +779,7 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                         downloadStatus = currentDownloadStatus,
                         activeCritterId = critterState.activeCritterId,
                         dailyStreak = currentAuth.profile.dailyStreak,
+                        crittersAnimationEnabled = settings.crittersAnimationEnabled,
                         showDspModalInitial = openDspOnSheet,
                         showQualityModalInitial = openQualityOnSheet,
                         onDismiss = {
@@ -744,6 +808,8 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                         onApplyStudioPreset = viewModel::applyStudioPreset,
                         onSetLoudnessGain = viewModel::setLoudnessGain,
                         onSetAudioQuality = viewModel::setAudioQuality,
+                        onSelectTransitionMode = viewModel::setTransitionMode,
+                        onCrossfadeSecondsChange = viewModel::setCrossfadeSeconds,
                         onSaveLyricWhisper = viewModel::saveLyricWhisper,
                         onAddToPlaylist = viewModel::addTrackToPlaylist,
                         onCreatePlaylistWithTrack = { name, track -> viewModel.createPlaylist(name, track) },
@@ -756,7 +822,7 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                         onVibeShuffle = viewModel::vibeShuffle,
                         onOpenStudio = {
                             viewModel.closeNowPlaying()
-                            studioInitialSection = StudioSection.AUDIO_DSP
+                            studioInitialSection = null
                             showStudio = true
                         },
                         onOpenTwin = {
@@ -774,6 +840,78 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                             showStudio = true
                         },
                         onRetryPlayback = viewModel::retryCurrentTrack
+                    )
+                }
+
+                // Full-screen Nocty DM Mutual Friends Inbox & Chat Room
+                AnimatedVisibility(
+                    visible = showDmScreen,
+                    enter = fadeIn() + slideInVertically { it / 4 },
+                    exit = fadeOut() + slideOutVertically { it / 4 }
+                ) {
+                    NoctyDmScreen(
+                        threads = dmThreads,
+                        currentTrack = currentTrack,
+                        knownTracks = (recentTracks + favoriteTracks + picksForYou + indonesiaHits).distinctBy { it.id },
+                        lyricWhispers = lyricWhispers,
+                        onBack = { showDmScreen = false },
+                        onMarkThreadRead = viewModel::markDmThreadRead,
+                        onSendMessage = viewModel::sendDmMessage,
+                        onReactMessage = viewModel::reactDmMessage,
+                        onDeleteMessage = viewModel::deleteDmMessage,
+                        onPlayTrack = viewModel::playTrack,
+                        onOpenTwinLounge = { track ->
+                            showDmScreen = false
+                            if (track != null && currentTrack?.id != track.id) {
+                                viewModel.playTrack(track)
+                            }
+                            viewModel.selectTab(NoctyTab.TWIN)
+                        }
+                    )
+                }
+
+                // 1-Click Spotify & YouTube Music Playlist Importer Bottom Sheet
+                if (showServiceImportSheet) {
+                    val connState = when (activeImportService) {
+                        ConnectedMusicService.SPOTIFY -> spotifyConnection
+                        ConnectedMusicService.YOUTUBE_MUSIC -> ytMusicConnection
+                        null -> null
+                    }
+                    ServiceImportBottomSheet(
+                        title = activeImportService?.title ?: "Impor Playlist",
+                        initialService = activeImportService,
+                        serviceConnection = connState,
+                        importProgress = playlistImportProgress,
+                        onRequestLogin = { svc -> launchServiceCustomTab(context, svc) },
+                        onSelectServicePlaylist = viewModel::startImportServicePlaylist,
+                        onSubmitPlaylistLink = viewModel::importPlaylistFromUrl,
+                        onPlayMatched = { tracks ->
+                            if (tracks.isNotEmpty()) {
+                                viewModel.playTrack(tracks.first(), tracks)
+                            }
+                        },
+                        onSavePlaylistToLibrary = viewModel::saveImportedPlaylistToLibrary,
+                        onClearProgress = viewModel::clearImportProgress,
+                        onDismiss = {
+                            viewModel.clearImportProgress()
+                            showServiceImportSheet = false
+                        }
+                    )
+                }
+
+                // Connected Service Manager Dialog
+                manageDialogService?.let { svc ->
+                    val connState = if (svc == ConnectedMusicService.SPOTIFY) spotifyConnection else ytMusicConnection
+                    ServiceManageDialog(
+                        state = connState,
+                        isHardwareVaultReady = viewModel.isEncryptedVaultReady(),
+                        onOpenPlaylists = {
+                            viewModel.clearImportProgress()
+                            activeImportService = svc
+                            showServiceImportSheet = true
+                        },
+                        onDisconnect = { viewModel.disconnectMusicService(svc) },
+                        onDismiss = { manageDialogService = null }
                     )
                 }
 

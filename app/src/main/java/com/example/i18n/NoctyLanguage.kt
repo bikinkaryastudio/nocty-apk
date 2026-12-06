@@ -256,6 +256,7 @@ interface NoctyStrings {
     val downloadedLabel: String
     val downloadingLabel: String
     val studioTabSlip: String
+    val studioTabDepth: String
     val studioTabAura: String
     val studioTabWhisper: String
     val controlPanelTitle: String
@@ -477,7 +478,7 @@ object IndonesianStrings : NoctyStrings {
     override val shareProfileText = "Dengarkan musik bersamaku di NOCTY"
     override val authErrorInvalidInput = "Masukkan email valid dan kata sandi minimal 6 karakter."
     override val bufferingLabel = "Memuat stream audio..."
-    override val resolvingStreamLabel = "Menghubungkan audio penuh..."
+    override val resolvingStreamLabel = "Menghubungkan jalur audio..."
     override val settingsCatAccountSub = "Profil, status dengar & privasi Twin"
     override val settingsCatAppearanceSub = "Dark Liquid Glass, intensitas blur & bahasa"
     override val settingsCatAudioSub = "Equalizer 5-Band, kualitas Hi-Fi & crossfade"
@@ -553,6 +554,7 @@ object IndonesianStrings : NoctyStrings {
     override val downloadedLabel = "Tersimpan"
     override val downloadingLabel = "Mengunduh..."
     override val studioTabSlip = "Slip Nocty"
+    override val studioTabDepth = "Depth Collage"
     override val studioTabAura = "Weekly Aura"
     override val studioTabWhisper = "Lyric Whisper"
     override val controlPanelTitle = "Panel Kontrol Audio"
@@ -774,7 +776,7 @@ object EnglishStrings : NoctyStrings {
     override val shareProfileText = "Listen together with me on NOCTY"
     override val authErrorInvalidInput = "Enter a valid email and at least 6 characters for password."
     override val bufferingLabel = "Buffering audio stream..."
-    override val resolvingStreamLabel = "Resolving full audio..."
+    override val resolvingStreamLabel = "Connecting audio stream..."
     override val settingsCatAccountSub = "Profile, listening status & Twin privacy"
     override val settingsCatAppearanceSub = "Liquid Glass theme, blur intensity & language"
     override val settingsCatAudioSub = "5-Band Equalizer, Hi-Fi quality & crossfade"
@@ -850,6 +852,7 @@ object EnglishStrings : NoctyStrings {
     override val downloadedLabel = "Offline Ready"
     override val downloadingLabel = "Caching..."
     override val studioTabSlip = "Slip Nocty"
+    override val studioTabDepth = "Depth Collage"
     override val studioTabAura = "Weekly Aura"
     override val studioTabWhisper = "Lyric Whisper"
     override val controlPanelTitle = "Audio Control Panel"

@@ -106,6 +106,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.example.R
+import com.example.data.model.ConnectedMusicService
 import com.example.data.model.CritterCatalog
 import com.example.data.model.CritterDefinition
 import com.example.data.model.CritterEvolutionStage
@@ -116,6 +117,7 @@ import com.example.data.model.NoctyCritterArtwork
 import com.example.data.model.ProfileBackgroundMode
 import com.example.data.model.ProfileTab
 import com.example.data.model.SecretDeluxeIridescentFrame
+import com.example.data.model.ServiceConnectionState
 import com.example.data.model.SonicTier
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -133,6 +135,7 @@ import com.example.ui.components.AppleGlossyStickerBadge
 import com.example.ui.components.IosEmojiInputField
 import com.example.ui.components.IosEmojiText
 import com.example.ui.components.RenderAestheticSticker
+import com.example.ui.components.SonicTierAvatarRing
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.NoctyPalette
 import com.example.ui.theme.NoctyTheme
@@ -170,7 +173,14 @@ fun ProfileScreen(
     onOpenSettings: () -> Unit,
     onOpenStudio: () -> Unit = {},
     onOpenSlipStudio: (() -> Unit)? = null,
+    onOpenRecap: (() -> Unit)? = null,
     onOpenTwin: () -> Unit,
+    onOpenDm: () -> Unit = {},
+    dmUnreadCount: Int = 0,
+    spotifyConnection: ServiceConnectionState = ServiceConnectionState(ConnectedMusicService.SPOTIFY),
+    ytMusicConnection: ServiceConnectionState = ServiceConnectionState(ConnectedMusicService.YOUTUBE_MUSIC),
+    onConnectServiceClick: (ConnectedMusicService) -> Unit = {},
+    onManageServiceClick: (ConnectedMusicService) -> Unit = {},
     onPlayTrack: (Track, List<Track>) -> Unit,
     onUpdateSpaceCard: (String, (SpaceCardItem) -> SpaceCardItem) -> Unit,
     onSaveLyricWhisper: (String, String) -> Unit = { _, _ -> },
@@ -592,7 +602,9 @@ fun ProfileScreen(
 
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 FrostedSmallCircleIcon(
-                                    onClick = { showRecapDialog = true },
+                                    onClick = {
+                                        if (onOpenRecap != null) onOpenRecap() else showRecapDialog = true
+                                    },
                                     testTag = "profile_star_button"
                                 ) {
                                     Icon(
@@ -602,22 +614,28 @@ fun ProfileScreen(
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
-                                FrostedSmallCircleIcon(
-                                    onClick = {
-                                        if (onOpenSlipStudio != null) {
-                                            onOpenSlipStudio()
-                                        } else {
-                                            showSlipDialog = true
-                                        }
-                                    },
-                                    testTag = "profile_chat_button"
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.ChatBubble,
-                                        contentDescription = strings.slipNocty,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(17.dp)
-                                    )
+                                Box {
+                                    FrostedSmallCircleIcon(
+                                        onClick = onOpenDm,
+                                        testTag = "profile_chat_button"
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ChatBubble,
+                                            contentDescription = if (isIndonesian) "Pesan Teman NOCTY" else "NOCTY Messages",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    }
+                                    if (dmUnreadCount > 0) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .size(10.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0xFF0A84FF))
+                                                .border(1.2.dp, Color.Black, CircleShape)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -797,22 +815,17 @@ fun ProfileScreen(
                     )
                 }
 
-                // Overlapping Circular Avatar (Top-Left, no floating emojis!)
-                Box(
+                // Overlapping Circular Avatar with Sonic Tier Progress Ring
+                SonicTierAvatarRing(
+                    tier = currentTier,
+                    size = 88.dp,
+                    ringWidth = 3.5.dp,
+                    onClick = onOpenEditProfile,
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(start = 16.dp)
-                        .size(88.dp)
                         .shadow(16.dp, CircleShape)
-                        .clip(CircleShape)
-                        .background(Color(0xFF1C1C1E))
-                        .border(2.5.dp, Color.White.copy(alpha = 0.65f), CircleShape)
-                        .padding(3.dp)
-                        .clip(CircleShape)
-                        .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape)
-                        .clickable { onOpenEditProfile() }
-                        .testTag("profile_avatar_overlapping"),
-                    contentAlignment = Alignment.Center
+                        .testTag("profile_avatar_overlapping")
                 ) {
                     val avatarModel = profile.localAvatarUri ?: profile.avatarUrl
                     if (!avatarModel.isNullOrBlank()) {
@@ -844,6 +857,13 @@ fun ProfileScreen(
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                ServiceConnectionPairCards(
+                    spotifyConnection = spotifyConnection,
+                    ytMusicConnection = ytMusicConnection,
+                    onRequestLogin = onConnectServiceClick,
+                    onManageService = onManageServiceClick
+                )
+
                 Surface(
                     shape = RoundedCornerShape(22.dp),
                     color = Color(0xA61C1C1E),
@@ -900,6 +920,79 @@ fun ProfileScreen(
                             contentDescription = strings.studioTitle,
                             tint = Color.White
                         )
+                    }
+                }
+
+                if (onOpenRecap != null) {
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = Color(0xFF0026FF),
+                        border = BorderStroke(1.dp, Color(0xFFC8FF00).copy(alpha = 0.55f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(22.dp))
+                            .clickable(onClick = onOpenRecap)
+                            .testTag("profile_open_recap_card")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.Black),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Star,
+                                        contentDescription = null,
+                                        tint = Color(0xFFC8FF00),
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                Column {
+                                    Text(
+                                        text = "Nocty Recap",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color.White
+                                    )
+                                    Text(
+                                        text = if (isIndonesian) {
+                                            "Menit dengar, Genre Teratas & Kartu Story"
+                                        } else {
+                                            "Minutes listened, Top Genre & Story Cards"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color.White.copy(alpha = 0.85f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = Color(0xFFC8FF00)
+                            ) {
+                                Text(
+                                    text = if (isIndonesian) "Tonton" else "Watch",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color.Black,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
                     }
                 }
 

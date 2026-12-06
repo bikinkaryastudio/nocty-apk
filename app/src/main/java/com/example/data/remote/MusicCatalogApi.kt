@@ -14,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -91,6 +92,7 @@ private interface AudioStreamRetrofitService {
 class MusicCatalogApi {
 
     private val streamCache = LruCache<String, ResolvedStream>(96)
+    private val resolvedVideoIdCache = LruCache<String, String>(128)
 
     @Volatile
     private var cachedVisitorData: String? = null
@@ -645,6 +647,7 @@ class MusicCatalogApi {
             }
 
             if (pickedStream != null) {
+                resolvedVideoIdCache.put(track.id, bestCandidate.second)
                 return@withContext ResolvedStream(
                     url = pickedStream.second,
                     isFullStream = true,
@@ -1051,6 +1054,7 @@ class MusicCatalogApi {
 
             val collected = mutableListOf<StreamCandidate>()
             for ((idx, videoId) in videoIds.take(3).withIndex()) {
+                resolvedVideoIdCache.put(track.id, videoId)
                 val allowSoftMismatch = idx == videoIds.lastIndex
                 // Query priority native clients in parallel first for low latency + multi-candidate resilience
                 val parallelResults = coroutineScope {
@@ -1190,8 +1194,8 @@ class MusicCatalogApi {
                 val root = NoctyHttp.json.parseToJsonElement(body).asObj() ?: return@runCatching
                 val durSec = root["lengthSeconds"].asLongOrNull() ?: 0L
                 val durMs = if (durSec > 30L) durSec * 1000L else track.durationMs
-                val adaptive = root["adaptiveFormats"].asArr() ?: return@runCatching
-                val parsed = adaptive.mapNotNull { el ->
+                val adaptive = root["adaptiveFormats"].asArr()
+                val parsedAdaptive = adaptive?.mapNotNull { el ->
                     val obj = el.asObj() ?: return@mapNotNull null
                     val type = obj["type"].asStr().orEmpty().lowercase()
                     if (!type.startsWith("audio/")) return@mapNotNull null
@@ -1212,17 +1216,174 @@ class MusicCatalogApi {
                         durationMs = durMs,
                         sourceLabel = "Invidious"
                     )
-                }.sortedBy {
+                }.orEmpty().sortedBy {
                     when (quality) {
                         AudioQuality.STANDARD -> it.bitrateKbps
                         AudioQuality.HIGH -> kotlin.math.abs(it.bitrateKbps - 160)
                         AudioQuality.LOSSLESS -> -it.bitrateKbps
                     }
                 }
-                parsed.firstOrNull()?.let { out += it }
+                val firstAdaptive = parsedAdaptive.firstOrNull()
+                if (firstAdaptive != null) {
+                    out += firstAdaptive
+                } else {
+                    val formatStreams = root["formatStreams"].asArr().orEmpty()
+                    val fallbackProgressive = formatStreams.mapNotNull { el ->
+                        val obj = el.asObj() ?: return@mapNotNull null
+                        val url = obj["url"].asStr().forceHttps() ?: return@mapNotNull null
+                        if (!url.startsWith("https://")) return@mapNotNull null
+                        StreamCandidate(
+                            url = url,
+                            userAgent = "NOCTY-Android/5.0",
+                            useBrowserReferer = false,
+                            bitrateKbps = 128,
+                            codec = "AAC",
+                            sampleRateHz = 44100,
+                            durationMs = durMs,
+                            sourceLabel = "Invidious"
+                        )
+                    }.firstOrNull()
+                    if (fallbackProgressive != null) out += fallbackProgressive
+                }
             }
         }
         out
+    }
+
+    /**
+     * Anti-403 backup audio relay: tries Piped & Invidious relays with a strict 5-second timeout per host.
+     */
+    suspend fun resolveAudioViaFallbackRelays(
+        track: Track,
+        quality: AudioQuality = AudioQuality.HIGH
+    ): List<StreamCandidate> = withContext(Dispatchers.IO) {
+        val candidates = mutableListOf<StreamCandidate>()
+        val videoId = resolvedVideoIdCache.get(track.id)
+            ?: withTimeoutOrNull(5_000L) {
+                val visitor = fetchYouTubeVisitorData()
+                searchYouTubeMusicWebRemix(track, visitor).firstOrNull()
+                    ?: findVideoIdViaPipedOrInvidious(track, suffix = "official audio")
+            }?.also { resolvedVideoIdCache.put(track.id, it) }
+
+        if (!videoId.isNullOrBlank()) {
+            val pipedRelays = listOf(
+                "https://pipedapi.kavin.rocks",
+                "https://pipedapi.adminforge.de"
+            )
+            for (base in pipedRelays) {
+                val found = withTimeoutOrNull(5_000L) {
+                    runCatching {
+                        val resp = audioStreamService.getByUrl("$base/streams/$videoId")
+                        if (!resp.isSuccessful) return@runCatching null
+                        val body = resp.body()?.string() ?: return@runCatching null
+                        val root = NoctyHttp.json.parseToJsonElement(body).asObj() ?: return@runCatching null
+                        val durSec = root["duration"].asLongOrNull() ?: 0L
+                        val durMs = if (durSec > 30L) durSec * 1000L else track.durationMs
+                        val audioStreams = root["audioStreams"].asArr() ?: return@runCatching null
+                        audioStreams.mapNotNull { st ->
+                            val obj = st.asObj() ?: return@mapNotNull null
+                            val mime = obj["mimeType"].asStr().orEmpty().lowercase()
+                            val url = obj["url"].asStr().forceHttps() ?: return@mapNotNull null
+                            if (!url.startsWith("https://")) return@mapNotNull null
+                            if (!mime.contains("audio/")) return@mapNotNull null
+                            val bitrate = obj["bitrate"].asIntOrNull() ?: 128_000
+                            val codec = if (mime.contains("webm") || mime.contains("opus")) "OPUS" else "AAC"
+                            StreamCandidate(
+                                url = url,
+                                userAgent = "NOCTY-Android/5.0",
+                                useBrowserReferer = false,
+                                bitrateKbps = (bitrate / 1000).coerceIn(48, 320),
+                                codec = codec,
+                                sampleRateHz = if (codec == "OPUS") 48000 else 44100,
+                                durationMs = durMs,
+                                sourceLabel = base.removePrefix("https://")
+                            )
+                        }.sortedBy {
+                            when (quality) {
+                                AudioQuality.STANDARD -> it.bitrateKbps
+                                AudioQuality.HIGH -> kotlin.math.abs(it.bitrateKbps - 160)
+                                AudioQuality.LOSSLESS -> -it.bitrateKbps
+                            }
+                        }
+                    }.getOrNull()
+                }.orEmpty()
+                candidates += found.take(2)
+            }
+
+            // Host 3: Invidious Nadeko
+            val invFound = withTimeoutOrNull(5_000L) {
+                runCatching {
+                    val resp = audioStreamService.getByUrl("https://inv.nadeko.net/api/v1/videos/$videoId")
+                    if (!resp.isSuccessful) return@runCatching emptyList()
+                    val body = resp.body()?.string() ?: return@runCatching emptyList()
+                    val root = NoctyHttp.json.parseToJsonElement(body).asObj() ?: return@runCatching emptyList()
+                    val durSec = root["lengthSeconds"].asLongOrNull() ?: 0L
+                    val durMs = if (durSec > 30L) durSec * 1000L else track.durationMs
+                    val adaptive = root["adaptiveFormats"].asArr().orEmpty().mapNotNull { el ->
+                        val obj = el.asObj() ?: return@mapNotNull null
+                        val type = obj["type"].asStr().orEmpty().lowercase()
+                        if (!type.startsWith("audio/")) return@mapNotNull null
+                        val url = obj["url"].asStr().forceHttps() ?: return@mapNotNull null
+                        if (!url.startsWith("https://")) return@mapNotNull null
+                        val bitrate = obj["bitrate"].asStr()?.toIntOrNull()
+                            ?: obj["bitrate"].asIntOrNull()
+                            ?: 128_000
+                        val codec = if (type.contains("opus") || type.contains("webm")) "OPUS" else "AAC"
+                        StreamCandidate(
+                            url = url,
+                            userAgent = "NOCTY-Android/5.0",
+                            useBrowserReferer = false,
+                            bitrateKbps = (bitrate / 1000).coerceIn(48, 320),
+                            codec = codec,
+                            sampleRateHz = if (codec == "OPUS") 48000 else 44100,
+                            durationMs = durMs,
+                            sourceLabel = "inv.nadeko.net"
+                        )
+                    }
+                    if (adaptive.isNotEmpty()) adaptive else {
+                        root["formatStreams"].asArr().orEmpty().mapNotNull { el ->
+                            val obj = el.asObj() ?: return@mapNotNull null
+                            val url = obj["url"].asStr().forceHttps() ?: return@mapNotNull null
+                            if (!url.startsWith("https://")) return@mapNotNull null
+                            StreamCandidate(
+                                url = url,
+                                userAgent = "NOCTY-Android/5.0",
+                                useBrowserReferer = false,
+                                bitrateKbps = 128,
+                                codec = "AAC",
+                                sampleRateHz = 44100,
+                                durationMs = durMs,
+                                sourceLabel = "inv.nadeko.net"
+                            )
+                        }
+                    }
+                }.getOrElse { emptyList() }
+            }.orEmpty()
+            candidates += invFound.take(2)
+        }
+
+        if (candidates.isEmpty()) {
+            withTimeoutOrNull(5_000L) {
+                resolveViaJioSaavn(track, quality)
+            }?.let { saavn ->
+                if (!saavn.url.isNullOrBlank()) {
+                    candidates += StreamCandidate(
+                        url = saavn.url,
+                        userAgent = saavn.userAgent ?: "NOCTY-Android/5.0",
+                        useBrowserReferer = false,
+                        bitrateKbps = saavn.bitrateKbps,
+                        codec = saavn.codec,
+                        sampleRateHz = saavn.sampleRateHz,
+                        durationMs = saavn.durationMs,
+                        sourceLabel = "JioSaavn"
+                    )
+                }
+            }
+        }
+
+        candidates
+            .filter { it.url.startsWith("https://") }
+            .distinctBy { it.url }
     }
 
     private suspend fun fetchPlayerStreamWithProfile(

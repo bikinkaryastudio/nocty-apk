@@ -207,11 +207,169 @@ data class CritterGamificationState(
 
 enum class SettingsCategory {
     ACCOUNT,
+    PRIVACY,
+    LANGUAGE,
+    TRANSITION_MODE,
+    QUALITY,
+    APP_ICONS,
     APPEARANCE,
     AUDIO_DSP,
     DYNAMIC_ISLAND_LOCK,
-    STORAGE_UPDATES
+    STORAGE_UPDATES,
+    OPEN_SOURCE_LICENSES
 }
+
+enum class TransitionMode(
+    val code: String,
+    val labelId: String,
+    val labelEn: String,
+    val shortValueId: String,
+    val shortValueEn: String,
+    val descId: String,
+    val descEn: String
+) {
+    OFF(
+        code = "off",
+        labelId = "Mati (Off)",
+        labelEn = "Off",
+        shortValueId = "Mati",
+        shortValueEn = "Off",
+        descId = "Pindah lagu secara standar tanpa overlap.",
+        descEn = "Switch tracks directly without overlap."
+    ),
+    GAPLESS(
+        code = "gapless",
+        labelId = "Gapless Playback",
+        labelEn = "Gapless Playback",
+        shortValueId = "Gapless",
+        shortValueEn = "Gapless",
+        descId = "Transisi 0ms tanpa jeda hening antar lagu.",
+        descEn = "Zero-silence seamless transition between tracks."
+    ),
+    CROSSFADE(
+        code = "crossfade",
+        labelId = "Crossfade Kustom (1–12s)",
+        labelEn = "Custom Crossfade (1–12s)",
+        shortValueId = "Crossfade",
+        shortValueEn = "Crossfade",
+        descId = "Lagu lama memudar halus saat lagu baru masuk.",
+        descEn = "Smooth fade-out and fade-in overlap across decks."
+    ),
+    AUTOMIX(
+        code = "automix",
+        labelId = "NOCTY Automix",
+        labelEn = "NOCTY Automix",
+        shortValueId = "Automix",
+        shortValueEn = "Automix",
+        descId = "Pre-cue Deck B 12 detik sebelum habis dengan bass-swap DJ.",
+        descEn = "Pre-cues Deck B 12s early with DJ bass-swap & artwork dissolve."
+    ),
+    CLUB_ECHO(
+        code = "club_echo",
+        labelId = "Club / Echo Out",
+        labelEn = "Club / Echo Out",
+        shortValueId = "Echo Out",
+        shortValueEn = "Echo Out",
+        descId = "Ekor reverb klub halus sebelum drop lagu berikutnya.",
+        descEn = "Club reverb tail fade before the incoming drop."
+    );
+
+    companion object {
+        fun fromCode(code: String?): TransitionMode =
+            entries.firstOrNull { it.code == code } ?: AUTOMIX
+    }
+}
+
+enum class ConnectedMusicService(
+    val code: String,
+    val title: String,
+    val loginUrl: String,
+    val libraryUrl: String
+) {
+    SPOTIFY(
+        code = "spotify",
+        title = "Spotify",
+        loginUrl = "https://accounts.spotify.com/login",
+        libraryUrl = "https://open.spotify.com/collection/tracks"
+    ),
+    YOUTUBE_MUSIC(
+        code = "youtube_music",
+        title = "YouTube Music",
+        loginUrl = "https://music.youtube.com",
+        libraryUrl = "https://music.youtube.com/library/playlists"
+    );
+
+    companion object {
+        fun fromCode(code: String?): ConnectedMusicService =
+            entries.firstOrNull { it.code == code } ?: SPOTIFY
+    }
+}
+
+@Serializable
+data class ImportedTrackStub(
+    val title: String,
+    val artist: String,
+    val album: String = "",
+    val coverUrl: String? = null,
+    val durationMs: Long = 200_000L
+)
+
+@Serializable
+data class ServicePlaylist(
+    val id: String,
+    val serviceCode: String,
+    val name: String,
+    val subtitle: String,
+    val coverUrl: String? = null,
+    val trackStubs: List<ImportedTrackStub> = emptyList(),
+    val matchedTracks: List<Track> = emptyList(),
+    val isLikedCollection: Boolean = false
+)
+
+data class ServiceConnectionState(
+    val service: ConnectedMusicService,
+    val isConnected: Boolean = false,
+    val accountLabel: String = "",
+    val lastSyncedAtMs: Long = 0L,
+    val playlists: List<ServicePlaylist> = emptyList()
+)
+
+data class PlaylistImportProgress(
+    val isImporting: Boolean = false,
+    val title: String = "",
+    val matchedCount: Int = 0,
+    val totalCount: Int = 0,
+    val previewTracks: List<Track> = emptyList(),
+    val errorMessage: String? = null,
+    val sourceService: ConnectedMusicService? = null
+)
+
+@Serializable
+data class DmMessage(
+    val id: String,
+    val senderIsMe: Boolean,
+    val text: String,
+    val timestampMs: Long,
+    val reactionEmoji: String? = null,
+    val replyToMessageId: String? = null,
+    val replyToPreview: String? = null,
+    val attachedTrack: Track? = null,
+    val attachedLyricQuote: String? = null
+)
+
+@Serializable
+data class DmFriendThread(
+    val friendId: String,
+    val friendName: String,
+    val friendHandle: String,
+    val friendAvatarUrl: String? = null,
+    val friendTierNumber: Int = 4,
+    val nowPlayingText: String,
+    val nowPlayingTrack: Track? = null,
+    val critterId: String = "kapibara",
+    val messages: List<DmMessage> = emptyList(),
+    val unreadCount: Int = 0
+)
 
 enum class DynamicIslandModel(val code: String) {
     CAPSULE("capsule"),
@@ -269,18 +427,21 @@ data class NoctySettingsState(
     val profileBackgroundBlur: Float = 0.22f,
     val profileBackgroundDim: Float = 0.45f,
     val profileBackgroundMonochrome: Boolean = true,
-    val audioQuality: AudioQuality = AudioQuality.HIGH,
+    val audioQuality: AudioQuality = AudioQuality.LOSSLESS,
+    val transitionMode: TransitionMode = TransitionMode.AUTOMIX,
     val gaplessPlayback: Boolean = true,
     val crossfadeSeconds: Int = 3,
     val volumeNormalization: Boolean = true,
     val defaultPitchLock: Boolean = true,
     val backgroundKeepAlive: Boolean = true,
+    val crittersAnimationEnabled: Boolean = true,
     val floatingDynamicIslandEnabled: Boolean = true,
     val hasUserSetDynamicIsland: Boolean = false,
     val dynamicIslandModel: DynamicIslandModel = DynamicIslandModel.CAPSULE,
     val dynamicIslandMaterial: DynamicIslandMaterial = DynamicIslandMaterial.OLED_BLACK,
     val dynamicIslandOffsetX: Int = 0,
     val lockScreenWidgetEnabled: Boolean = true,
+    val lockScreenLyricsEnabled: Boolean = true,
     val lockScreenStyle: LockScreenStyle = LockScreenStyle.GLASS_FROSTED,
     val hasDismissedPermissionPrompt: Boolean = false,
     val activeAppIconKey: String = "default"

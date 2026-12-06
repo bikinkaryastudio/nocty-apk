@@ -13,6 +13,8 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.AudioQuality
 import com.example.data.model.CritterCatalog
 import com.example.data.model.CritterGamificationState
+import com.example.data.model.DmFriendThread
+import com.example.data.model.DmMessage
 import com.example.data.model.DynamicIslandMaterial
 import com.example.data.model.DynamicIslandModel
 import com.example.data.model.LockScreenStyle
@@ -22,6 +24,7 @@ import com.example.data.model.RecentTrackEntry
 import com.example.data.model.SpaceCardItem
 import com.example.data.model.SpaceCardType
 import com.example.data.model.Track
+import com.example.data.model.TransitionMode
 import com.example.data.model.UserPlaylist
 import com.example.i18n.NoctyLanguage
 import com.example.system.DeviceCapabilityDetector
@@ -97,6 +100,10 @@ class PreferencesRepository(private val context: Context) {
         val DAILY_PLAYS_CLAIMED = booleanPreferencesKey("daily_plays_claimed")
         val DAILY_SLIP_SHARED = booleanPreferencesKey("daily_slip_shared")
         val LAST_COIN_HOUR_BUCKET = intPreferencesKey("last_coin_hour_bucket")
+        val TRANSITION_MODE = stringPreferencesKey("transition_mode")
+        val CRITTERS_ANIMATION_ENABLED = booleanPreferencesKey("critters_animation_enabled")
+        val LOCK_SCREEN_LYRICS_ENABLED = booleanPreferencesKey("lock_screen_lyrics_enabled")
+        val DM_THREADS_JSON = stringPreferencesKey("dm_threads_json")
     }
 
     private val defaultDynamicIslandEnabled: Boolean by lazy {
@@ -118,12 +125,14 @@ class PreferencesRepository(private val context: Context) {
             profileBackgroundBlur = prefs[Keys.PROFILE_BG_BLUR] ?: 0.22f,
             profileBackgroundDim = prefs[Keys.PROFILE_BG_DIM] ?: 0.45f,
             profileBackgroundMonochrome = prefs[Keys.PROFILE_BG_MONOCHROME] ?: true,
-            audioQuality = AudioQuality.fromCode(prefs[Keys.AUDIO_QUALITY]),
+            audioQuality = AudioQuality.fromCode(prefs[Keys.AUDIO_QUALITY] ?: AudioQuality.LOSSLESS.code),
+            transitionMode = TransitionMode.fromCode(prefs[Keys.TRANSITION_MODE]),
             gaplessPlayback = prefs[Keys.GAPLESS_PLAYBACK] ?: true,
             crossfadeSeconds = prefs[Keys.CROSSFADE_SEC] ?: 3,
             volumeNormalization = prefs[Keys.VOLUME_NORMALIZATION] ?: true,
             defaultPitchLock = prefs[Keys.DEFAULT_PITCH_LOCK] ?: true,
             backgroundKeepAlive = prefs[Keys.BACKGROUND_KEEP_ALIVE] ?: true,
+            crittersAnimationEnabled = prefs[Keys.CRITTERS_ANIMATION_ENABLED] ?: true,
             floatingDynamicIslandEnabled = if (userSetIsland) {
                 prefs[Keys.DYNAMIC_ISLAND_OVERLAY] ?: defaultDynamicIslandEnabled
             } else {
@@ -134,6 +143,7 @@ class PreferencesRepository(private val context: Context) {
             dynamicIslandMaterial = DynamicIslandMaterial.fromCode(prefs[Keys.DYNAMIC_ISLAND_MATERIAL]),
             dynamicIslandOffsetX = prefs[Keys.DYNAMIC_ISLAND_OFFSET_X] ?: 0,
             lockScreenWidgetEnabled = prefs[Keys.LOCK_SCREEN_WIDGET] ?: true,
+            lockScreenLyricsEnabled = prefs[Keys.LOCK_SCREEN_LYRICS_ENABLED] ?: true,
             lockScreenStyle = LockScreenStyle.fromCode(prefs[Keys.LOCK_SCREEN_STYLE]),
             hasDismissedPermissionPrompt = prefs[Keys.HAS_DISMISSED_PERMISSION_PROMPT] ?: false,
             activeAppIconKey = prefs[Keys.ACTIVE_APP_ICON_KEY] ?: "default"
@@ -205,6 +215,17 @@ class PreferencesRepository(private val context: Context) {
         runCatching { json.decodeFromString<Map<String, String>>(raw) }.getOrDefault(emptyMap())
     }
 
+    val dmThreadsFlow: Flow<List<DmFriendThread>> = context.noctyDataStore.data.map { prefs ->
+        val raw = prefs[Keys.DM_THREADS_JSON]
+        if (raw.isNullOrBlank()) {
+            defaultDmThreads()
+        } else {
+            runCatching { json.decodeFromString<List<DmFriendThread>>(raw) }
+                .getOrDefault(defaultDmThreads())
+                .ifEmpty { defaultDmThreads() }
+        }
+    }
+
     val recentSearchesFlow: Flow<List<String>> = context.noctyDataStore.data.map { prefs ->
         prefs[Keys.RECENT_SEARCHES]
             ?.split("|")
@@ -263,12 +284,14 @@ class PreferencesRepository(private val context: Context) {
                 profileBackgroundBlur = prefs[Keys.PROFILE_BG_BLUR] ?: 0.22f,
                 profileBackgroundDim = prefs[Keys.PROFILE_BG_DIM] ?: 0.45f,
                 profileBackgroundMonochrome = prefs[Keys.PROFILE_BG_MONOCHROME] ?: true,
-                audioQuality = AudioQuality.fromCode(prefs[Keys.AUDIO_QUALITY]),
+                audioQuality = AudioQuality.fromCode(prefs[Keys.AUDIO_QUALITY] ?: AudioQuality.LOSSLESS.code),
+                transitionMode = TransitionMode.fromCode(prefs[Keys.TRANSITION_MODE]),
                 gaplessPlayback = prefs[Keys.GAPLESS_PLAYBACK] ?: true,
                 crossfadeSeconds = prefs[Keys.CROSSFADE_SEC] ?: 3,
                 volumeNormalization = prefs[Keys.VOLUME_NORMALIZATION] ?: true,
                 defaultPitchLock = prefs[Keys.DEFAULT_PITCH_LOCK] ?: true,
                 backgroundKeepAlive = prefs[Keys.BACKGROUND_KEEP_ALIVE] ?: true,
+                crittersAnimationEnabled = prefs[Keys.CRITTERS_ANIMATION_ENABLED] ?: true,
                 floatingDynamicIslandEnabled = if (userSetIsland) {
                     prefs[Keys.DYNAMIC_ISLAND_OVERLAY] ?: defaultDynamicIslandEnabled
                 } else {
@@ -279,6 +302,7 @@ class PreferencesRepository(private val context: Context) {
                 dynamicIslandMaterial = DynamicIslandMaterial.fromCode(prefs[Keys.DYNAMIC_ISLAND_MATERIAL]),
                 dynamicIslandOffsetX = prefs[Keys.DYNAMIC_ISLAND_OFFSET_X] ?: 0,
                 lockScreenWidgetEnabled = prefs[Keys.LOCK_SCREEN_WIDGET] ?: true,
+                lockScreenLyricsEnabled = prefs[Keys.LOCK_SCREEN_LYRICS_ENABLED] ?: true,
                 lockScreenStyle = LockScreenStyle.fromCode(prefs[Keys.LOCK_SCREEN_STYLE]),
                 hasDismissedPermissionPrompt = prefs[Keys.HAS_DISMISSED_PERMISSION_PROMPT] ?: false,
                 activeAppIconKey = prefs[Keys.ACTIVE_APP_ICON_KEY] ?: "default"
@@ -301,17 +325,20 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.PROFILE_BG_DIM] = updated.profileBackgroundDim.coerceIn(0f, 0.85f)
             prefs[Keys.PROFILE_BG_MONOCHROME] = updated.profileBackgroundMonochrome
             prefs[Keys.AUDIO_QUALITY] = updated.audioQuality.code
+            prefs[Keys.TRANSITION_MODE] = updated.transitionMode.code
             prefs[Keys.GAPLESS_PLAYBACK] = updated.gaplessPlayback
             prefs[Keys.CROSSFADE_SEC] = updated.crossfadeSeconds
             prefs[Keys.VOLUME_NORMALIZATION] = updated.volumeNormalization
             prefs[Keys.DEFAULT_PITCH_LOCK] = updated.defaultPitchLock
             prefs[Keys.BACKGROUND_KEEP_ALIVE] = updated.backgroundKeepAlive
+            prefs[Keys.CRITTERS_ANIMATION_ENABLED] = updated.crittersAnimationEnabled
             prefs[Keys.DYNAMIC_ISLAND_OVERLAY] = updated.floatingDynamicIslandEnabled
             prefs[Keys.HAS_USER_SET_DYNAMIC_ISLAND] = updated.hasUserSetDynamicIsland
             prefs[Keys.DYNAMIC_ISLAND_MODEL] = updated.dynamicIslandModel.code
             prefs[Keys.DYNAMIC_ISLAND_MATERIAL] = updated.dynamicIslandMaterial.code
             prefs[Keys.DYNAMIC_ISLAND_OFFSET_X] = updated.dynamicIslandOffsetX.coerceIn(-64, 64)
             prefs[Keys.LOCK_SCREEN_WIDGET] = updated.lockScreenWidgetEnabled
+            prefs[Keys.LOCK_SCREEN_LYRICS_ENABLED] = updated.lockScreenLyricsEnabled
             prefs[Keys.LOCK_SCREEN_STYLE] = updated.lockScreenStyle.code
             prefs[Keys.HAS_DISMISSED_PERMISSION_PROMPT] = updated.hasDismissedPermissionPrompt
             prefs[Keys.ACTIVE_APP_ICON_KEY] = updated.activeAppIconKey
@@ -472,11 +499,14 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
-    suspend fun createPlaylist(name: String, initialTrack: Track? = null): UserPlaylist {
+    suspend fun createPlaylist(name: String, initialTrack: Track? = null): UserPlaylist =
+        createPlaylistWithTracks(name = name, tracks = listOfNotNull(initialTrack))
+
+    suspend fun createPlaylistWithTracks(name: String, tracks: List<Track>): UserPlaylist {
         val playlist = UserPlaylist(
             id = "pl_${UUID.randomUUID().toString().take(8)}",
             name = name.trim().ifBlank { "Midnight Mix" },
-            tracks = listOfNotNull(initialTrack)
+            tracks = tracks.distinctBy { it.id }
         )
         context.noctyDataStore.edit { prefs ->
             val existing = prefs[Keys.PLAYLISTS_JSON]
@@ -591,6 +621,105 @@ class PreferencesRepository(private val context: Context) {
             accentHex = 0xFFFFFFFF
         )
     )
+
+    suspend fun saveDmThreads(threads: List<DmFriendThread>) {
+        context.noctyDataStore.edit { prefs ->
+            prefs[Keys.DM_THREADS_JSON] = json.encodeToString(threads)
+        }
+    }
+
+    private fun defaultDmThreads(): List<DmFriendThread> {
+        val now = System.currentTimeMillis()
+        return listOf(
+            DmFriendThread(
+                friendId = "friend_nara",
+                friendName = "Nara Kirana",
+                friendHandle = "narakirana",
+                friendTierNumber = 6,
+                nowPlayingText = "Multo — Cup of Joe",
+                nowPlayingTrack = Track(
+                    id = "dm_track_multo",
+                    title = "Multo",
+                    artist = "Cup of Joe",
+                    album = "Silakbo"
+                ),
+                critterId = "deluxe_aether",
+                unreadCount = 1,
+                messages = listOf(
+                    DmMessage(
+                        id = "dm_1",
+                        senderIsMe = false,
+                        text = "Eh dengerin part bridge ini deh, bass-nya masuk alus banget di Automix NOCTY 🎧",
+                        timestampMs = now - 420_000L,
+                        attachedTrack = Track(
+                            id = "dm_track_multo",
+                            title = "Multo",
+                            artist = "Cup of Joe",
+                            album = "Silakbo"
+                        )
+                    ),
+                    DmMessage(
+                        id = "dm_2",
+                        senderIsMe = true,
+                        text = "Beneran!! Lirik-nya pas banget buat dengerin jam segini",
+                        timestampMs = now - 240_000L,
+                        reactionEmoji = "❤️"
+                    ),
+                    DmMessage(
+                        id = "dm_3",
+                        senderIsMe = false,
+                        text = "Yuk masuk Twin Lounge bareng kalau masih melek ✨",
+                        timestampMs = now - 90_000L
+                    )
+                )
+            ),
+            DmFriendThread(
+                friendId = "friend_kael",
+                friendName = "Kael Pratama",
+                friendHandle = "kael_sound",
+                friendTierNumber = 5,
+                nowPlayingText = "Satu Bulan — Bernadya",
+                nowPlayingTrack = Track(
+                    id = "dm_track_satubulan",
+                    title = "Satu Bulan",
+                    artist = "Bernadya",
+                    album = "Sialnya, Hidup Harus Tetap Berjalan"
+                ),
+                critterId = "critter_bunga",
+                messages = listOf(
+                    DmMessage(
+                        id = "dm_k1",
+                        senderIsMe = false,
+                        text = "Preset Equalizer Larut Malam + Echo Out bikin vokal Bernadya berasa live di hall.",
+                        timestampMs = now - 3_600_000L
+                    )
+                )
+            ),
+            DmFriendThread(
+                friendId = "friend_raka",
+                friendName = "Raka Mahendra",
+                friendHandle = "rakavinyl",
+                friendTierNumber = 3,
+                nowPlayingText = "About You — The 1975",
+                nowPlayingTrack = Track(
+                    id = "dm_track_aboutyou",
+                    title = "About You",
+                    artist = "The 1975",
+                    album = "Being Funny in a Foreign Language"
+                ),
+                critterId = "kapibara",
+                messages = listOf(
+                    DmMessage(
+                        id = "dm_r1",
+                        senderIsMe = false,
+                        text = "Baru dapet Sakurabloom dari Kapsul Vinyl barusan!",
+                        timestampMs = now - 8_200_000L,
+                        reactionEmoji = "🔥"
+                    )
+                )
+            )
+        )
+    }
 }
 
 data class LocalProfileOverrides(

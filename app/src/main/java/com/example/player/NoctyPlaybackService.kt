@@ -49,11 +49,14 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 object NoctyDspEngine {
@@ -105,8 +108,26 @@ object NoctyDspEngine {
         }
     }
 
+    fun currentBandsDb(): List<Float> = pendingBandsDb
+
+    fun currentReverbPreset(): Int = pendingReverbPreset
+
     fun applyBandsDb(bandsDb: List<Float>) {
         pendingBandsDb = bandsDb
+        val eq = equalizer ?: return
+        runCatching {
+            val numBands = eq.numberOfBands.toInt().coerceAtMost(bandsDb.size)
+            val range = eq.bandLevelRange
+            val minMb = range[0].toInt()
+            val maxMb = range[1].toInt()
+            for (i in 0 until numBands) {
+                val targetMb = (bandsDb[i] * 100f).toInt().coerceIn(minMb, maxMb)
+                eq.setBandLevel(i.toShort(), targetMb.toShort())
+            }
+        }
+    }
+
+    fun applyBandsTransientDb(bandsDb: List<Float>) {
         val eq = equalizer ?: return
         runCatching {
             val numBands = eq.numberOfBands.toInt().coerceAtMost(bandsDb.size)
@@ -137,6 +158,15 @@ object NoctyDspEngine {
         runCatching {
             pr.preset = pendingReverbPreset.toShort()
             pr.enabled = pendingReverbPreset > 0
+        }
+    }
+
+    fun applyReverbTransientPreset(preset: Int) {
+        val pr = presetReverb ?: return
+        runCatching {
+            val safe = preset.coerceIn(0, 6)
+            pr.preset = safe.toShort()
+            pr.enabled = safe > 0
         }
     }
 
@@ -174,19 +204,51 @@ class NoctyPlaybackService : MediaLibraryService() {
     companion object {
         const val ACTION_TOGGLE_LOVE = "com.example.nocty.ACTION_TOGGLE_LOVE"
         const val ACTION_CLOSE_PLAYER = "com.example.nocty.ACTION_CLOSE_PLAYER"
+        const val ACTION_SET_SLEEP_TIMER = "com.example.nocty.ACTION_SET_SLEEP_TIMER"
+        const val ACTION_CANCEL_SLEEP_TIMER = "com.example.nocty.ACTION_CANCEL_SLEEP_TIMER"
+        const val ACTION_PRECUE_DECK_B = "com.example.nocty.ACTION_PRECUE_DECK_B"
+        const val ACTION_START_DECK_TRANSITION = "com.example.nocty.ACTION_START_DECK_TRANSITION"
+        const val ACTION_CANCEL_DECK_TRANSITION = "com.example.nocty.ACTION_CANCEL_DECK_TRANSITION"
+        const val EXTRA_DURATION_SEC = "extra_duration_sec"
+        const val EXTRA_END_OF_TRACK = "extra_end_of_track"
+        const val EXTRA_SLEEP_REMAINING_SEC = "extra_sleep_remaining_sec"
+        const val EXTRA_SLEEP_END_OF_TRACK = "extra_sleep_end_of_track"
         const val EXTRA_OPEN_NOW_PLAYING = "extra_open_now_playing"
+        const val EXTRA_NEXT_TRACK_ID = "extra_next_track_id"
+        const val EXTRA_NEXT_STREAM_URL = "extra_next_stream_url"
+        const val EXTRA_NEXT_TITLE = "extra_next_title"
+        const val EXTRA_NEXT_ARTIST = "extra_next_artist"
+        const val EXTRA_NEXT_ALBUM = "extra_next_album"
+        const val EXTRA_NEXT_COVER_URL = "extra_next_cover_url"
+        const val EXTRA_TRANSITION_MODE = "extra_transition_mode"
+        const val EXTRA_TRANSITION_DURATION_MS = "extra_transition_duration_ms"
+        const val EXTRA_MIX_ACTIVE = "extra_mix_active"
+        const val EXTRA_MIX_COMPLETED_TRACK_ID = "extra_mix_completed_track_id"
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var mediaLibrarySession: MediaLibrarySession? = null
+    private lateinit var activeDeck: ExoPlayer
+    private lateinit var standbyDeck: ExoPlayer
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var isTaskRemovedInBackground = false
     private var screenOffReceiverRegistered = false
     private val imageLoader by lazy { ImageLoader.Builder(this).build() }
+    private var sleepTimerJob: Job? = null
+    private var sleepEndOfTrackArmed = false
+    private var deckTransitionJob: Job? = null
+    private var precuedTrackId: String? = null
+    private var lastSleepRemainingSec: Int = -1
+    private var lastMixActive: Boolean = false
 
     private val cmdLove = SessionCommand(ACTION_TOGGLE_LOVE, Bundle.EMPTY)
     private val cmdClose = SessionCommand(ACTION_CLOSE_PLAYER, Bundle.EMPTY)
+    private val cmdSetSleepTimer = SessionCommand(ACTION_SET_SLEEP_TIMER, Bundle.EMPTY)
+    private val cmdCancelSleepTimer = SessionCommand(ACTION_CANCEL_SLEEP_TIMER, Bundle.EMPTY)
+    private val cmdPrecueDeckB = SessionCommand(ACTION_PRECUE_DECK_B, Bundle.EMPTY)
+    private val cmdStartDeckTransition = SessionCommand(ACTION_START_DECK_TRANSITION, Bundle.EMPTY)
+    private val cmdCancelDeckTransition = SessionCommand(ACTION_CANCEL_DECK_TRANSITION, Bundle.EMPTY)
 
     private val screenOffReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -277,6 +339,11 @@ class NoctyPlaybackService : MediaLibraryService() {
                 .buildUpon()
                 .add(cmdLove)
                 .add(cmdClose)
+                .add(cmdSetSleepTimer)
+                .add(cmdCancelSleepTimer)
+                .add(cmdPrecueDeckB)
+                .add(cmdStartDeckTransition)
+                .add(cmdCancelDeckTransition)
                 .build()
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                 .setAvailableSessionCommands(sessionCommands)
@@ -297,6 +364,8 @@ class NoctyPlaybackService : MediaLibraryService() {
                     session.setCustomLayout(buildNotificationButtons(nextFav))
                 }
                 ACTION_CLOSE_PLAYER -> {
+                    cancelServiceSleepTimer(session)
+                    cancelDeckTransition(session)
                     session.player.pause()
                     session.player.stop()
                     session.player.clearMediaItems()
@@ -304,6 +373,23 @@ class NoctyPlaybackService : MediaLibraryService() {
                     stopService(Intent(this@NoctyPlaybackService, NoctyFloatingIslandService::class.java))
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
+                }
+                ACTION_SET_SLEEP_TIMER -> {
+                    val durationSec = args.getInt(EXTRA_DURATION_SEC, 0)
+                    val endOfTrack = args.getBoolean(EXTRA_END_OF_TRACK, false)
+                    scheduleServiceSleepTimer(session, durationSec, endOfTrack)
+                }
+                ACTION_CANCEL_SLEEP_TIMER -> {
+                    cancelServiceSleepTimer(session)
+                }
+                ACTION_PRECUE_DECK_B -> {
+                    precueStandbyDeck(args)
+                }
+                ACTION_START_DECK_TRANSITION -> {
+                    startDeckTransition(session, args)
+                }
+                ACTION_CANCEL_DECK_TRANSITION -> {
+                    cancelDeckTransition(session)
                 }
             }
             return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
@@ -373,42 +459,56 @@ class NoctyPlaybackService : MediaLibraryService() {
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
 
-        val player = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(mediaSourceFactory)
-            .setLoadControl(loadControl)
-            .setAudioAttributes(audioAttributes, true)
-            .setHandleAudioBecomingNoisy(true)
-            .setWakeMode(C.WAKE_MODE_NETWORK)
-            .build()
+        fun createDeckPlayer(): ExoPlayer {
+            val deck = ExoPlayer.Builder(this)
+                .setMediaSourceFactory(mediaSourceFactory)
+                .setLoadControl(loadControl)
+                .setAudioAttributes(audioAttributes, true)
+                .setHandleAudioBecomingNoisy(true)
+                .setWakeMode(C.WAKE_MODE_NETWORK)
+                .build()
+            deck.addListener(object : Player.Listener {
+                override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                    if (deck == activeDeck) {
+                        NoctyDspEngine.attachToSession(audioSessionId)
+                    }
+                }
+
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    if (deck != activeDeck) return
+                    val active = isPlaying || deck.playbackState == Player.STATE_BUFFERING
+                    updatePowerAndWifiLocks(shouldHold = active)
+                    if (isTaskRemovedInBackground && !active && deck.playbackState == Player.STATE_IDLE) {
+                        stopService(Intent(this@NoctyPlaybackService, NoctyFloatingIslandService::class.java))
+                    }
+                }
+
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (deck != activeDeck) return
+                    if (playbackState == Player.STATE_READY) {
+                        NoctyDspEngine.attachToSession(deck.audioSessionId)
+                    }
+                    if (playbackState == Player.STATE_ENDED && sleepEndOfTrackArmed) {
+                        mediaLibrarySession?.let { cancelServiceSleepTimer(it) }
+                        deck.pause()
+                        deck.volume = 1.0f
+                    }
+                    val active = deck.isPlaying || playbackState == Player.STATE_BUFFERING
+                    updatePowerAndWifiLocks(shouldHold = active)
+                    if (isTaskRemovedInBackground && (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED)) {
+                        stopService(Intent(this@NoctyPlaybackService, NoctyFloatingIslandService::class.java))
+                        stopSelf()
+                    }
+                }
+            })
+            return deck
+        }
+
+        activeDeck = createDeckPlayer()
+        standbyDeck = createDeckPlayer().apply { volume = 0f }
 
         registerScreenOffReceiverIfNeeded()
-
-        player.addListener(object : Player.Listener {
-            override fun onAudioSessionIdChanged(audioSessionId: Int) {
-                NoctyDspEngine.attachToSession(audioSessionId)
-            }
-
-            override fun onIsPlayingChanged(isPlaying: Boolean) {
-                val active = isPlaying || player.playbackState == Player.STATE_BUFFERING
-                updatePowerAndWifiLocks(shouldHold = active)
-                if (isTaskRemovedInBackground && !active && player.playbackState == Player.STATE_IDLE) {
-                    stopService(Intent(this@NoctyPlaybackService, NoctyFloatingIslandService::class.java))
-                }
-            }
-
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_READY) {
-                    NoctyDspEngine.attachToSession(player.audioSessionId)
-                }
-                val active = player.isPlaying || playbackState == Player.STATE_BUFFERING
-                updatePowerAndWifiLocks(shouldHold = active)
-                if (isTaskRemovedInBackground && (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED)) {
-                    stopService(Intent(this@NoctyPlaybackService, NoctyFloatingIslandService::class.java))
-                    stopSelf()
-                }
-            }
-        })
-        NoctyDspEngine.attachToSession(player.audioSessionId)
+        NoctyDspEngine.attachToSession(activeDeck.audioSessionId)
 
         val sessionActivityPendingIntent = PendingIntent.getActivity(
             this,
@@ -420,7 +520,7 @@ class NoctyPlaybackService : MediaLibraryService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        mediaLibrarySession = MediaLibrarySession.Builder(this, player, libraryCallback)
+        mediaLibrarySession = MediaLibrarySession.Builder(this, activeDeck, libraryCallback)
             .setSessionActivity(sessionActivityPendingIntent)
             .setBitmapLoader(customBitmapLoader)
             .setCustomLayout(buildNotificationButtons(NoctyOverlayStateBridge.snapshot.value.isFavorite))
@@ -513,7 +613,224 @@ class NoctyPlaybackService : MediaLibraryService() {
         }
     }
 
+    private fun scheduleServiceSleepTimer(
+        session: MediaSession,
+        durationSec: Int,
+        endOfTrack: Boolean
+    ) {
+        sleepTimerJob?.cancel()
+        sleepEndOfTrackArmed = endOfTrack
+        session.player.volume = 1.0f
+
+        if (endOfTrack) {
+            publishSleepExtras(session, remainingSec = -1, endOfTrack = true)
+            sleepTimerJob = serviceScope.launch(Dispatchers.Main) {
+                while (isActive && sleepEndOfTrackArmed) {
+                    val player = session.player
+                    val dur = player.duration
+                    val pos = player.currentPosition
+                    if (dur > 10_000L && pos > 0L) {
+                        val leftMs = (dur - pos).coerceAtLeast(0L)
+                        if (leftMs in 1..6_000L) {
+                            player.volume = (leftMs / 6_000f).coerceIn(0.05f, 1.0f)
+                        }
+                        if (leftMs <= 350L || player.playbackState == Player.STATE_ENDED) {
+                            player.pause()
+                            player.volume = 1.0f
+                            sleepEndOfTrackArmed = false
+                            publishSleepExtras(session, remainingSec = -1, endOfTrack = false)
+                            break
+                        }
+                    }
+                    delay(400L)
+                }
+            }
+            return
+        }
+
+        if (durationSec <= 0) {
+            cancelServiceSleepTimer(session)
+            return
+        }
+
+        var remaining = durationSec
+        publishSleepExtras(session, remainingSec = remaining, endOfTrack = false)
+        sleepTimerJob = serviceScope.launch(Dispatchers.Main) {
+            while (remaining > 0 && isActive) {
+                delay(1_000L)
+                remaining -= 1
+                publishSleepExtras(session, remainingSec = remaining, endOfTrack = false)
+                if (remaining in 1..8) {
+                    session.player.volume = (remaining / 8f).coerceIn(0.05f, 1.0f)
+                }
+            }
+            if (isActive && remaining <= 0) {
+                session.player.pause()
+                session.player.volume = 1.0f
+                publishSleepExtras(session, remainingSec = -1, endOfTrack = false)
+            }
+        }
+    }
+
+    private fun cancelServiceSleepTimer(session: MediaSession) {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        sleepEndOfTrackArmed = false
+        session.player.volume = 1.0f
+        publishSleepExtras(session, remainingSec = -1, endOfTrack = false)
+    }
+
+    private fun publishSleepExtras(
+        session: MediaSession,
+        remainingSec: Int,
+        endOfTrack: Boolean
+    ) {
+        lastSleepRemainingSec = remainingSec
+        sleepEndOfTrackArmed = endOfTrack
+        val extras = Bundle().apply {
+            putInt(EXTRA_SLEEP_REMAINING_SEC, remainingSec)
+            putBoolean(EXTRA_SLEEP_END_OF_TRACK, endOfTrack)
+            putBoolean(EXTRA_MIX_ACTIVE, lastMixActive)
+        }
+        session.setSessionExtras(extras)
+    }
+
+    private fun buildMediaItemFromBundle(args: Bundle): MediaItem? {
+        val trackId = args.getString(EXTRA_NEXT_TRACK_ID)?.takeIf { it.isNotBlank() } ?: return null
+        val url = args.getString(EXTRA_NEXT_STREAM_URL)?.takeIf { it.isNotBlank() } ?: return null
+        val title = args.getString(EXTRA_NEXT_TITLE).orEmpty()
+        val artist = args.getString(EXTRA_NEXT_ARTIST).orEmpty()
+        val album = args.getString(EXTRA_NEXT_ALBUM).orEmpty()
+        val cover = args.getString(EXTRA_NEXT_COVER_URL)?.takeIf { it.isNotBlank() }
+        val meta = MediaMetadata.Builder()
+            .setTitle(title)
+            .setArtist(artist)
+            .setAlbumTitle(album)
+            .apply { cover?.let { setArtworkUri(Uri.parse(it)) } }
+            .build()
+        return MediaItem.Builder()
+            .setMediaId(trackId)
+            .setUri(url)
+            .setMediaMetadata(meta)
+            .build()
+    }
+
+    private fun precueStandbyDeck(args: Bundle) {
+        val trackId = args.getString(EXTRA_NEXT_TRACK_ID)?.takeIf { it.isNotBlank() } ?: return
+        val item = buildMediaItemFromBundle(args) ?: return
+        runCatching {
+            standbyDeck.playWhenReady = false
+            standbyDeck.volume = 0f
+            standbyDeck.setMediaItem(item, 0L)
+            standbyDeck.prepare()
+            precuedTrackId = trackId
+        }
+    }
+
+    private fun startDeckTransition(session: MediaSession, args: Bundle) {
+        val nextTrackId = args.getString(EXTRA_NEXT_TRACK_ID)?.takeIf { it.isNotBlank() } ?: return
+        val modeCode = args.getString(EXTRA_TRANSITION_MODE) ?: "automix"
+        val durationMs = args.getLong(EXTRA_TRANSITION_DURATION_MS, 8_000L).coerceIn(350L, 12_000L)
+        if (precuedTrackId != nextTrackId) {
+            precueStandbyDeck(args)
+        }
+        deckTransitionJob?.cancel()
+        deckTransitionJob = serviceScope.launch(Dispatchers.Main) {
+            val outgoing = activeDeck
+            val incoming = standbyDeck
+            val baseBands = NoctyDspEngine.currentBandsDb()
+            val baseReverb = NoctyDspEngine.currentReverbPreset()
+
+            lastMixActive = true
+            publishMixExtras(session, mixActive = true, completedTrackId = null)
+
+            incoming.volume = 0f
+            incoming.playWhenReady = true
+            incoming.play()
+
+            if (modeCode == "club_echo") {
+                NoctyDspEngine.applyReverbTransientPreset(3) // Spatial echo tail before drop
+            }
+
+            val steps = if (durationMs <= 600L) 6 else 24
+            val stepDelay = (durationMs / steps).coerceAtLeast(30L)
+            for (step in 1..steps) {
+                if (!isActive) break
+                val t = step.toFloat() / steps.toFloat()
+                // Smooth equal-power crossfade curve
+                val angle = t * (Math.PI / 2.0)
+                outgoing.volume = kotlin.math.cos(angle).toFloat().coerceIn(0f, 1f)
+                incoming.volume = kotlin.math.sin(angle).toFloat().coerceIn(0f, 1f)
+
+                if (modeCode == "automix") {
+                    // Subtle DJ Bass-Swap EQ curve on outgoing tail
+                    val bassCut = -6.0f * kotlin.math.sin(t * Math.PI).toFloat()
+                    val swappedBands = baseBands.mapIndexed { idx, db ->
+                        if (idx == 0) (db + bassCut).coerceIn(-12f, 12f) else db
+                    }
+                    NoctyDspEngine.applyBandsTransientDb(swappedBands)
+                }
+                delay(stepDelay)
+            }
+
+            // Finalize handoff cleanly onto incoming deck
+            incoming.volume = 1.0f
+            outgoing.volume = 1.0f
+            outgoing.pause()
+            outgoing.stop()
+            outgoing.clearMediaItems()
+
+            activeDeck = incoming
+            standbyDeck = outgoing
+            precuedTrackId = null
+            if (session.player != activeDeck) {
+                session.player = activeDeck
+            }
+            NoctyDspEngine.attachToSession(activeDeck.audioSessionId)
+            NoctyDspEngine.applyBandsDb(baseBands)
+            NoctyDspEngine.applyReverbPreset(baseReverb)
+
+            lastMixActive = false
+            publishMixExtras(session, mixActive = false, completedTrackId = nextTrackId)
+        }
+    }
+
+    private fun cancelDeckTransition(session: MediaSession) {
+        deckTransitionJob?.cancel()
+        deckTransitionJob = null
+        lastMixActive = false
+        runCatching {
+            activeDeck.volume = 1.0f
+            standbyDeck.volume = 0f
+            standbyDeck.pause()
+            standbyDeck.stop()
+            standbyDeck.clearMediaItems()
+            NoctyDspEngine.applyBandsDb(NoctyDspEngine.currentBandsDb())
+            NoctyDspEngine.applyReverbPreset(NoctyDspEngine.currentReverbPreset())
+        }
+        precuedTrackId = null
+        publishMixExtras(session, mixActive = false, completedTrackId = null)
+    }
+
+    private fun publishMixExtras(
+        session: MediaSession,
+        mixActive: Boolean,
+        completedTrackId: String?
+    ) {
+        val extras = Bundle().apply {
+            putInt(EXTRA_SLEEP_REMAINING_SEC, lastSleepRemainingSec)
+            putBoolean(EXTRA_SLEEP_END_OF_TRACK, sleepEndOfTrackArmed)
+            putBoolean(EXTRA_MIX_ACTIVE, mixActive)
+            if (!completedTrackId.isNullOrBlank()) {
+                putString(EXTRA_MIX_COMPLETED_TRACK_ID, completedTrackId)
+            }
+        }
+        session.setSessionExtras(extras)
+    }
+
     override fun onDestroy() {
+        sleepTimerJob?.cancel()
+        deckTransitionJob?.cancel()
         if (screenOffReceiverRegistered) {
             runCatching { unregisterReceiver(screenOffReceiver) }
             screenOffReceiverRegistered = false
@@ -521,6 +838,7 @@ class NoctyPlaybackService : MediaLibraryService() {
         serviceScope.cancel()
         updatePowerAndWifiLocks(false)
         NoctyDspEngine.release()
+        runCatching { standbyDeck.release() }
         mediaLibrarySession?.run {
             player.release()
             release()

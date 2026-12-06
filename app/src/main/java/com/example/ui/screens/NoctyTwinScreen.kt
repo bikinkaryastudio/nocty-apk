@@ -96,6 +96,7 @@ import androidx.compose.ui.unit.sp
 import com.example.data.model.CritterCatalog
 import com.example.data.model.CritterPack
 import com.example.data.model.NoctyCritterArtwork
+import com.example.data.model.SonicTier
 import com.example.data.model.Track
 import com.example.data.model.TwinConnectionStatus
 import com.example.data.model.TwinPresenceStatus
@@ -110,6 +111,7 @@ import com.example.ui.components.IosEmojiInputField
 import com.example.ui.components.IosEmojiText
 import com.example.ui.components.LiquidGlassSurface
 import com.example.ui.components.NoctyCoverArt
+import com.example.ui.components.SonicTierAvatarRing
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.NoctyPalette
 import com.example.ui.theme.NoctyTheme
@@ -596,33 +598,44 @@ private fun TwinActiveRoomContent(
                         isBuffering = false,
                         isNight = false
                     )
+                    val participantTier = if (p.isHost) {
+                        SonicTier.AURA_ARCHITECT
+                    } else {
+                        val idx = (kotlin.math.abs(p.name.hashCode()) % SonicTier.entries.size)
+                        SonicTier.entries[idx]
+                    }
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Box(modifier = Modifier.size(66.dp)) {
-                            Box(
-                                modifier = Modifier
-                                    .size(54.dp)
-                                    .align(Alignment.Center)
-                                    .clip(CircleShape)
-                                    .background(
-                                        Brush.linearGradient(
-                                            listOf(
-                                                Color(0xFF282A34),
-                                                Color(0xFF14151A)
-                                            )
-                                        )
-                                    )
-                                    .border(1.2.dp, statusColor.copy(alpha = 0.72f), CircleShape),
-                                contentAlignment = Alignment.Center
+                        Box(modifier = Modifier.size(68.dp)) {
+                            SonicTierAvatarRing(
+                                tier = participantTier,
+                                size = 56.dp,
+                                ringWidth = 2.8.dp,
+                                innerGap = 2.dp,
+                                modifier = Modifier.align(Alignment.Center)
                             ) {
-                                Text(
-                                    text = p.name.trim().take(1).uppercase().ifEmpty { "N" },
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(
+                                            Brush.linearGradient(
+                                                listOf(
+                                                    Color(0xFF282A34),
+                                                    Color(0xFF14151A)
+                                                )
+                                            )
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = p.name.trim().take(1).uppercase().ifEmpty { "N" },
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White
+                                    )
+                                }
                             }
                             Box(
                                 modifier = Modifier

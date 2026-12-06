@@ -107,6 +107,7 @@ fun HomeScreen(
     bottomContentPadding: Dp,
     onOpenSettings: () -> Unit,
     onOpenStudio: () -> Unit = {},
+    onOpenRecap: () -> Unit = {},
     onRefreshFeed: () -> Unit,
     onSelectChannel: (CuratedMoodChannel?) -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
@@ -339,6 +340,86 @@ fun HomeScreen(
                             tint = colors.textSecondary,
                             modifier = Modifier.size(14.dp)
                         )
+                    }
+                }
+
+                // Nocty Recap (Auvalys Bento Recap) Entry Card
+                LiquidGlassSurface(
+                    shape = RoundedCornerShape(24.dp),
+                    elevated = true,
+                    accentBorderColor = Color(0xFF0026FF).copy(alpha = 0.65f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenRecap)
+                        .testTag("home_recap_banner")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(
+                                        Color(0xFF0026FF).copy(alpha = if (colors.isDark) 0.28f else 0.16f),
+                                        Color(0xFFC8FF00).copy(alpha = if (colors.isDark) 0.08f else 0.06f),
+                                        Color.Transparent
+                                    )
+                                )
+                            )
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color(0xFF0026FF),
+                            border = BorderStroke(1.2.dp, Color(0xFFC8FF00)),
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = "R",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color(0xFFC8FF00)
+                                )
+                            }
+                        }
+
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Nocty Recap",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = if (isIndonesian) {
+                                    "Statistik musik, Genre Teratas & 5-Slide Story"
+                                } else {
+                                    "Listening stats, Top Genre & 5-Slide Stories"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        Surface(
+                            shape = CircleShape,
+                            color = Color(0xFFC8FF00)
+                        ) {
+                            Text(
+                                text = if (isIndonesian) "Buka" else "Open",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color.Black,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
                     }
                 }
             }

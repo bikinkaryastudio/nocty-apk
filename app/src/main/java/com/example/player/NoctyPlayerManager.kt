@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Bundle
 import android.util.Log
 import android.util.LruCache
 import androidx.compose.ui.graphics.Color
@@ -14,6 +15,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
+import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
 import androidx.palette.graphics.Palette
 import coil3.ImageLoader
@@ -29,6 +31,7 @@ import com.example.data.model.MvStreamCandidate
 import com.example.data.model.NoctyRepeatMode
 import com.example.data.model.Track
 import com.example.data.model.TrackDownloadStatus
+import com.example.data.model.TransitionMode
 import com.example.data.remote.MusicCatalogApi
 import com.example.data.remote.ResolvedStream
 import com.example.data.remote.StreamCandidate
@@ -61,6 +64,7 @@ data class PlaybackUiState(
     val shuffleEnabled: Boolean = false,
     val repeatMode: NoctyRepeatMode = NoctyRepeatMode.OFF,
     val sleepTimerRemainingSec: Int? = null,
+    val sleepTimerEndOfTrack: Boolean = false,
     val dominantColor: Color = Color(0xFF3A3A3C),
     val secondaryGlowColor: Color = NoctyPalette.AuroraViolet,
     val tertiaryGlowColor: Color = Color(0xFF8E8E93),
@@ -74,7 +78,13 @@ data class PlaybackUiState(
     val mvCandidates: List<MvStreamCandidate> = emptyList(),
     val activeMvIndex: Int = 0,
     val isLoadingMv: Boolean = false,
-    val playbackError: String? = null
+    val relayStatusMessage: String? = null,
+    val playbackError: String? = null,
+    val transitionMode: TransitionMode = TransitionMode.AUTOMIX,
+    val crossfadeSeconds: Int = 3,
+    val gaplessPlayback: Boolean = true,
+    val isMixing: Boolean = false,
+    val mixingNextTrack: Track? = null
 )
 
 class NoctyPlayerManager(
@@ -96,14 +106,78 @@ class NoctyPlayerManager(
     private var resolveJob: Job? = null
     private var mvResolveJob: Job? = null
     private var sleepTimerJob: Job? = null
+    private var precueJob: Job? = null
     private var pendingResolveAndPlay: Pair<Track, List<Track>>? = null
     private var startPositionAfterPrepareMs: Long = 0L
     private var lastRetriedTrackId: String? = null
+    private var relayRecoveryTrackId: String? = null
+    private var relayRecoveryJob: Job? = null
     private var activeCandidates: List<StreamCandidate> = emptyList()
     private var activeCandidateIndex: Int = 0
     private var currentActiveUrl: String? = null
 
+    private var plannedNextForTrackId: String? = null
+    private var plannedNextTrack: Track? = null
+    private var precuedPairKey: String? = null
+    private var precuedReadyPairKey: String? = null
+    private var precuedNextStreamUrl: String? = null
+    private var transitionStartedForPairKey: String? = null
+
     private var onPlaybackChangedCallback: ((Track?, Boolean, Long) -> Unit)? = null
+
+    private val controllerListener = object : MediaController.Listener {
+        override fun onExtrasChanged(controller: MediaController, extras: Bundle) {
+            if (extras.containsKey(NoctyPlaybackService.EXTRA_SLEEP_REMAINING_SEC) ||
+                extras.containsKey(NoctyPlaybackService.EXTRA_SLEEP_END_OF_TRACK)
+            ) {
+                val rem = extras.getInt(NoctyPlaybackService.EXTRA_SLEEP_REMAINING_SEC, -1)
+                val endOfTrack = extras.getBoolean(NoctyPlaybackService.EXTRA_SLEEP_END_OF_TRACK, false)
+                _state.update {
+                    it.copy(
+                        sleepTimerRemainingSec = rem.takeIf { s -> s >= 0 },
+                        sleepTimerEndOfTrack = endOfTrack
+                    )
+                }
+            }
+            val completedId = extras.getString(NoctyPlaybackService.EXTRA_MIX_COMPLETED_TRACK_ID)
+            val mixActive = extras.getBoolean(NoctyPlaybackService.EXTRA_MIX_ACTIVE, false)
+            if (!completedId.isNullOrBlank()) {
+                val target = _state.value.mixingNextTrack?.takeIf { it.id == completedId }
+                    ?: _state.value.queue.firstOrNull { it.id == completedId }
+                if (target != null) {
+                    val resolvedTrack = if (!precuedNextStreamUrl.isNullOrBlank() && !target.isLocalAudio) {
+                        target.copy(streamUrl = precuedNextStreamUrl)
+                    } else target
+                    resetDeckPlanning()
+                    _state.update {
+                        it.copy(
+                            currentTrack = resolvedTrack,
+                            isMixing = false,
+                            mixingNextTrack = null,
+                            positionMs = 0L,
+                            durationMs = resolvedTrack.durationMs,
+                            isBuffering = false,
+                            isResolvingStream = false,
+                            isConnecting = false,
+                            playbackError = null
+                        )
+                    }
+                    extractDynamicColors(resolvedTrack)
+                    NoctyOverlayStateBridge.update(resolvedTrack, true, 0L, resolvedTrack.durationMs)
+                    onPlaybackChangedCallback?.invoke(resolvedTrack, true, 0L)
+                } else {
+                    _state.update { it.copy(isMixing = false, mixingNextTrack = null) }
+                }
+            } else if (extras.containsKey(NoctyPlaybackService.EXTRA_MIX_ACTIVE)) {
+                _state.update {
+                    it.copy(
+                        isMixing = mixActive,
+                        mixingNextTrack = if (mixActive) it.mixingNextTrack else null
+                    )
+                }
+            }
+        }
+    }
 
     init {
         ensureConnected()
@@ -125,11 +199,13 @@ class NoctyPlayerManager(
                     isPlaying = isPlaying,
                     isConnecting = if (isPlaying) false else it.isConnecting,
                     isBuffering = if (isPlaying) false else it.isBuffering,
+                    relayStatusMessage = if (isPlaying) null else it.relayStatusMessage,
                     playbackError = if (isPlaying) null else it.playbackError
                 )
             }
             if (isPlaying) {
                 lastRetriedTrackId = null
+                relayRecoveryTrackId = null
                 startProgressLoop()
             } else {
                 stopProgressLoop()
@@ -149,23 +225,28 @@ class NoctyPlayerManager(
                 it.copy(
                     isBuffering = buffering,
                     isConnecting = if (playbackState == Player.STATE_READY) false else it.isConnecting,
+                    relayStatusMessage = if (playbackState == Player.STATE_READY) null else it.relayStatusMessage,
                     playbackError = if (playbackState == Player.STATE_READY) null else it.playbackError,
                     durationMs = duration
                 )
             }
             if (playbackState == Player.STATE_ENDED) {
+                if (_state.value.sleepTimerEndOfTrack) {
+                    _state.update { it.copy(sleepTimerEndOfTrack = false, sleepTimerRemainingSec = null) }
+                    return
+                }
                 handleTrackEnded()
             }
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            Log.e("NoctyAudio", "ExoPlayer onPlayerError code=${error.errorCodeName}: ${error.message}", error)
+            Log.w("NoctyAudio", "ExoPlayer onPlayerError code=${error.errorCodeName}: ${error.message}")
             NoctyMediaCache.evictCachedUrl(context, currentActiveUrl)
             val cur = _state.value
             val track = cur.currentTrack
             val controller = mediaController
 
-            // Auto-rotate seamlessly through collected fallback candidates (InnerTube -> Piped -> Invidious -> JioSaavn)
+            // Auto-rotate seamlessly through collected fallback candidates
             if (track != null && controller != null && activeCandidateIndex + 1 < activeCandidates.size) {
                 activeCandidateIndex += 1
                 val nextCand = activeCandidates[activeCandidateIndex]
@@ -184,14 +265,80 @@ class NoctyPlayerManager(
                         currentTrack = updatedTrack,
                         isBuffering = true,
                         isConnecting = true,
+                        relayStatusMessage = "Menghubungkan jalur audio...",
                         resolvedBitrateKbps = nextCand.bitrateKbps.takeIf { k -> k > 0 } ?: it.resolvedBitrateKbps,
                         streamCodecLabel = nextCand.codec.ifBlank { it.streamCodecLabel },
                         streamSampleRateHz = nextCand.sampleRateHz.takeIf { hz -> hz > 0 } ?: it.streamSampleRateHz,
                         playbackError = null
                     )
                 }
-                Log.w("NoctyAudio", "Auto-fallback to candidate #$activeCandidateIndex (${nextCand.sourceLabel}) for ${track.title}")
+                Log.i("NoctyAudio", "Auto-fallback to candidate #$activeCandidateIndex (${nextCand.sourceLabel}) for ${track.title}")
                 prepareAndPlayMediaItem(controller, updatedTrack, nextCand.url, cur.positionMs)
+                return
+            }
+
+            // Anti-403 Relay Recovery (Piped Kavin / Piped AdminForge / Invidious Nadeko with 5s timeout per host)
+            if (track != null && controller != null && relayRecoveryTrackId != track.id) {
+                relayRecoveryTrackId = track.id
+                _state.update {
+                    it.copy(
+                        isBuffering = true,
+                        isConnecting = true,
+                        relayStatusMessage = "Menghubungkan jalur audio...",
+                        playbackError = null
+                    )
+                }
+                relayRecoveryJob?.cancel()
+                relayRecoveryJob = scope.launch {
+                    val relayCandidates = runCatching {
+                        musicCatalogApi.resolveAudioViaFallbackRelays(track, _state.value.audioQuality)
+                    }.getOrElse { emptyList() }
+                    val activeCtrl = mediaController
+                    if (relayCandidates.isNotEmpty() && activeCtrl != null && _state.value.currentTrack?.id == track.id) {
+                        activeCandidates = relayCandidates
+                        activeCandidateIndex = 0
+                        val best = relayCandidates.first()
+                        relayCandidates.forEach { cand ->
+                            NoctyStreamHeaderBridge.rememberForUrl(cand.url, cand.userAgent, cand.useBrowserReferer)
+                        }
+                        currentActiveUrl = best.url
+                        val updatedTrack = track.copy(
+                            streamUrl = if (track.isLocalAudio) track.streamUrl else best.url,
+                            durationMs = best.durationMs.takeIf { d -> d > 30_000L } ?: track.durationMs
+                        )
+                        _state.update {
+                            it.copy(
+                                currentTrack = updatedTrack,
+                                isBuffering = true,
+                                isConnecting = true,
+                                relayStatusMessage = "Menghubungkan jalur audio...",
+                                resolvedBitrateKbps = best.bitrateKbps,
+                                streamCodecLabel = best.codec,
+                                streamSampleRateHz = best.sampleRateHz,
+                                playbackError = null
+                            )
+                        }
+                        prepareAndPlayMediaItem(activeCtrl, updatedTrack, best.url, cur.positionMs)
+                        return@launch
+                    }
+
+                    if (lastRetriedTrackId != track.id && activeCtrl != null) {
+                        lastRetriedTrackId = track.id
+                        musicCatalogApi.evictStreamCacheForTrack(track.id)
+                        resolveAndPlayInternal(activeCtrl, track.copy(streamUrl = null), cur.queue, cur.positionMs)
+                    } else {
+                        _state.update {
+                            it.copy(
+                                isBuffering = false,
+                                isResolvingStream = false,
+                                isConnecting = false,
+                                isPlaying = false,
+                                relayStatusMessage = null,
+                                playbackError = "Menghubungkan jalur audio — Ketuk untuk coba lagi"
+                            )
+                        }
+                    }
+                }
                 return
             }
 
@@ -207,7 +354,8 @@ class NoctyPlayerManager(
                     isResolvingStream = false,
                     isConnecting = false,
                     isPlaying = false,
-                    playbackError = "Gagal memuat audio (403/Unplayable) - Ketuk untuk coba lagi"
+                    relayStatusMessage = null,
+                    playbackError = "Menghubungkan jalur audio — Ketuk untuk coba lagi"
                 )
             }
         }
@@ -220,25 +368,40 @@ class NoctyPlayerManager(
     }
 
     private fun connectController() {
-        val token = SessionToken(context, ComponentName(context, NoctyPlaybackService::class.java))
-        val future = MediaController.Builder(context, token).buildAsync()
-        controllerFuture = future
-        future.addListener({
-            val controller = runCatching { future.get() }.getOrNull() ?: return@addListener
-            mediaController = controller
-            controller.addListener(playerListener)
-            applyPlaybackParametersToController(controller)
-            pendingResolveAndPlay?.let { (track, queue) ->
-                pendingResolveAndPlay = null
-                resolveAndPlayInternal(controller, track, queue, startPositionAfterPrepareMs)
-            }
-        }, ContextCompat.getMainExecutor(context))
+        try {
+            val token = SessionToken(context, ComponentName(context, NoctyPlaybackService::class.java))
+            val future = MediaController.Builder(context, token)
+                .setListener(controllerListener)
+                .buildAsync()
+            controllerFuture = future
+            future.addListener({
+                val controller = runCatching { future.get() }.getOrNull()
+                if (controller == null) {
+                    controllerFuture = null
+                    return@addListener
+                }
+                mediaController = controller
+                controller.addListener(playerListener)
+                applyPlaybackParametersToController(controller)
+                pendingResolveAndPlay?.let { (track, queue) ->
+                    pendingResolveAndPlay = null
+                    resolveAndPlayInternal(controller, track, queue, startPositionAfterPrepareMs)
+                }
+            }, ContextCompat.getMainExecutor(context))
+        } catch (e: Throwable) {
+            e.printStackTrace()
+            controllerFuture = null
+        }
     }
 
     fun playTrack(track: Track, queue: List<Track>, startPositionMs: Long = 0L) {
         val effectiveQueue = if (queue.any { it.id == track.id }) queue else listOf(track) + queue
+        cancelActiveTransition()
+        resetDeckPlanning()
         startPositionAfterPrepareMs = startPositionMs.coerceAtLeast(0L)
         lastRetriedTrackId = null
+        relayRecoveryTrackId = null
+        relayRecoveryJob?.cancel()
         activeCandidates = emptyList()
         activeCandidateIndex = 0
         currentActiveUrl = null
@@ -250,12 +413,15 @@ class NoctyPlayerManager(
                 isBuffering = true,
                 isResolvingStream = true,
                 isConnecting = true,
+                relayStatusMessage = "Menghubungkan jalur audio...",
                 positionMs = startPositionAfterPrepareMs,
                 durationMs = track.durationMs,
                 mvCandidates = emptyList(),
                 activeMvIndex = 0,
                 isLoadingMv = false,
-                playbackError = null
+                playbackError = null,
+                isMixing = false,
+                mixingNextTrack = null
             )
         }
         extractDynamicColors(track)
@@ -307,18 +473,45 @@ class NoctyPlayerManager(
             }
 
             if (resolution == null) {
-                Log.w("NoctyAudio", "Stream resolution timed out after 12s for ${track.title}")
+                Log.w("NoctyAudio", "Stream resolution timed out for ${track.title}, trying backup relays")
+                val relayCandidates = runCatching {
+                    musicCatalogApi.resolveAudioViaFallbackRelays(track, _state.value.audioQuality)
+                }.getOrElse { emptyList() }
+                if (relayCandidates.isEmpty()) {
+                    _state.update {
+                        it.copy(
+                            isBuffering = false,
+                            isResolvingStream = false,
+                            isConnecting = false,
+                            isPlaying = false,
+                            activeStreamTier = null,
+                            isCurrentTrackCachedOffline = false,
+                            relayStatusMessage = null,
+                            playbackError = "Menghubungkan jalur audio — Ketuk untuk coba lagi"
+                        )
+                    }
+                    return@launch
+                }
+                activeCandidates = relayCandidates
+                activeCandidateIndex = 0
+                val firstRelay = relayCandidates.first()
+                relayCandidates.forEach { NoctyStreamHeaderBridge.rememberForUrl(it.url, it.userAgent, it.useBrowserReferer) }
+                currentActiveUrl = firstRelay.url
+                val updatedTrack = track.copy(streamUrl = firstRelay.url, durationMs = firstRelay.durationMs.takeIf { d -> d > 0L } ?: track.durationMs)
                 _state.update {
                     it.copy(
-                        isBuffering = false,
+                        currentTrack = updatedTrack,
                         isResolvingStream = false,
                         isConnecting = false,
-                        isPlaying = false,
-                        activeStreamTier = null,
-                        isCurrentTrackCachedOffline = false,
-                        playbackError = "Gagal memuat audio (403/Unplayable) - Ketuk untuk coba lagi"
+                        relayStatusMessage = null,
+                        durationMs = updatedTrack.durationMs,
+                        resolvedBitrateKbps = firstRelay.bitrateKbps,
+                        streamCodecLabel = firstRelay.codec,
+                        streamSampleRateHz = firstRelay.sampleRateHz,
+                        playbackError = null
                     )
                 }
+                prepareAndPlayMediaItem(controller, updatedTrack, firstRelay.url, startPositionMs)
                 return@launch
             }
 
@@ -345,6 +538,8 @@ class NoctyPlayerManager(
                         add(cand.copy(url = normalized))
                     }
                 }
+            }.ifEmpty {
+                musicCatalogApi.resolveAudioViaFallbackRelays(track, _state.value.audioQuality)
             }
 
             if (candidatePool.isEmpty()) {
@@ -357,7 +552,8 @@ class NoctyPlayerManager(
                         isPlaying = false,
                         activeStreamTier = null,
                         isCurrentTrackCachedOffline = false,
-                        playbackError = "Gagal memuat audio (403/Unplayable) - Ketuk untuk coba lagi"
+                        relayStatusMessage = null,
+                        playbackError = "Menghubungkan jalur audio — Ketuk untuk coba lagi"
                     )
                 }
                 return@launch
@@ -573,6 +769,16 @@ class NoctyPlayerManager(
         _state.update { it.copy(audioQuality = quality) }
     }
 
+    fun setTransitionConfig(mode: TransitionMode, gapless: Boolean, crossfadeSec: Int) {
+        _state.update {
+            it.copy(
+                transitionMode = mode,
+                gaplessPlayback = gapless,
+                crossfadeSeconds = crossfadeSec.coerceIn(1, 12)
+            )
+        }
+    }
+
     fun switchQualityAndReload(quality: AudioQuality) {
         val prev = _state.value.audioQuality
         _state.update { it.copy(audioQuality = quality) }
@@ -703,13 +909,16 @@ class NoctyPlayerManager(
     }
 
     fun pauseOnly() {
+        cancelActiveTransition()
         mediaController?.pause()
     }
 
     fun seekTo(positionMs: Long) {
+        cancelActiveTransition()
+        resetDeckPlanning()
         val clamped = positionMs.coerceAtLeast(0L)
         mediaController?.seekTo(clamped)
-        _state.update { it.copy(positionMs = clamped) }
+        _state.update { it.copy(positionMs = clamped, isMixing = false, mixingNextTrack = null) }
         val cur = _state.value
         onPlaybackChangedCallback?.invoke(cur.currentTrack, cur.isPlaying, clamped)
     }
@@ -756,15 +965,50 @@ class NoctyPlayerManager(
         }
     }
 
-    fun setSleepTimer(minutes: Int?) {
+    fun setSleepTimer(minutes: Int?, endOfTrack: Boolean = false) {
         sleepTimerJob?.cancel()
-        mediaController?.volume = 1.0f
-        if (minutes == null || minutes <= 0) {
-            _state.update { it.copy(sleepTimerRemainingSec = null) }
+        val controller = mediaController
+        controller?.volume = 1.0f
+
+        if (endOfTrack) {
+            _state.update { it.copy(sleepTimerRemainingSec = null, sleepTimerEndOfTrack = true) }
+            if (controller != null) {
+                val args = Bundle().apply {
+                    putInt(NoctyPlaybackService.EXTRA_DURATION_SEC, 0)
+                    putBoolean(NoctyPlaybackService.EXTRA_END_OF_TRACK, true)
+                }
+                controller.sendCustomCommand(
+                    SessionCommand(NoctyPlaybackService.ACTION_SET_SLEEP_TIMER, Bundle.EMPTY),
+                    args
+                )
+            }
             return
         }
+
+        if (minutes == null || minutes <= 0) {
+            _state.update { it.copy(sleepTimerRemainingSec = null, sleepTimerEndOfTrack = false) }
+            controller?.sendCustomCommand(
+                SessionCommand(NoctyPlaybackService.ACTION_CANCEL_SLEEP_TIMER, Bundle.EMPTY),
+                Bundle.EMPTY
+            )
+            return
+        }
+
         val totalSec = minutes * 60
-        _state.update { it.copy(sleepTimerRemainingSec = totalSec) }
+        _state.update { it.copy(sleepTimerRemainingSec = totalSec, sleepTimerEndOfTrack = false) }
+        if (controller != null) {
+            val args = Bundle().apply {
+                putInt(NoctyPlaybackService.EXTRA_DURATION_SEC, totalSec)
+                putBoolean(NoctyPlaybackService.EXTRA_END_OF_TRACK, false)
+            }
+            controller.sendCustomCommand(
+                SessionCommand(NoctyPlaybackService.ACTION_SET_SLEEP_TIMER, Bundle.EMPTY),
+                args
+            )
+            return
+        }
+
+        // Fallback local timer if MediaController is not connected yet
         sleepTimerJob = scope.launch {
             var remaining = totalSec
             while (remaining > 0 && isActive) {
@@ -778,8 +1022,152 @@ class NoctyPlayerManager(
             if (isActive && remaining <= 0) {
                 mediaController?.pause()
                 mediaController?.volume = 1.0f
-                _state.update { it.copy(sleepTimerRemainingSec = null) }
+                _state.update { it.copy(sleepTimerRemainingSec = null, sleepTimerEndOfTrack = false) }
             }
+        }
+    }
+
+    private fun resetDeckPlanning() {
+        precueJob?.cancel()
+        precueJob = null
+        plannedNextForTrackId = null
+        plannedNextTrack = null
+        precuedPairKey = null
+        precuedReadyPairKey = null
+        precuedNextStreamUrl = null
+        transitionStartedForPairKey = null
+    }
+
+    private fun cancelActiveTransition() {
+        if (_state.value.isMixing || transitionStartedForPairKey != null) {
+            mediaController?.sendCustomCommand(
+                SessionCommand(NoctyPlaybackService.ACTION_CANCEL_DECK_TRANSITION, Bundle.EMPTY),
+                Bundle.EMPTY
+            )
+            _state.update { it.copy(isMixing = false, mixingNextTrack = null) }
+        }
+    }
+
+    private fun resolvePlannedNextTrack(cur: PlaybackUiState): Track? {
+        val curTrack = cur.currentTrack ?: return null
+        if (cur.repeatMode == NoctyRepeatMode.ONE || cur.sleepTimerEndOfTrack) return null
+        if (plannedNextForTrackId == curTrack.id && plannedNextTrack != null) {
+            return plannedNextTrack
+        }
+        val queue = cur.queue
+        if (queue.size <= 1 && cur.repeatMode != NoctyRepeatMode.ALL) return null
+        val curIdx = queue.indexOfFirst { it.id == curTrack.id }
+        val nextTrack = if (cur.shuffleEnabled && queue.size > 1) {
+            queue.filter { it.id != curTrack.id }.randomOrNull()
+        } else {
+            val nextIdx = curIdx + 1
+            when {
+                nextIdx in queue.indices -> queue[nextIdx]
+                cur.repeatMode == NoctyRepeatMode.ALL && queue.isNotEmpty() -> queue.first()
+                else -> null
+            }
+        }
+        plannedNextForTrackId = curTrack.id
+        plannedNextTrack = nextTrack
+        return nextTrack
+    }
+
+    private fun precueNextTrackOnDeckB(curTrackId: String, nextTrack: Track) {
+        val pairKey = "$curTrackId->${nextTrack.id}"
+        precuedPairKey = pairKey
+        precueJob?.cancel()
+        precueJob = scope.launch {
+            val dlEntity = runCatching { localLibraryRepository?.getDownload(nextTrack.id) }.getOrNull()
+            val offlineUri = withContext(Dispatchers.IO) {
+                NoctyMediaCache.verifyOfflineUri(context, nextTrack, dlEntity)
+            }
+            val resolved = withTimeoutOrNull(10_000L) {
+                runCatching {
+                    musicCatalogApi.resolvePlayableAudioUrl(
+                        track = nextTrack,
+                        quality = _state.value.audioQuality,
+                        offlineUri = offlineUri
+                    )
+                }.getOrNull()
+            }
+            val streamUrl = normalizePlayableUrl(resolved?.url)
+                ?: normalizePlayableUrl(nextTrack.streamUrl)
+                ?: return@launch
+            resolved?.let {
+                NoctyStreamHeaderBridge.rememberForUrl(streamUrl, it.resolvedUserAgent, it.useBrowserReferer)
+            }
+            val controller = mediaController ?: return@launch
+            if (_state.value.currentTrack?.id != curTrackId) return@launch
+            val args = Bundle().apply {
+                putString(NoctyPlaybackService.EXTRA_NEXT_TRACK_ID, nextTrack.id)
+                putString(NoctyPlaybackService.EXTRA_NEXT_STREAM_URL, streamUrl)
+                putString(NoctyPlaybackService.EXTRA_NEXT_TITLE, nextTrack.title)
+                putString(NoctyPlaybackService.EXTRA_NEXT_ARTIST, nextTrack.artist)
+                putString(NoctyPlaybackService.EXTRA_NEXT_ALBUM, nextTrack.album)
+                normalizePlayableUrl(nextTrack.coverUrl)?.let {
+                    putString(NoctyPlaybackService.EXTRA_NEXT_COVER_URL, it)
+                }
+            }
+            controller.sendCustomCommand(
+                SessionCommand(NoctyPlaybackService.ACTION_PRECUE_DECK_B, Bundle.EMPTY),
+                args
+            )
+            precuedNextStreamUrl = streamUrl
+            precuedReadyPairKey = pairKey
+        }
+    }
+
+    private fun maybeAdvanceDualDeck(cur: PlaybackUiState, pos: Long, dur: Long) {
+        val curTrack = cur.currentTrack ?: return
+        if (cur.isMixing || dur <= 22_000L || pos <= 2_000L) return
+        val mode = when {
+            cur.transitionMode == TransitionMode.OFF && cur.gaplessPlayback -> TransitionMode.GAPLESS
+            else -> cur.transitionMode
+        }
+        val transitionLeadMs = when (mode) {
+            TransitionMode.OFF -> 0L
+            TransitionMode.GAPLESS -> 450L
+            TransitionMode.CROSSFADE -> cur.crossfadeSeconds.coerceIn(1, 12) * 1_000L
+            TransitionMode.AUTOMIX -> 12_000L
+            TransitionMode.CLUB_ECHO -> 6_000L
+        }
+        if (transitionLeadMs <= 0L) return
+        val precueLeadMs = transitionLeadMs + 5_000L
+        val remainingMs = (dur - pos).coerceAtLeast(0L)
+        if (remainingMs > precueLeadMs) return
+
+        val nextTrack = resolvePlannedNextTrack(cur) ?: return
+        val pairKey = "${curTrack.id}->${nextTrack.id}"
+
+        if (precuedPairKey != pairKey) {
+            precueNextTrackOnDeckB(curTrack.id, nextTrack)
+            return
+        }
+
+        if (precuedReadyPairKey == pairKey &&
+            remainingMs in 350L..transitionLeadMs &&
+            transitionStartedForPairKey != pairKey
+        ) {
+            transitionStartedForPairKey = pairKey
+            val streamUrl = precuedNextStreamUrl ?: return
+            val controller = mediaController ?: return
+            _state.update { it.copy(isMixing = true, mixingNextTrack = nextTrack) }
+            val args = Bundle().apply {
+                putString(NoctyPlaybackService.EXTRA_NEXT_TRACK_ID, nextTrack.id)
+                putString(NoctyPlaybackService.EXTRA_NEXT_STREAM_URL, streamUrl)
+                putString(NoctyPlaybackService.EXTRA_NEXT_TITLE, nextTrack.title)
+                putString(NoctyPlaybackService.EXTRA_NEXT_ARTIST, nextTrack.artist)
+                putString(NoctyPlaybackService.EXTRA_NEXT_ALBUM, nextTrack.album)
+                normalizePlayableUrl(nextTrack.coverUrl)?.let {
+                    putString(NoctyPlaybackService.EXTRA_NEXT_COVER_URL, it)
+                }
+                putString(NoctyPlaybackService.EXTRA_TRANSITION_MODE, mode.code)
+                putLong(NoctyPlaybackService.EXTRA_TRANSITION_DURATION_MS, transitionLeadMs)
+            }
+            controller.sendCustomCommand(
+                SessionCommand(NoctyPlaybackService.ACTION_START_DECK_TRANSITION, Bundle.EMPTY),
+                args
+            )
         }
     }
 
@@ -794,7 +1182,11 @@ class NoctyPlayerManager(
                         ?: _state.value.currentTrack?.durationMs
                         ?: 0L
                     _state.update { it.copy(positionMs = pos, durationMs = dur) }
-                    NoctyOverlayStateBridge.update(_state.value.currentTrack, controller.isPlaying, pos, dur)
+                    val cur = _state.value
+                    NoctyOverlayStateBridge.update(cur.currentTrack, controller.isPlaying, pos, dur)
+                    if (controller.isPlaying) {
+                        maybeAdvanceDualDeck(cur, pos, dur)
+                    }
                 }
                 delay(200L)
             }
@@ -833,13 +1225,18 @@ class NoctyPlayerManager(
                 } else null
 
                 if (bitmap != null) {
-                    val palette = Palette.from(bitmap).generate()
+                    val palette = Palette.from(bitmap)
+                        .maximumColorCount(24)
+                        .generate()
                     val dominant = palette.vibrantSwatch?.rgb
                         ?: palette.lightVibrantSwatch?.rgb
-                        ?: palette.dominantSwatch?.rgb
-                    val secondary = palette.mutedSwatch?.rgb
                         ?: palette.darkVibrantSwatch?.rgb
-                    val tertiary = palette.lightMutedSwatch?.rgb
+                        ?: palette.dominantSwatch?.rgb
+                    val secondary = palette.darkVibrantSwatch?.rgb
+                        ?: palette.mutedSwatch?.rgb
+                        ?: palette.lightVibrantSwatch?.rgb
+                    val tertiary = palette.lightVibrantSwatch?.rgb
+                        ?: palette.lightMutedSwatch?.rgb
                         ?: palette.darkMutedSwatch?.rgb
                     Triple(
                         dominant?.let { Color(it) } ?: track.accentColor,
@@ -866,7 +1263,9 @@ class NoctyPlayerManager(
         colorJob?.cancel()
         resolveJob?.cancel()
         mvResolveJob?.cancel()
+        relayRecoveryJob?.cancel()
         sleepTimerJob?.cancel()
+        precueJob?.cancel()
         mediaController?.removeListener(playerListener)
         controllerFuture?.let { MediaController.releaseFuture(it) }
         scope.cancel()

@@ -194,11 +194,21 @@ fun AtmosphericMeshGlow(
             y = size.height * (0.82f - cos(driftPhase * 0.9f) * motionAmp)
         )
 
-        val primaryAlpha = if (colors.isDark) 0.22f else 0.16f
-        val secondaryAlpha = if (colors.isDark) 0.14f else 0.10f
-        val tertiaryAlpha = if (colors.isDark) 0.10f else 0.08f
+        val primaryAlpha = if (colors.isDark) 0.28f else 0.20f
+        val secondaryAlpha = if (colors.isDark) 0.18f else 0.13f
+        val tertiaryAlpha = if (colors.isDark) 0.13f else 0.10f
 
+        // Dynamic palette ambient tint across full UI background
         if (animPrimary.alpha > 0.01f) {
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        animPrimary.copy(alpha = if (colors.isDark) 0.14f else 0.10f),
+                        (if (animSecondary.alpha > 0.01f) animSecondary else animPrimary).copy(alpha = if (colors.isDark) 0.08f else 0.05f),
+                        Color.Transparent
+                    )
+                )
+            )
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
@@ -1169,7 +1179,11 @@ fun FloatingMiniPlayer(
                         } else {
                             MaterialTheme.typography.bodyMedium
                         },
-                        color = if (!playbackError.isNullOrBlank()) Color(0xFFFF7A7A) else colors.textSecondary,
+                        color = if (!playbackError.isNullOrBlank()) {
+                            if (colors.isDark) Color.White.copy(alpha = 0.72f) else colors.textSecondary
+                        } else {
+                            colors.textSecondary
+                        },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -1196,7 +1210,11 @@ fun FloatingMiniPlayer(
                                 else -> Icons.Rounded.PlayArrow
                             },
                             contentDescription = if (isPlaying) "Pause" else "Play",
-                            tint = if (!playbackError.isNullOrBlank()) Color(0xFFFF7A7A) else colors.textPrimary,
+                            tint = if (!playbackError.isNullOrBlank()) {
+                                if (colors.isDark) Color.White.copy(alpha = 0.78f) else colors.textPrimary
+                            } else {
+                                colors.textPrimary
+                            },
                             modifier = Modifier.size(26.dp)
                         )
                     }

@@ -7,8 +7,12 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -20,6 +24,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -28,6 +33,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.LockOpen
@@ -47,15 +53,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -78,6 +88,9 @@ import com.example.ui.theme.NoctyThemeMode
 import com.example.ui.theme.PlusJakartaSansFontFamily
 import com.google.common.util.concurrent.ListenableFuture
 import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.HazeStyle
+import dev.chrisbanes.haze.HazeTint
+import dev.chrisbanes.haze.hazeEffect
 import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
@@ -133,6 +146,8 @@ class GlassLockScreenActivity : ComponentActivity() {
                         title = snapshot.track?.title ?: "NOCTY Ready",
                         artist = snapshot.track?.artist ?: "Putar musik di NOCTY",
                         coverUrl = snapshot.track?.coverUrl,
+                        currentLyricLine = snapshot.currentLyricLine,
+                        showLyrics = islandConfig.lockScreenLyricsEnabled,
                         isPlaying = snapshot.isPlaying,
                         positionMs = snapshot.positionMs,
                         durationMs = snapshot.durationMs.coerceAtLeast(1_000L),
@@ -166,6 +181,8 @@ private fun GlassLockScreenContent(
     title: String,
     artist: String,
     coverUrl: String?,
+    currentLyricLine: String?,
+    showLyrics: Boolean,
     isPlaying: Boolean,
     positionMs: Long,
     durationMs: Long,
@@ -295,35 +312,85 @@ private fun GlassLockScreenContent(
                 )
             }
 
-            if (style == LockScreenStyle.FULL_ART_LIVE) {
-                FullArtLiveNotificationCard(
-                    title = title,
-                    artist = artist,
-                    coverUrl = coverUrl,
-                    isPlaying = isPlaying,
-                    positionMs = positionMs,
-                    durationMs = durationMs,
-                    isLiked = isLiked,
-                    onTogglePlayPause = onTogglePlayPause,
-                    onSkipPrevious = onSkipPrevious,
-                    onSkipNext = onSkipNext,
-                    onToggleLike = onToggleLike,
-                    onSeekTo = onSeekTo
-                )
-            } else {
-                GlassFrostedLockScreenCard(
-                    title = title,
-                    artist = artist,
-                    coverUrl = coverUrl,
-                    isPlaying = isPlaying,
-                    positionMs = positionMs,
-                    durationMs = durationMs,
-                    hazeState = bgHaze,
-                    onTogglePlayPause = onTogglePlayPause,
-                    onSkipPrevious = onSkipPrevious,
-                    onSkipNext = onSkipNext,
-                    onSeekTo = onSeekTo
-                )
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (showLyrics && !currentLyricLine.isNullOrBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(20.dp))
+                            .hazeEffect(
+                                state = bgHaze,
+                                style = HazeStyle(
+                                    backgroundColor = Color(0x66121318),
+                                    tint = HazeTint(Color(0x55121318)),
+                                    blurRadius = 22.dp,
+                                    noiseFactor = 0.02f
+                                )
+                            )
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AnimatedContent(
+                            targetState = currentLyricLine,
+                            transitionSpec = { fadeIn() togetherWith fadeOut() },
+                            label = "lockScreenSyncedLyric"
+                        ) { lyric ->
+                            Text(
+                                text = lyric,
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontFamily = PlusJakartaSansFontFamily,
+                                    fontSize = 17.sp,
+                                    lineHeight = 22.sp,
+                                    shadow = Shadow(
+                                        color = Color.Black.copy(alpha = 0.65f),
+                                        offset = Offset(0f, 2f),
+                                        blurRadius = 10f
+                                    )
+                                ),
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                if (style == LockScreenStyle.FULL_ART_LIVE) {
+                    FullArtLiveNotificationCard(
+                        title = title,
+                        artist = artist,
+                        coverUrl = coverUrl,
+                        isPlaying = isPlaying,
+                        positionMs = positionMs,
+                        durationMs = durationMs,
+                        isLiked = isLiked,
+                        onTogglePlayPause = onTogglePlayPause,
+                        onSkipPrevious = onSkipPrevious,
+                        onSkipNext = onSkipNext,
+                        onToggleLike = onToggleLike,
+                        onSeekTo = onSeekTo
+                    )
+                } else {
+                    GlassFrostedLockScreenCard(
+                        title = title,
+                        artist = artist,
+                        coverUrl = coverUrl,
+                        isPlaying = isPlaying,
+                        positionMs = positionMs,
+                        durationMs = durationMs,
+                        hazeState = bgHaze,
+                        onTogglePlayPause = onTogglePlayPause,
+                        onSkipPrevious = onSkipPrevious,
+                        onSkipNext = onSkipNext,
+                        onSeekTo = onSeekTo
+                    )
+                }
             }
 
             Surface(

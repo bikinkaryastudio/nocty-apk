@@ -1,5 +1,8 @@
 package com.example.ui.theme
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -9,8 +12,10 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.dp
 
 private val NoctyDarkColorScheme = darkColorScheme(
@@ -126,6 +131,9 @@ fun NoctyTheme(
     themeMode: NoctyThemeMode = NoctyThemeMode.DARK,
     glassIntensity: Float = 1.0f,
     hapticsEnabled: Boolean = true,
+    dynamicPrimary: Color? = null,
+    dynamicSecondary: Color? = null,
+    dynamicTertiary: Color? = null,
     content: @Composable () -> Unit
 ) {
     val systemDark = isSystemInDarkTheme()
@@ -134,8 +142,76 @@ fun NoctyTheme(
         NoctyThemeMode.DARK -> true
         NoctyThemeMode.LIGHT -> false
     }
-    val tokens = if (useDark) DarkTokens else LightTokens
-    val colorScheme = if (useDark) NoctyDarkColorScheme else NoctyLightColorScheme
+
+    val targetPrimaryTint = dynamicPrimary?.takeIf { it.alpha > 0.05f }
+    val targetSecondaryTint = dynamicSecondary?.takeIf { it.alpha > 0.05f }
+    val targetTertiaryTint = dynamicTertiary?.takeIf { it.alpha > 0.05f }
+
+    val animCanvas by animateColorAsState(
+        targetValue = when {
+            targetPrimaryTint == null -> if (useDark) NoctyPalette.DarkCanvas else NoctyPalette.LightCanvas
+            useDark -> lerp(NoctyPalette.DarkCanvas, targetPrimaryTint, 0.14f)
+            else -> lerp(NoctyPalette.LightCanvas, targetPrimaryTint, 0.10f)
+        },
+        animationSpec = tween(durationMillis = 850, easing = FastOutSlowInEasing),
+        label = "dynamicThemeCanvas"
+    )
+    val animAccent by animateColorAsState(
+        targetValue = when {
+            targetPrimaryTint == null -> if (useDark) Color.White else Color(0xFF1C1C1E)
+            useDark -> lerp(Color.White, targetPrimaryTint, 0.35f)
+            else -> lerp(Color(0xFF1C1C1E), targetPrimaryTint, 0.45f)
+        },
+        animationSpec = tween(durationMillis = 850, easing = FastOutSlowInEasing),
+        label = "dynamicThemeAccent"
+    )
+    val animSecondary by animateColorAsState(
+        targetValue = when {
+            targetSecondaryTint == null -> if (useDark) Color(0xFF8E8E93) else Color(0xFF636366)
+            useDark -> lerp(Color(0xFF8E8E93), targetSecondaryTint, 0.45f)
+            else -> lerp(Color(0xFF636366), targetSecondaryTint, 0.45f)
+        },
+        animationSpec = tween(durationMillis = 850, easing = FastOutSlowInEasing),
+        label = "dynamicThemeSecondary"
+    )
+    val animTertiary by animateColorAsState(
+        targetValue = when {
+            targetTertiaryTint == null -> if (useDark) Color(0xFFE5E5EA) else Color(0xFF3A3A3C)
+            else -> targetTertiaryTint
+        },
+        animationSpec = tween(durationMillis = 850, easing = FastOutSlowInEasing),
+        label = "dynamicThemeTertiary"
+    )
+
+    val baseTokens = if (useDark) DarkTokens else LightTokens
+    val tintedGlassSurface = if (targetPrimaryTint != null) {
+        lerp(baseTokens.glassSurface, targetPrimaryTint, if (useDark) 0.08f else 0.06f)
+    } else {
+        baseTokens.glassSurface
+    }
+    val tokens = baseTokens.copy(
+        canvas = animCanvas,
+        glassSurface = tintedGlassSurface,
+        accent = animAccent
+    )
+
+    val colorScheme = if (useDark) {
+        NoctyDarkColorScheme.copy(
+            primary = animAccent,
+            secondary = animSecondary,
+            tertiary = animTertiary,
+            background = animCanvas,
+            surface = lerp(Color(0xFF121319), targetPrimaryTint ?: Color(0xFF121319), if (targetPrimaryTint != null) 0.14f else 0f)
+        )
+    } else {
+        NoctyLightColorScheme.copy(
+            primary = animAccent,
+            secondary = animSecondary,
+            tertiary = animTertiary,
+            background = animCanvas,
+            surface = lerp(Color(0xFFEFF2F9), targetPrimaryTint ?: Color(0xFFEFF2F9), if (targetPrimaryTint != null) 0.10f else 0f)
+        )
+    }
 
     CompositionLocalProvider(
         LocalNoctyColors provides tokens,

@@ -58,12 +58,22 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material3.Surface
+import androidx.compose.ui.text.font.FontWeight
 import com.example.data.local.LocalAudioScanner
 import com.example.data.model.ArtistProfileData
+import com.example.data.model.ConnectedMusicService
 import com.example.data.model.LibraryFilter
+import com.example.data.model.ServiceConnectionState
 import com.example.data.model.Track
 import com.example.data.model.UserPlaylist
 import com.example.i18n.LocalNoctyStrings
+import com.example.i18n.NoctyLanguage
 import com.example.ui.components.LiquidGlassSurface
 import com.example.ui.components.NoctyCoverArt
 import com.example.ui.theme.NoctyPalette
@@ -80,6 +90,9 @@ fun LibraryScreen(
     isScanningLocalAudio: Boolean = false,
     topOverlayPadding: Dp,
     bottomContentPadding: Dp,
+    spotifyConnection: ServiceConnectionState = ServiceConnectionState(ConnectedMusicService.SPOTIFY),
+    ytMusicConnection: ServiceConnectionState = ServiceConnectionState(ConnectedMusicService.YOUTUBE_MUSIC),
+    onOpenServiceImportSheet: (ConnectedMusicService?) -> Unit = {},
     onSelectFilter: (LibraryFilter) -> Unit,
     onCreatePlaylist: (String) -> Unit,
     onOpenStudio: () -> Unit = {},
@@ -91,6 +104,7 @@ fun LibraryScreen(
     modifier: Modifier = Modifier
 ) {
     val strings = LocalNoctyStrings.current
+    val isIndonesian = strings.language == NoctyLanguage.INDONESIAN
     val colors = NoctyTheme.colors
     val context = LocalContext.current
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
@@ -219,7 +233,52 @@ fun LibraryScreen(
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Quick Import Strip: Primary Link Importer + Spotify & YouTube Music
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                item {
+                    LibraryImportPillCard(
+                        icon = Icons.Rounded.Link,
+                        title = if (isIndonesian) "Impor via Link Playlist" else "Import Playlist Link",
+                        subtitle = if (isIndonesian) "Spotify / YT • Tanpa Login" else "Spotify / YT • No Login",
+                        accent = Color(0xFF40C8FF),
+                        connected = true,
+                        onClick = { onOpenServiceImportSheet(null) },
+                        testTag = "library_import_link"
+                    )
+                }
+                item {
+                    LibraryImportPillCard(
+                        icon = Icons.Rounded.GraphicEq,
+                        title = "Spotify",
+                        subtitle = if (spotifyConnection.isConnected) {
+                            "${spotifyConnection.playlists.size} playlist"
+                        } else if (isIndonesian) "Masuk / Link" else "Sign In / Link",
+                        accent = Color(0xFF1DB954),
+                        connected = spotifyConnection.isConnected,
+                        onClick = { onOpenServiceImportSheet(ConnectedMusicService.SPOTIFY) },
+                        testTag = "library_import_spotify"
+                    )
+                }
+                item {
+                    LibraryImportPillCard(
+                        icon = Icons.Rounded.Album,
+                        title = "YouTube Music",
+                        subtitle = if (ytMusicConnection.isConnected) {
+                            "${ytMusicConnection.playlists.size} playlist"
+                        } else if (isIndonesian) "Masuk / Link" else "Sign In / Link",
+                        accent = Color(0xFFFF3B5C),
+                        connected = ytMusicConnection.isConnected,
+                        onClick = { onOpenServiceImportSheet(ConnectedMusicService.YOUTUBE_MUSIC) },
+                        testTag = "library_import_ytmusic"
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(14.dp))
         }
 
         // Local Audio Quick Scan & Import Card when viewing Local Audio or All
@@ -558,3 +617,72 @@ fun ArtistProfileDialog(
         }
     }
 }
+
+@Composable
+private fun LibraryImportPillCard(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    accent: Color,
+    connected: Boolean,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    val colors = NoctyTheme.colors
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = Color(0xB8181A22),
+        border = BorderStroke(
+            0.9.dp,
+            if (connected) accent.copy(alpha = 0.55f) else colors.glassBorderMid
+        ),
+        modifier = Modifier
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick)
+            .testTag(testTag)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(9.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = title,
+                tint = accent,
+                modifier = Modifier.size(18.dp)
+            )
+            Column {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (connected) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = Color(0xFF34C759),
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
+                }
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+

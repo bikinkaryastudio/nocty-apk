@@ -172,6 +172,7 @@ import com.example.data.model.NoctyRepeatMode
 import com.example.data.model.NowPlayingViewMode
 import com.example.data.model.Track
 import com.example.data.model.TrackDownloadStatus
+import com.example.data.model.TransitionMode
 import com.example.data.model.UserPlaylist
 import com.example.i18n.LocalNoctyStrings
 import com.example.i18n.NoctyLanguage
@@ -208,6 +209,7 @@ fun NowPlayingSheet(
     downloadStatus: TrackDownloadStatus = TrackDownloadStatus.NONE,
     activeCritterId: String = "kapibara",
     dailyStreak: Int = 7,
+    crittersAnimationEnabled: Boolean = true,
     showDspModalInitial: Boolean = false,
     showQualityModalInitial: Boolean = false,
     onDismiss: () -> Unit,
@@ -220,7 +222,7 @@ fun NowPlayingSheet(
     onToggleFavorite: (Track) -> Unit,
     onDownloadOffline: (Track) -> Unit = {},
     onSelectTrackFromQueue: (Track) -> Unit,
-    onSetSleepTimer: (Int?) -> Unit,
+    onSetSleepTimer: (Int?, Boolean) -> Unit,
     onAdjustLyricOffset: (Long) -> Unit,
     onResetLyricOffset: () -> Unit = {},
     onApplyEqPreset: (EqPreset) -> Unit,
@@ -232,6 +234,8 @@ fun NowPlayingSheet(
     onApplyStudioPreset: (String) -> Unit = {},
     onSetLoudnessGain: (Int) -> Unit = {},
     onSetAudioQuality: (AudioQuality) -> Unit,
+    onSelectTransitionMode: (TransitionMode) -> Unit = {},
+    onCrossfadeSecondsChange: (Int) -> Unit = {},
     onSaveLyricWhisper: (String, String) -> Unit,
     onAddToPlaylist: (String, Track) -> Unit,
     onCreatePlaylistWithTrack: (String, Track) -> Unit,
@@ -301,6 +305,11 @@ fun NowPlayingSheet(
         // Full-Bleed Immersive Top Artwork Hero (Apple Music style fading smoothly into pure black)
         if (viewMode == NowPlayingViewMode.ARTWORK && isFullBleedArtwork) {
             val fadeBottom = if (colors.isDark) Color(0xFF000000) else colors.canvas
+            val mixCoverAlpha by animateFloatAsState(
+                targetValue = if (playbackState.isMixing && playbackState.mixingNextTrack != null) 0.58f else 0f,
+                animationSpec = tween(durationMillis = 1_400, easing = FastOutSlowInEasing),
+                label = "fullBleedMixDissolve"
+            )
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -319,6 +328,16 @@ fun NowPlayingSheet(
                     contentDescription = track.title,
                     modifier = Modifier.fillMaxSize()
                 )
+                val nextCoverUrl = playbackState.mixingNextTrack?.coverUrl
+                if (mixCoverAlpha > 0.01f && !nextCoverUrl.isNullOrBlank()) {
+                    NoctyCoverArt(
+                        coverUrl = nextCoverUrl,
+                        contentDescription = playbackState.mixingNextTrack?.title ?: track.title,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .alpha(mixCoverAlpha)
+                    )
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -476,6 +495,11 @@ fun NowPlayingSheet(
                                             verticalArrangement = Arrangement.Center,
                                             modifier = Modifier.fillMaxSize()
                                         ) {
+                                            val mixCardAlpha by animateFloatAsState(
+                                                targetValue = if (playbackState.isMixing && playbackState.mixingNextTrack != null) 0.65f else 0f,
+                                                animationSpec = tween(durationMillis = 1_400, easing = FastOutSlowInEasing),
+                                                label = "cardMixDissolve"
+                                            )
                                             Box(
                                                 modifier = Modifier
                                                     .fillMaxWidth(0.86f)
@@ -499,6 +523,16 @@ fun NowPlayingSheet(
                                                     contentDescription = track.title,
                                                     modifier = Modifier.fillMaxSize()
                                                 )
+                                                val nextCover = playbackState.mixingNextTrack?.coverUrl
+                                                if (mixCardAlpha > 0.01f && !nextCover.isNullOrBlank()) {
+                                                    NoctyCoverArt(
+                                                        coverUrl = nextCover,
+                                                        contentDescription = playbackState.mixingNextTrack?.title ?: track.title,
+                                                        modifier = Modifier
+                                                            .fillMaxSize()
+                                                            .alpha(mixCardAlpha)
+                                                    )
+                                                }
                                             }
                                             if (!lyricWhisper.isNullOrBlank()) {
                                                 Spacer(modifier = Modifier.height(10.dp))
@@ -567,8 +601,8 @@ fun NowPlayingSheet(
                                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
                                             NoctyCritterArtwork(
-                                                resId = poseRes,
-                                                isAnimatedWebp = isAnimatedWebp,
+                                                resId = if (crittersAnimationEnabled) poseRes else critterDef.previewRes,
+                                                isAnimatedWebp = crittersAnimationEnabled && isAnimatedWebp,
                                                 contentDescription = critterDef.name,
                                                 isDeluxeMythic = critterDef.pack == CritterPack.SECRET_DELUXE_3D,
                                                 size = 34.dp
@@ -759,22 +793,22 @@ fun NowPlayingSheet(
                                 Icon(
                                     imageVector = Icons.Rounded.Refresh,
                                     contentDescription = "Retry",
-                                    tint = Color(0xFFFF7A7A),
+                                    tint = Color.White.copy(alpha = 0.72f),
                                     modifier = Modifier.size(14.dp)
                                 )
                                 Text(
                                     text = playbackState.playbackError,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = Color(0xFFFF7A7A),
+                                    color = Color.White.copy(alpha = 0.72f),
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                        } else if (playbackState.isConnecting || playbackState.isResolvingStream) {
+                        } else if (playbackState.isConnecting || playbackState.isResolvingStream || !playbackState.relayStatusMessage.isNullOrBlank()) {
                             Text(
-                                text = strings.resolvingStreamLabel,
+                                text = playbackState.relayStatusMessage ?: strings.resolvingStreamLabel,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = colors.textSecondary,
+                                color = Color.White.copy(alpha = 0.72f),
                                 maxLines = 1
                             )
                         } else if (!activeLyricLine.isNullOrBlank()) {
@@ -869,7 +903,8 @@ fun NowPlayingSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 2.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     val displayedMs = if (isScrubbing) (scrubValue * safeDuration).toLong() else playbackState.positionMs
                     Text(
@@ -877,6 +912,76 @@ fun NowPlayingSheet(
                         style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                         color = colors.textSecondary
                     )
+
+                    val mixShimmerTransition = rememberInfiniteTransition(label = "mixBadgeShimmer")
+                    val mixGlowAlpha by mixShimmerTransition.animateFloat(
+                        initialValue = 0.45f,
+                        targetValue = 0.95f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(900, easing = FastOutSlowInEasing),
+                            repeatMode = RepeatMode.Reverse
+                        ),
+                        label = "mixGlowAlpha"
+                    )
+                    val qualityShortLabel = when (playbackState.audioQuality) {
+                        AudioQuality.STANDARD -> "AAC"
+                        AudioQuality.HIGH -> "320 kbps"
+                        AudioQuality.LOSSLESS -> "Lossless"
+                    }
+                    AnimatedContent(
+                        targetState = playbackState.isMixing,
+                        label = "qualityToMixingMorph"
+                    ) { mixingNow ->
+                        Surface(
+                            shape = CircleShape,
+                            color = if (mixingNow) {
+                                Color(0x440A84FF)
+                            } else {
+                                Color.White.copy(alpha = 0.11f)
+                            },
+                            border = BorderStroke(
+                                width = if (mixingNow) 1.dp else 0.8.dp,
+                                color = if (mixingNow) {
+                                    Color(0xFF40C8FF).copy(alpha = mixGlowAlpha)
+                                } else {
+                                    Color.White.copy(alpha = 0.22f)
+                                }
+                            ),
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable {
+                                    controlPanelInitialSection = 1
+                                    showControlPanelSheet = true
+                                }
+                                .testTag("now_playing_quality_mixing_pill")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                if (mixingNow) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.GraphicEq,
+                                        contentDescription = null,
+                                        tint = Color(0xFF8BE2FF),
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
+                                Text(
+                                    text = if (mixingNow) "Mixing" else qualityShortLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontWeight = if (mixingNow) FontWeight.Bold else FontWeight.SemiBold
+                                    ),
+                                    color = if (mixingNow) Color.White else colors.textPrimary,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+
                     Text(
                         text = formatDurationMs(safeDuration),
                         style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
@@ -1008,36 +1113,83 @@ fun NowPlayingSheet(
 
                 Spacer(modifier = Modifier.height(10.dp))
 
-                // Bottom Frosted Pill: `+ Nocty Studio` -> Opens Auvalys Control Panel Sheet
-                LiquidGlassSurface(
-                    shape = CircleShape,
-                    elevated = true,
-                    hazeState = sheetBgHaze,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .clickable {
-                            controlPanelInitialSection = 0
-                            showControlPanelSheet = true
-                        }
-                        .testTag("now_playing_studio_pill")
+                // Bottom Frosted Pills: `+ Nocty Studio` + Sleep Timer Capsule
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    LiquidGlassSurface(
+                        shape = CircleShape,
+                        elevated = true,
+                        hazeState = sheetBgHaze,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clickable {
+                                controlPanelInitialSection = 0
+                                showControlPanelSheet = true
+                            }
+                            .testTag("now_playing_studio_pill")
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = null,
-                            tint = colors.textPrimary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = strings.studioTitle,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.textPrimary
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = null,
+                                tint = colors.textPrimary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = strings.studioTitle,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.textPrimary
+                            )
+                        }
+                    }
+
+                    val timerActive = playbackState.sleepTimerRemainingSec != null || playbackState.sleepTimerEndOfTrack
+                    val timerLabel = when {
+                        playbackState.sleepTimerEndOfTrack -> if (strings.language == NoctyLanguage.INDONESIAN) "Akhir Lagu" else "End Track"
+                        playbackState.sleepTimerRemainingSec != null -> {
+                            val sec = playbackState.sleepTimerRemainingSec
+                            "${sec / 60}:${(sec % 60).toString().padStart(2, '0')}"
+                        }
+                        else -> if (strings.language == NoctyLanguage.INDONESIAN) "Timer" else "Timer"
+                    }
+                    LiquidGlassSurface(
+                        shape = CircleShape,
+                        elevated = timerActive,
+                        hazeState = sheetBgHaze,
+                        accentBorderColor = if (timerActive) playbackState.dominantColor.copy(alpha = 0.72f) else null,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clickable {
+                                controlPanelInitialSection = 2
+                                showControlPanelSheet = true
+                            }
+                            .testTag("now_playing_sleep_timer_pill")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Bedtime,
+                                contentDescription = strings.sleepTimerTitle,
+                                tint = if (timerActive) playbackState.dominantColor else colors.textSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = timerLabel,
+                                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                                fontWeight = if (timerActive) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (timerActive) colors.textPrimary else colors.textSecondary
+                            )
+                        }
                     }
                 }
             }
@@ -1063,7 +1215,10 @@ fun NowPlayingSheet(
             track = track,
             dspState = playbackState.dspState,
             currentQuality = playbackState.audioQuality,
+            currentTransitionMode = playbackState.transitionMode,
+            crossfadeSeconds = playbackState.crossfadeSeconds,
             sleepTimerRemainingSec = playbackState.sleepTimerRemainingSec,
+            sleepTimerEndOfTrack = playbackState.sleepTimerEndOfTrack,
             activeStreamTier = playbackState.activeStreamTier,
             mvCount = playbackState.mvCandidates.size,
             onDismiss = { showControlPanelSheet = false },
@@ -1076,6 +1231,8 @@ fun NowPlayingSheet(
             onApplyStudioPreset = onApplyStudioPreset,
             onSetLoudnessGain = onSetLoudnessGain,
             onSelectQuality = onSetAudioQuality,
+            onSelectTransitionMode = onSelectTransitionMode,
+            onCrossfadeSecondsChange = onCrossfadeSecondsChange,
             onSetSleepTimer = onSetSleepTimer,
             onOpenAmbientZen = {
                 showControlPanelSheet = false
@@ -1700,7 +1857,10 @@ fun ControlPanelGlassSheet(
     track: Track,
     dspState: AudioDspState,
     currentQuality: AudioQuality,
+    currentTransitionMode: TransitionMode = TransitionMode.AUTOMIX,
+    crossfadeSeconds: Int = 3,
     sleepTimerRemainingSec: Int?,
+    sleepTimerEndOfTrack: Boolean,
     activeStreamTier: AudioStreamTier?,
     mvCount: Int,
     onDismiss: () -> Unit,
@@ -1713,7 +1873,9 @@ fun ControlPanelGlassSheet(
     onApplyStudioPreset: (String) -> Unit,
     onSetLoudnessGain: (Int) -> Unit,
     onSelectQuality: (AudioQuality) -> Unit,
-    onSetSleepTimer: (Int?) -> Unit,
+    onSelectTransitionMode: (TransitionMode) -> Unit = {},
+    onCrossfadeSecondsChange: (Int) -> Unit = {},
+    onSetSleepTimer: (Int?, Boolean) -> Unit,
     onOpenAmbientZen: () -> Unit,
     onSwitchMvSource: () -> Unit,
     onOpenSlipNocty: () -> Unit,
@@ -2096,18 +2258,100 @@ fun ControlPanelGlassSheet(
                                 }
                             }
                         }
+
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = if (isIndo) "Mode Transisi DJ (Dual-Deck)" else "DJ Transition Mode (Dual-Deck)",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.textSecondary
+                        )
+                        TransitionMode.entries.forEach { mode ->
+                            val selected = mode == currentTransitionMode
+                            LiquidGlassSurface(
+                                shape = RoundedCornerShape(18.dp),
+                                elevated = selected,
+                                accentBorderColor = if (selected) Color(0xFF34C759).copy(alpha = 0.6f) else null,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSelectTransitionMode(mode) }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (isIndo) mode.labelId else mode.labelEn,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = colors.textPrimary
+                                        )
+                                        Text(
+                                            text = if (isIndo) mode.descId else mode.descEn,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.textSecondary
+                                        )
+                                    }
+                                    if (selected) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.CheckCircle,
+                                            contentDescription = null,
+                                            tint = Color(0xFF34C759),
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (currentTransitionMode == TransitionMode.CROSSFADE) {
+                            LiquidGlassSurface(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+                                Column(modifier = Modifier.padding(14.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = if (isIndo) "Durasi Crossfade" else "Crossfade Duration",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = colors.textPrimary
+                                        )
+                                        Text(
+                                            text = "${crossfadeSeconds}s",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                                            color = Color(0xFF34C759)
+                                        )
+                                    }
+                                    NoctyGlassSlider(
+                                        value = crossfadeSeconds.toFloat(),
+                                        onValueChange = { onCrossfadeSecondsChange(it.toInt().coerceIn(1, 12)) },
+                                        valueRange = 1f..12f,
+                                        activeColor = Color(0xFF34C759)
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     else -> {
+                        var customMinutes by remember { mutableIntStateOf(25) }
                         Text(
                             text = strings.sleepTimerTitle,
                             style = MaterialTheme.typography.titleMedium,
                             color = colors.textPrimary
                         )
-                        if (sleepTimerRemainingSec != null) {
+                        if (sleepTimerEndOfTrack) {
+                            Text(
+                                text = if (isIndo) "Berhenti saat lagu ini selesai" else "Stops at the end of this track",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = colors.accent
+                            )
+                        } else if (sleepTimerRemainingSec != null) {
                             Text(
                                 text = "${sleepTimerRemainingSec / 60}m ${sleepTimerRemainingSec % 60}s",
-                                style = MaterialTheme.typography.headlineMedium,
+                                style = MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum"),
                                 color = colors.textPrimary
                             )
                         }
@@ -2120,19 +2364,73 @@ fun ControlPanelGlassSheet(
                                     selected = false,
                                     label = "$mins ${if (isIndo) "menit" else "min"}",
                                     onClick = {
-                                        onSetSleepTimer(mins)
+                                        onSetSleepTimer(mins, false)
                                         onDismiss()
                                     }
                                 )
                             }
+                            NoctyGlassChip(
+                                selected = sleepTimerEndOfTrack,
+                                label = if (isIndo) "Akhir Lagu" else "End of Track",
+                                onClick = {
+                                    onSetSleepTimer(null, true)
+                                    onDismiss()
+                                }
+                            )
                         }
-                        if (sleepTimerRemainingSec != null) {
+                        LiquidGlassSurface(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (isIndo) "Durasi Kustom" else "Custom Duration",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = colors.textSecondary
+                                    )
+                                    Text(
+                                        text = "$customMinutes ${if (isIndo) "menit" else "min"}",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                                        color = colors.textPrimary
+                                    )
+                                }
+                                NoctyGlassSlider(
+                                    value = customMinutes.toFloat(),
+                                    onValueChange = { customMinutes = it.toInt().coerceIn(5, 180) },
+                                    valueRange = 5f..180f,
+                                    activeColor = colors.accent
+                                )
+                                Button(
+                                    onClick = {
+                                        onSetSleepTimer(customMinutes, false)
+                                        onDismiss()
+                                    },
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("sleep_timer_custom_start")
+                                ) {
+                                    Text(
+                                        text = if (isIndo) "Atur Timer ($customMinutes Menit)" else "Start Timer ($customMinutes Min)",
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                        if (sleepTimerRemainingSec != null || sleepTimerEndOfTrack) {
                             TextButton(
                                 onClick = {
-                                    onSetSleepTimer(null)
+                                    onSetSleepTimer(null, false)
                                     onDismiss()
                                 },
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("sleep_timer_cancel_button")
                             ) {
                                 Text(strings.sleepTimerOff, color = NoctyPalette.ErrorRose)
                             }
