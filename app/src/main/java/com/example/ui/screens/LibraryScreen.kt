@@ -59,12 +59,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material3.Surface
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import com.example.R
 import com.example.data.local.LocalAudioScanner
 import com.example.data.model.ArtistProfileData
 import com.example.data.model.ConnectedMusicService
@@ -254,6 +258,7 @@ fun LibraryScreen(
                 item {
                     LibraryImportPillCard(
                         icon = Icons.Rounded.GraphicEq,
+                        iconResId = R.drawable.ic_spotify_squircle,
                         title = "Spotify",
                         subtitle = if (spotifyConnection.isConnected) {
                             "${spotifyConnection.playlists.size} playlist"
@@ -267,6 +272,7 @@ fun LibraryScreen(
                 item {
                     LibraryImportPillCard(
                         icon = Icons.Rounded.Album,
+                        iconResId = R.drawable.ic_yt_music_squircle,
                         title = "YouTube Music",
                         subtitle = if (ytMusicConnection.isConnected) {
                             "${ytMusicConnection.playlists.size} playlist"
@@ -621,6 +627,7 @@ fun ArtistProfileDialog(
 @Composable
 private fun LibraryImportPillCard(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
+    iconResId: Int? = null,
     title: String,
     subtitle: String,
     accent: Color,
@@ -644,14 +651,25 @@ private fun LibraryImportPillCard(
         Row(
             modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(9.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = title,
-                tint = accent,
-                modifier = Modifier.size(18.dp)
-            )
+            if (iconResId != null) {
+                Image(
+                    painter = painterResource(id = iconResId),
+                    contentDescription = title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(percent = 24))
+                )
+            } else {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = title,
+                    tint = accent,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
             Column {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

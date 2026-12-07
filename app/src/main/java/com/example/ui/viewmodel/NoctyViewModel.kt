@@ -213,6 +213,14 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
     private val _artistProfile = MutableStateFlow<ArtistProfileData?>(null)
     val artistProfile: StateFlow<ArtistProfileData?> = _artistProfile.asStateFlow()
 
+    // App Shortcut deep link route ("studio", "recap", "latest_playlist")
+    private val _pendingShortcutRoute = MutableStateFlow<String?>(null)
+    val pendingShortcutRoute: StateFlow<String?> = _pendingShortcutRoute.asStateFlow()
+
+    fun consumeShortcutRoute() {
+        _pendingShortcutRoute.value = null
+    }
+
     private val _artistLoading = MutableStateFlow(false)
     val artistLoading: StateFlow<Boolean> = _artistLoading.asStateFlow()
 
@@ -287,6 +295,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                         model = s.dynamicIslandModel,
                         material = s.dynamicIslandMaterial,
                         offsetX = s.dynamicIslandOffsetX,
+                        notifDurationMs = s.dynamicIslandNotifDuration.durationMs,
                         lockScreenStyle = s.lockScreenStyle,
                         lockScreenWidgetEnabled = s.lockScreenWidgetEnabled,
                         lockScreenLyricsEnabled = s.lockScreenLyricsEnabled
@@ -483,6 +492,12 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                 joinTwinRoom(code, nick)
             }
         }
+        if (uri != null && uri.scheme == "nocty" && uri.host == "shortcut") {
+            val route = uri.lastPathSegment?.trim()?.lowercase()
+            if (!route.isNullOrBlank()) {
+                _pendingShortcutRoute.value = route
+            }
+        }
         if (intent?.getBooleanExtra(NoctyPlaybackService.EXTRA_OPEN_NOW_PLAYING, false) == true &&
             playbackState.value.currentTrack != null
         ) {
@@ -656,16 +671,18 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun signInWithGoogle() {
+        val isIndo = settings.value.language == NoctyLanguage.INDONESIAN
         viewModelScope.launch {
             _authLoading.value = true
             _authError.value = null
             repository.signInWithGoogle()
-                .onFailure { err -> _authError.value = err.localizedMessage ?: "Google Sign-In gagal dimulai." }
+                .onFailure { err -> _authError.value = repository.mapAuthErrorMessage(err, isIndo) }
             _authLoading.value = false
         }
     }
 
     fun signInWithEmail(email: String, password: String) {
+        val isIndo = settings.value.language == NoctyLanguage.INDONESIAN
         viewModelScope.launch {
             _authLoading.value = true
             _authError.value = null
@@ -675,12 +692,13 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                     _authState.value = AuthState.Authenticated(profile)
                     refreshHomeFeed()
                 }
-                .onFailure { err -> _authError.value = err.localizedMessage ?: "Gagal masuk dengan email." }
+                .onFailure { err -> _authError.value = repository.mapAuthErrorMessage(err, isIndo) }
             _authLoading.value = false
         }
     }
 
     fun signUpWithEmail(email: String, password: String, displayName: String) {
+        val isIndo = settings.value.language == NoctyLanguage.INDONESIAN
         viewModelScope.launch {
             _authLoading.value = true
             _authError.value = null
@@ -690,7 +708,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                     _authState.value = AuthState.Authenticated(profile)
                     refreshHomeFeed()
                 }
-                .onFailure { err -> _authError.value = err.localizedMessage ?: "Gagal membuat akun." }
+                .onFailure { err -> _authError.value = repository.mapAuthErrorMessage(err, isIndo) }
             _authLoading.value = false
         }
     }
@@ -837,6 +855,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun triggerNotificationMorphPreview() {
         val isIndo = settings.value.language == NoctyLanguage.INDONESIAN
+        val durationMs = settings.value.dynamicIslandNotifDuration.durationMs
         NoctyOverlayStateBridge.pushIncomingNotification(
             sender = "Nocty Twin • @sena_nocty",
             message = if (isIndo) {
@@ -845,9 +864,11 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                 "Invited you to listen together & sent ❤️"
             }
         )
-        viewModelScope.launch {
-            delay(3_500L)
-            NoctyOverlayStateBridge.clearIncomingNotification()
+        if (durationMs != null) {
+            viewModelScope.launch {
+                delay(durationMs)
+                NoctyOverlayStateBridge.clearIncomingNotification()
+            }
         }
     }
 

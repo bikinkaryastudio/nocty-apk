@@ -373,11 +373,30 @@ data class DmFriendThread(
 
 enum class DynamicIslandModel(val code: String) {
     CAPSULE("capsule"),
+    SPECTRUM_CAPSULE("spectrum_capsule"),
+    COMPACT_MINIMAL("compact_minimal"),
+    MINI_LYRICS("mini_lyrics"),
     CONCAVE_NOTCH("concave_notch");
 
     companion object {
         fun fromCode(code: String?): DynamicIslandModel =
             entries.firstOrNull { it.code == code } ?: CAPSULE
+    }
+}
+
+enum class DynamicIslandNotifDuration(
+    val code: String,
+    val durationMs: Long?,
+    val labelId: String,
+    val labelEn: String
+) {
+    THREE_SEC("3s", 3_000L, "3 Detik", "3 Seconds"),
+    FIVE_SEC("5s", 5_000L, "5 Detik", "5 Seconds"),
+    PERSISTENT("persistent", null, "Tetap Terlihat", "Stay Visible");
+
+    companion object {
+        fun fromCode(code: String?): DynamicIslandNotifDuration =
+            entries.firstOrNull { it.code == code } ?: THREE_SEC
     }
 }
 
@@ -440,6 +459,7 @@ data class NoctySettingsState(
     val dynamicIslandModel: DynamicIslandModel = DynamicIslandModel.CAPSULE,
     val dynamicIslandMaterial: DynamicIslandMaterial = DynamicIslandMaterial.OLED_BLACK,
     val dynamicIslandOffsetX: Int = 0,
+    val dynamicIslandNotifDuration: DynamicIslandNotifDuration = DynamicIslandNotifDuration.THREE_SEC,
     val lockScreenWidgetEnabled: Boolean = true,
     val lockScreenLyricsEnabled: Boolean = true,
     val lockScreenStyle: LockScreenStyle = LockScreenStyle.GLASS_FROSTED,

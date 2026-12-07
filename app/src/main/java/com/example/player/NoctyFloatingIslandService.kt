@@ -73,6 +73,7 @@ data class NoctyIslandConfig(
     val model: DynamicIslandModel = DynamicIslandModel.CAPSULE,
     val material: DynamicIslandMaterial = DynamicIslandMaterial.OLED_BLACK,
     val offsetX: Int = 0,
+    val notifDurationMs: Long? = 3_000L,
     val lockScreenStyle: LockScreenStyle = LockScreenStyle.GLASS_FROSTED,
     val lockScreenWidgetEnabled: Boolean = true,
     val lockScreenLyricsEnabled: Boolean = true
@@ -850,11 +851,16 @@ class NoctyFloatingIslandService : Service() {
         if (notif.id != lastNotifId) {
             lastNotifId = notif.id
             autoRevertNotifRunnable?.let { mainHandler.removeCallbacks(it) }
-            val revertRunnable = Runnable {
-                NoctyOverlayStateBridge.clearIncomingNotification(notif.id)
+            val delayMs = NoctyOverlayStateBridge.islandConfig.value.notifDurationMs
+            if (delayMs != null) {
+                val revertRunnable = Runnable {
+                    NoctyOverlayStateBridge.clearIncomingNotification(notif.id)
+                }
+                autoRevertNotifRunnable = revertRunnable
+                mainHandler.postDelayed(revertRunnable, delayMs)
+            } else {
+                autoRevertNotifRunnable = null
             }
-            autoRevertNotifRunnable = revertRunnable
-            mainHandler.postDelayed(revertRunnable, NOTIF_AUTO_REVERT_MS)
         }
     }
 

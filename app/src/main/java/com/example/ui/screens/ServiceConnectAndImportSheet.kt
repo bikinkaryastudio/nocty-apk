@@ -6,6 +6,7 @@ import android.net.Uri
 import androidx.browser.customtabs.CustomTabColorSchemeParams
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -59,13 +60,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import com.example.R
 import com.example.data.model.ConnectedMusicService
 import com.example.data.model.PlaylistImportProgress
 import com.example.data.model.ServiceConnectionState
@@ -157,24 +161,20 @@ private fun ServiceMiniGlassCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(30.dp)
-                        .clip(CircleShape)
-                        .background(accentColor.copy(alpha = 0.22f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (service == ConnectedMusicService.SPOTIFY) {
-                            Icons.Rounded.GraphicEq
+                Image(
+                    painter = painterResource(
+                        id = if (service == ConnectedMusicService.SPOTIFY) {
+                            R.drawable.ic_spotify_squircle
                         } else {
-                            Icons.Rounded.Album
-                        },
-                        contentDescription = service.title,
-                        tint = accentColor,
-                        modifier = Modifier.size(17.dp)
-                    )
-                }
+                            R.drawable.ic_yt_music_squircle
+                        }
+                    ),
+                    contentDescription = service.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(percent = 24))
+                )
                 if (state.isConnected) {
                     Icon(
                         imageVector = Icons.Rounded.CheckCircle,
@@ -374,6 +374,16 @@ fun ServiceImportBottomSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val clipboard = LocalClipboardManager.current
     var linkDraft by remember { mutableStateOf("") }
+    val detectedService = remember(linkDraft, initialService) {
+        val lower = linkDraft.lowercase()
+        when {
+            lower.contains("open.spotify.com") || lower.contains("spotify.link") || lower.contains("spotify:") ->
+                ConnectedMusicService.SPOTIFY
+            lower.contains("music.youtube.com") || lower.contains("youtube.com") || lower.contains("youtu.be") ->
+                ConnectedMusicService.YOUTUBE_MUSIC
+            else -> initialService
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = {
@@ -398,13 +408,37 @@ fun ServiceImportBottomSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.weight(1f)
-                )
+                ) {
+                    if (detectedService != null) {
+                        Image(
+                            painter = painterResource(
+                                id = if (detectedService == ConnectedMusicService.SPOTIFY) {
+                                    R.drawable.ic_spotify_squircle
+                                } else {
+                                    R.drawable.ic_yt_music_squircle
+                                }
+                            ),
+                            contentDescription = detectedService.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(percent = 24))
+                                .testTag("import_detected_service_squircle")
+                        )
+                    }
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 IconButton(onClick = {
                     onClearProgress()
                     onDismiss()
@@ -430,10 +464,27 @@ fun ServiceImportBottomSheet(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Icon(Icons.Rounded.Link, contentDescription = null, tint = Color(0xFF40C8FF), modifier = Modifier.size(18.dp))
+                            if (detectedService != null) {
+                                Image(
+                                    painter = painterResource(
+                                        id = if (detectedService == ConnectedMusicService.SPOTIFY) {
+                                            R.drawable.ic_spotify_squircle
+                                        } else {
+                                            R.drawable.ic_yt_music_squircle
+                                        }
+                                    ),
+                                    contentDescription = detectedService.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(26.dp)
+                                        .clip(RoundedCornerShape(percent = 24))
+                                )
+                            } else {
+                                Icon(Icons.Rounded.Link, contentDescription = null, tint = Color(0xFF40C8FF), modifier = Modifier.size(18.dp))
+                            }
                             Text(
                                 text = if (isIndo) "Impor via Link Playlist (Tanpa Login)" else "Import via Playlist Link (No Login)",
                                 style = MaterialTheme.typography.titleSmall,

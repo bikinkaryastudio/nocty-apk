@@ -3,4 +3,10 @@
     <string name="notification_channel_name">NOCTY Playback</string>
     <string name="notification_channel_description">Media playback controls for NOCTY</string>
     <string name="accessibility_island_description">Menampilkan kapsul Dynamic Island NOCTY di status bar &amp; menyatukan notifikasi masuk dengan pemutar musik.</string>
+    <string name="shortcut_studio_short">Nocty Studio</string>
+    <string name="shortcut_studio_long">Buka Nocty Studio</string>
+    <string name="shortcut_recap_short">Recap</string>
+    <string name="shortcut_recap_long">Buka Nocty Recap</string>
+    <string name="shortcut_latest_playlist_short">Latest Playlist</string>
+    <string name="shortcut_latest_playlist_long">Putar Latest Playlist</string>
 </resources>

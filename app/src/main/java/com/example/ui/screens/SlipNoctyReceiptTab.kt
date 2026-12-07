@@ -136,9 +136,9 @@ enum class SlipTemplateId(
         labelId = "Meja Kerja",
         labelEn = "Work Desk",
         drawableRes = R.drawable.slip_template_desk,
-        leftFrac = 0.228f,
+        leftFrac = 0.238f,
         topFrac = 0.338f,
-        widthFrac = 0.525f,
+        widthFrac = 0.505f,
         heightFrac = 0.365f,
         rotationDeg = 4.6f
     ),
@@ -146,9 +146,9 @@ enum class SlipTemplateId(
         labelId = "Piknik Gingham",
         labelEn = "Gingham Picnic",
         drawableRes = R.drawable.slip_template_picnic,
-        leftFrac = 0.195f,
+        leftFrac = 0.215f,
         topFrac = 0.312f,
-        widthFrac = 0.610f,
+        widthFrac = 0.575f,
         heightFrac = 0.452f,
         rotationDeg = -1.2f
     ),
@@ -156,9 +156,9 @@ enum class SlipTemplateId(
         labelId = "Padang Rumput",
         labelEn = "Meadow",
         drawableRes = R.drawable.slip_template_meadow,
-        leftFrac = 0.235f,
+        leftFrac = 0.242f,
         topFrac = 0.206f,
-        widthFrac = 0.485f,
+        widthFrac = 0.475f,
         heightFrac = 0.542f,
         rotationDeg = -0.3f
     )
@@ -249,13 +249,15 @@ fun SlipNoctyReceiptTab(
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         // 1. Live 9:16 Interactive Story Card Preview
         item {
             Box(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp),
                 contentAlignment = Alignment.Center
             ) {
                 AnimatedContent(
@@ -355,7 +357,7 @@ fun SlipNoctyReceiptTab(
                                         .clip(shape)
                                         .border(
                                             width = if (isSelected) 2.5.dp else 1.dp,
-                                            color = if (isSelected) Color.White else colors.glassBorderMid,
+                                            color = if (isSelected) Color(0xFF34C759) else colors.glassBorderMid,
                                             shape = shape
                                         )
                                 ) {
@@ -453,8 +455,8 @@ fun SlipNoctyReceiptTab(
                             enabled = !exporting,
                             shape = CircleShape,
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = Color.White,
-                                contentColor = Color(0xFF111215)
+                                containerColor = colors.accent,
+                                contentColor = colors.onAccent
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -463,7 +465,7 @@ fun SlipNoctyReceiptTab(
                         ) {
                             if (exporting) {
                                 CircularProgressIndicator(
-                                    color = Color(0xFF111215),
+                                    color = colors.onAccent,
                                     strokeWidth = 2.dp,
                                     modifier = Modifier.size(18.dp)
                                 )
@@ -597,6 +599,7 @@ private fun SlipNoctyStoryPreviewCard(
             modifier = Modifier
                 .padding(start = boxX, top = boxY)
                 .size(width = boxW, height = boxH)
+                .padding(horizontal = 3.dp)
                 .graphicsLayer {
                     rotationZ = template.rotationDeg
                 }

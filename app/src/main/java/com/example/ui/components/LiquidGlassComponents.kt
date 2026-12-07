@@ -1,11 +1,14 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDp
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -13,6 +16,12 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -96,7 +105,10 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.TextUnitType
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.example.R
 import com.example.data.model.DynamicIslandMaterial
@@ -439,6 +451,7 @@ fun DynamicIslandWidget(
     model: DynamicIslandModel = DynamicIslandModel.CAPSULE,
     material: DynamicIslandMaterial = DynamicIslandMaterial.OLED_BLACK,
     offsetX: Int = 0,
+    currentLyricLine: String? = null,
     incomingNotification: NoctyIncomingNotification? = null,
     onDismissNotification: () -> Unit = {}
 ) {
@@ -451,18 +464,33 @@ fun DynamicIslandWidget(
     val progress = (positionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
     val hasNotif = incomingNotification != null
 
-    val targetCorner by animateDpAsState(
-        targetValue = when {
-            model == DynamicIslandModel.CONCAVE_NOTCH -> 24.dp
-            expanded || hasNotif -> 36.dp
-            else -> 99.dp
-        },
-        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessLow),
+    val stageKey = when {
+        hasNotif -> "notif"
+        expanded -> "expanded"
+        else -> "compact"
+    }
+
+    val morphTransition = updateTransition(targetState = stageKey, label = "dynamicIslandMorph")
+    val targetCorner by morphTransition.animateDp(
+        transitionSpec = { spring(dampingRatio = 0.82f, stiffness = 360f) },
         label = "islandCorner"
-    )
-    val shape: Shape = if (model == DynamicIslandModel.CONCAVE_NOTCH && !expanded) {
+    ) { stage ->
+        when {
+            model == DynamicIslandModel.CONCAVE_NOTCH -> 24.dp
+            stage == "expanded" || stage == "notif" -> 34.dp
+            else -> 99.dp
+        }
+    }
+    val containerScale by morphTransition.animateFloat(
+        transitionSpec = { spring(dampingRatio = 0.82f, stiffness = 360f) },
+        label = "islandScale"
+    ) { stage ->
+        if (stage == "compact") 0.992f else 1.0f
+    }
+
+    val shape: Shape = if (model == DynamicIslandModel.CONCAVE_NOTCH && !expanded && !hasNotif) {
         ConcaveNotchShape(earRadiusDp = 16.dp, bottomRadiusDp = 24.dp)
-    } else if (model == DynamicIslandModel.CONCAVE_NOTCH && expanded) {
+    } else if (model == DynamicIslandModel.CONCAVE_NOTCH) {
         ConcaveNotchShape(earRadiusDp = 18.dp, bottomRadiusDp = 32.dp)
     } else {
         RoundedCornerShape(targetCorner)
@@ -488,20 +516,21 @@ fun DynamicIslandWidget(
         Modifier.background(bgColor)
     }
 
-    val stageKey = when {
-        hasNotif -> "notif"
-        expanded -> "expanded"
-        else -> "compact"
-    }
-
     Box(
         modifier = modifier
             .offset { IntOffset(offsetX, 0) }
+            .graphicsLayer {
+                scaleX = containerScale
+                scaleY = containerScale
+            }
+            .animateContentSize(
+                animationSpec = spring(dampingRatio = 0.82f, stiffness = 360f)
+            )
             .shadow(18.dp, shape, ambientColor = Color.Black.copy(alpha = 0.65f))
             .clip(shape)
             .then(glassModifier)
             .then(
-                if (model == DynamicIslandModel.CAPSULE) {
+                if (model != DynamicIslandModel.CONCAVE_NOTCH) {
                     Modifier.border(
                         width = 1.dp,
                         brush = Brush.verticalGradient(
@@ -550,7 +579,21 @@ fun DynamicIslandWidget(
             }
             .testTag("dynamic_island_widget")
     ) {
-        AnimatedContent(targetState = stageKey, label = "dynamicIslandStage") { stage ->
+        AnimatedContent(
+            targetState = stageKey,
+            transitionSpec = {
+                (fadeIn(tween(190)) + scaleIn(
+                    initialScale = 0.94f,
+                    animationSpec = spring(dampingRatio = 0.84f, stiffness = 380f)
+                )) togetherWith (fadeOut(tween(130)) + scaleOut(
+                    targetScale = 0.94f,
+                    animationSpec = tween(130)
+                )) using SizeTransform(clip = true) { _, _ ->
+                    spring(dampingRatio = 0.82f, stiffness = 360f)
+                }
+            },
+            label = "dynamicIslandStage"
+        ) { stage ->
             when (stage) {
                 "notif" -> {
                     val notif = incomingNotification
@@ -600,67 +643,151 @@ fun DynamicIslandWidget(
                 }
 
                 "compact" -> {
-                    val horizontalPad = if (model == DynamicIslandModel.CONCAVE_NOTCH) 24.dp else 12.dp
+                    val horizontalPad = when (model) {
+                        DynamicIslandModel.CONCAVE_NOTCH -> 24.dp
+                        DynamicIslandModel.COMPACT_MINIMAL -> 11.dp
+                        else -> 12.dp
+                    }
+                    val verticalPad = if (model == DynamicIslandModel.COMPACT_MINIMAL) 5.dp else 7.dp
                     Row(
-                        modifier = Modifier.padding(horizontal = horizontalPad, vertical = 7.dp),
+                        modifier = Modifier.padding(horizontal = horizontalPad, vertical = verticalPad),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(if (model == DynamicIslandModel.COMPACT_MINIMAL) 8.dp else 10.dp)
                     ) {
-                        if (isPlaying) {
-                            NoctyCoverArt(
-                                coverUrl = track.coverUrl,
-                                contentDescription = track.title,
-                                modifier = Modifier
-                                    .size(24.dp)
-                                    .clip(RoundedCornerShape(7.dp))
-                            )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
+                        when (model) {
+                            DynamicIslandModel.COMPACT_MINIMAL -> {
                                 Box(
                                     modifier = Modifier
-                                        .size(6.dp)
+                                        .size(7.dp)
                                         .clip(CircleShape)
-                                        .background(NoctyPalette.SuccessMint)
+                                        .background(if (isPlaying) NoctyPalette.SuccessMint else Color.White.copy(alpha = 0.45f))
+                                )
+                                IosEmojiText(
+                                    text = track.title,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color.White.copy(alpha = 0.90f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(min = 54.dp, max = 124.dp)
                                 )
                                 Text(
                                     text = formatDurationMs(positionMs),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = Color.White
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White.copy(alpha = 0.68f)
                                 )
                             }
-                            IosEmojiText(
-                                text = track.title,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = Color.White.copy(alpha = 0.88f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.width(84.dp)
-                            )
-                        } else {
-                            // Idle / Paused compact punch-hole pill
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.White.copy(alpha = 0.45f))
-                            )
-                            IosEmojiText(
-                                text = track.title,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = Color.White.copy(alpha = 0.78f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.width(102.dp)
-                            )
-                        }
 
-                        AnimatedAudioWaveform(
-                            isPlaying = isPlaying,
-                            barColor = if (isPlaying) dominantGlow else Color.White.copy(alpha = 0.35f),
-                            modifier = Modifier.size(width = 24.dp, height = 16.dp)
-                        )
+                            DynamicIslandModel.MINI_LYRICS -> {
+                                NoctyCoverArt(
+                                    coverUrl = track.coverUrl,
+                                    contentDescription = track.title,
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                )
+                                val lyricOrTrack = currentLyricLine
+                                    ?.trim()
+                                    ?.takeIf { it.isNotBlank() }
+                                    ?: "${track.title} • ${track.artist}"
+                                IosEmojiText(
+                                    text = lyricOrTrack,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color.White.copy(alpha = 0.92f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(min = 96.dp, max = 188.dp)
+                                )
+                                AnimatedAudioWaveform(
+                                    isPlaying = isPlaying,
+                                    barColor = if (isPlaying) dominantGlow else Color.White.copy(alpha = 0.35f),
+                                    modifier = Modifier.size(width = 18.dp, height = 14.dp)
+                                )
+                            }
+
+                            DynamicIslandModel.SPECTRUM_CAPSULE -> {
+                                NoctyCoverArt(
+                                    coverUrl = track.coverUrl,
+                                    contentDescription = track.title,
+                                    modifier = Modifier
+                                        .size(24.dp)
+                                        .clip(RoundedCornerShape(7.dp))
+                                )
+                                IosEmojiText(
+                                    text = track.title,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = Color.White.copy(alpha = 0.92f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(min = 64.dp, max = 104.dp)
+                                )
+                                AnimatedAudioWaveform(
+                                    isPlaying = isPlaying,
+                                    barColor = if (isPlaying) dominantGlow else Color.White.copy(alpha = 0.42f),
+                                    modifier = Modifier.size(width = 36.dp, height = 18.dp)
+                                )
+                                Text(
+                                    text = formatDurationMs(positionMs),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White.copy(alpha = 0.78f)
+                                )
+                            }
+
+                            else -> {
+                                if (isPlaying) {
+                                    NoctyCoverArt(
+                                        coverUrl = track.coverUrl,
+                                        contentDescription = track.title,
+                                        modifier = Modifier
+                                            .size(24.dp)
+                                            .clip(RoundedCornerShape(7.dp))
+                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(6.dp)
+                                                .clip(CircleShape)
+                                                .background(NoctyPalette.SuccessMint)
+                                        )
+                                        Text(
+                                            text = formatDurationMs(positionMs),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = Color.White
+                                        )
+                                    }
+                                    IosEmojiText(
+                                        text = track.title,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = Color.White.copy(alpha = 0.88f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(min = 64.dp, max = 104.dp)
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.White.copy(alpha = 0.45f))
+                                    )
+                                    IosEmojiText(
+                                        text = track.title,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = Color.White.copy(alpha = 0.78f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(min = 76.dp, max = 122.dp)
+                                    )
+                                }
+                                AnimatedAudioWaveform(
+                                    isPlaying = isPlaying,
+                                    barColor = if (isPlaying) dominantGlow else Color.White.copy(alpha = 0.35f),
+                                    modifier = Modifier.size(width = 24.dp, height = 16.dp)
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -1327,11 +1454,18 @@ fun NoctyGlassSwitch(
         animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
         label = "glassSwitchThumb"
     )
+    val colors = NoctyTheme.colors
     val trackAlpha by animateFloatAsState(
-        targetValue = if (checked) 0.88f else 0.14f,
+        targetValue = if (checked) 0.92f else if (colors.isDark) 0.14f else 1f,
         animationSpec = tween(180),
         label = "glassSwitchTrackAlpha"
     )
+    val uncheckedBg = if (colors.isDark) Color.White.copy(alpha = trackAlpha) else Color(0xFFE5E5EA)
+    val borderColor = when {
+        checked -> Color(0xFF34C759).copy(alpha = 0.55f)
+        colors.isDark -> Color.White.copy(alpha = 0.18f)
+        else -> Color(0xFFD1D1D6)
+    }
 
     Box(
         modifier = modifier
@@ -1341,11 +1475,11 @@ fun NoctyGlassSwitch(
             .clip(CircleShape)
             .background(
                 if (checked) Color(0xFF34C759).copy(alpha = trackAlpha)
-                else Color.White.copy(alpha = trackAlpha)
+                else uncheckedBg
             )
             .border(
                 width = 1.dp,
-                color = if (checked) Color.White.copy(alpha = 0.40f) else Color.White.copy(alpha = 0.18f),
+                color = borderColor,
                 shape = CircleShape
             )
             .clickable(enabled = enabled) {
@@ -1377,11 +1511,13 @@ fun NoctyGlassSlider(
     modifier: Modifier = Modifier,
     valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
     onValueChangeFinished: (() -> Unit)? = null,
-    activeColor: Color = Color.White,
+    activeColor: Color = Color.Unspecified,
     trackHeight: Dp = 4.dp,
     showThumb: Boolean = true,
     isCapsuleScrubber: Boolean = false
 ) {
+    val colors = NoctyTheme.colors
+    val resolvedActive = if (activeColor == Color.Unspecified) colors.accent else activeColor
     val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
     val fraction = ((value - valueRange.start) / span).coerceIn(0f, 1f)
     var isDragging by remember { mutableStateOf(false) }
@@ -1426,12 +1562,17 @@ fun NoctyGlassSlider(
         contentAlignment = Alignment.CenterStart
     ) {
         val maxW = maxWidth
+        val trackBg = if (colors.isDark) {
+            Color.White.copy(alpha = if (isCapsuleScrubber && isDragging) 0.24f else 0.16f)
+        } else {
+            Color.Black.copy(alpha = if (isCapsuleScrubber && isDragging) 0.20f else 0.12f)
+        }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(dynamicTrackHeight)
                 .clip(CircleShape)
-                .background(Color.White.copy(alpha = if (isCapsuleScrubber && isDragging) 0.24f else 0.16f))
+                .background(trackBg)
         ) {
             Box(
                 modifier = Modifier
@@ -1441,8 +1582,8 @@ fun NoctyGlassSlider(
                     .background(
                         Brush.horizontalGradient(
                             listOf(
-                                activeColor.copy(alpha = if (isCapsuleScrubber && isDragging) 1f else 0.85f),
-                                activeColor
+                                resolvedActive.copy(alpha = if (isCapsuleScrubber && isDragging) 1f else 0.85f),
+                                resolvedActive
                             )
                         )
                     )
@@ -1458,14 +1599,18 @@ fun NoctyGlassSlider(
                     .shadow(4.dp, CircleShape)
                     .clip(CircleShape)
                     .background(Color.White)
-                    .border(0.8.dp, Color.White.copy(alpha = 0.4f), CircleShape)
+                    .border(
+                        0.8.dp,
+                        if (colors.isDark) Color.White.copy(alpha = 0.4f) else Color.Black.copy(alpha = 0.18f),
+                        CircleShape
+                    )
             )
         }
     }
 }
 
 /**
- * Pure iOS 26 Frosted Liquid Glass Pill Chip (replaces Material FilterChip).
+ * Pure iOS 26 Frosted Liquid Glass Pill Chip with accessible Light Mode & Dark Mode contrast.
  */
 @Composable
 fun NoctyGlassChip(
@@ -1482,19 +1627,21 @@ fun NoctyGlassChip(
 
     val bg = when {
         selected && colors.isDark -> selectedAccent.copy(alpha = 0.92f)
-        selected && !colors.isDark -> selectedAccent
+        selected && !colors.isDark -> if (selectedAccent == Color.White) Color(0xFF1C1C1E) else selectedAccent
         colors.isDark -> Color(0xA61C1C1E)
-        else -> Color(0xCCFFFFFF)
+        else -> Color(0xFFE5E5EA)
     }
     val textColor = when {
-        selected && colors.isDark -> Color.Black
-        selected && !colors.isDark -> Color.White
-        else -> colors.textPrimary
+        selected && colors.isDark -> if (selectedAccent.luminance() > 0.55f) Color.Black else Color.White
+        selected && !colors.isDark -> if (bg.luminance() > 0.60f) Color(0xFF1C1C1E) else Color.White
+        colors.isDark -> Color.White
+        else -> Color(0xFF1C1C1E)
     }
-    val borderColor = if (selected) {
-        Color.White.copy(alpha = 0.45f)
-    } else {
-        colors.glassBorderMid
+    val borderColor = when {
+        selected && colors.isDark -> Color.White.copy(alpha = 0.45f)
+        selected && !colors.isDark -> bg.copy(alpha = 0.55f)
+        colors.isDark -> colors.glassBorderMid
+        else -> Color(0xFFD1D1D6)
     }
 
     Row(

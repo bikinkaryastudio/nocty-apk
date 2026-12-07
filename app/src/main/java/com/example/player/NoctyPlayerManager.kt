@@ -1132,7 +1132,7 @@ class NoctyPlayerManager(
             TransitionMode.CLUB_ECHO -> 6_000L
         }
         if (transitionLeadMs <= 0L) return
-        val precueLeadMs = transitionLeadMs + 5_000L
+        val precueLeadMs = maxOf(25_000L, transitionLeadMs + 5_000L)
         val remainingMs = (dur - pos).coerceAtLeast(0L)
         if (remainingMs > precueLeadMs) return
 

@@ -578,25 +578,21 @@ private fun SettingsIosInsetHomeList(
         item {
             IosSectionHeader("Dynamic Island & Layar Kunci")
             IosInsetGroupedContainer {
-                IosInsetGroupedToggleRow(
+                IosInsetGroupedNavRow(
                     icon = Icons.Outlined.Smartphone,
-                    title = if (isIndo) "Dynamic Island Mengambang" else "Floating Dynamic Island",
-                    checked = settings.floatingDynamicIslandEnabled && permSnapshot.overlayGranted,
-                    onCheckedChange = { enabled ->
-                        if (enabled && !permSnapshot.overlayGranted) {
-                            onSetFloatingDynamicIsland(true)
-                            PermissionCheckerHelper.openOverlayPermissionSettings(context)
-                        } else {
-                            onSetFloatingDynamicIsland(enabled)
-                        }
+                    title = "Dynamic Island",
+                    valueText = if (settings.floatingDynamicIslandEnabled && permSnapshot.overlayGranted) {
+                        if (isIndo) "Aktif" else "Active"
+                    } else {
+                        if (isIndo) "Nonaktif" else "Off"
                     },
-                    onRowLabelClick = { onSelectCategory(SettingsCategory.DYNAMIC_ISLAND_LOCK) },
+                    onClick = { onSelectCategory(SettingsCategory.DYNAMIC_ISLAND_LOCK) },
                     showDivider = true,
-                    testTag = "settings_toggle_island"
+                    testTag = "settings_row_dynamic_island"
                 )
                 IosInsetGroupedToggleRow(
                     icon = Icons.Outlined.PhonelinkLock,
-                    title = if (isIndo) "Pemutar Layar Kunci Liquid Glass" else "Liquid Glass Lock Player",
+                    title = if (isIndo) "Pemutar Layar Kunci" else "Lock Screen Player",
                     checked = settings.lockScreenWidgetEnabled && permSnapshot.notificationGranted,
                     onCheckedChange = { checked ->
                         if (checked && !permSnapshot.notificationGranted) {
@@ -618,7 +614,7 @@ private fun SettingsIosInsetHomeList(
                 )
                 IosInsetGroupedToggleRow(
                     icon = Icons.Outlined.Subtitles,
-                    title = if (isIndo) "Lirik di Layar Kunci" else "Lock Screen Synced Lyrics",
+                    title = if (isIndo) "Lirik di Layar Kunci" else "Lock Screen Lyrics",
                     checked = settings.lockScreenLyricsEnabled,
                     onCheckedChange = { checked ->
                         onUpdateSettings { it.copy(lockScreenLyricsEnabled = checked) }
@@ -691,16 +687,7 @@ private fun PermissionCenterSubPage(
         onRefreshPermissions()
     }
 
-    val pulseTransition = rememberInfiniteTransition(label = "permPulse")
-    val pulseScale by pulseTransition.animateFloat(
-        initialValue = 0.94f,
-        targetValue = 1.07f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1400, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "permPulseScale"
-    )
+    val pulseScale = 1f
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),

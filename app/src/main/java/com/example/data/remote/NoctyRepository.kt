@@ -28,6 +28,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import java.io.File
 
 data class HomeFeedData(
@@ -55,16 +56,21 @@ class NoctyRepository(
 
     suspend fun signInWithGoogle(): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            supabase.auth.signInWith(Google)
+            withTimeout(15_000L) {
+                supabase.auth.signInWith(Google, redirectUrl = "nocty://auth")
+            }
             preferencesRepository.setGuestActive(false)
         }
     }
 
     suspend fun signInWithEmail(email: String, password: String): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            supabase.auth.signInWith(Email) {
-                this.email = email.trim()
-                this.password = password
+            val cleanEmail = email.trim()
+            withTimeout(15_000L) {
+                supabase.auth.signInWith(Email) {
+                    this.email = cleanEmail
+                    this.password = password
+                }
             }
             preferencesRepository.setGuestActive(false)
         }
@@ -76,11 +82,32 @@ class NoctyRepository(
         displayName: String
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            supabase.auth.signUpWith(Email) {
-                this.email = email.trim()
-                this.password = password
+            val cleanEmail = email.trim()
+            try {
+                withTimeout(15_000L) {
+                    supabase.auth.signUpWith(Email) {
+                        this.email = cleanEmail
+                        this.password = password
+                    }
+                }
+            } catch (err: Throwable) {
+                val msg = err.message.orEmpty().lowercase()
+                val alreadyExists = msg.contains("user_already_exists") ||
+                    msg.contains("already registered") ||
+                    msg.contains("already exists") ||
+                    msg.contains("already_exists")
+                if (!alreadyExists) throw err
+                // Auto-attempt sign-in if the user already has an account with these credentials
+                withTimeout(15_000L) {
+                    supabase.auth.signInWith(Email) {
+                        this.email = cleanEmail
+                        this.password = password
+                    }
+                }
+                preferencesRepository.setGuestActive(false)
+                return@runCatching
             }
-            val cleanName = displayName.trim().ifBlank { email.substringBefore("@") }
+            val cleanName = displayName.trim().ifBlank { cleanEmail.substringBefore("@") }
             val cleanHandle = cleanName.lowercase().replace(Regex("[^a-z0-9_]"), "")
                 .ifBlank { "nocty_listener" }
             preferencesRepository.saveProfileOverrides(
@@ -91,6 +118,36 @@ class NoctyRepository(
                 moodTags = listOf("Tengah Malam", "Indie", "R&B")
             )
             preferencesRepository.setGuestActive(false)
+        }
+    }
+
+    fun mapAuthErrorMessage(err: Throwable, isIndo: Boolean): String {
+        val raw = (err.message ?: err.localizedMessage).orEmpty().lowercase()
+        return when {
+            err is kotlinx.coroutines.TimeoutCancellationException || raw.contains("timed out") || raw.contains("timeout") ->
+                if (isIndo) "Koneksi ke server melebihi batas waktu. Periksa internet lalu coba lagi."
+                else "Authentication timed out. Please check your connection and try again."
+            raw.contains("user_already_exists") || raw.contains("already registered") || raw.contains("already_exists") ->
+                if (isIndo) "Email sudah terdaftar. Silakan masuk dengan kata sandi akunmu."
+                else "This email is already registered. Please sign in with your password."
+            raw.contains("invalid_credentials") || raw.contains("invalid login credentials") || raw.contains("wrong password") ->
+                if (isIndo) "Email atau kata sandi tidak sesuai."
+                else "Incorrect email or password."
+            raw.contains("email_not_confirmed") || raw.contains("not confirmed") ->
+                if (isIndo) "Email belum dikonfirmasi. Cek kotak masuk email kamu terlebih dahulu."
+                else "Please confirm your email address via your inbox before signing in."
+            raw.contains("weak_password") || raw.contains("password should be") ->
+                if (isIndo) "Kata sandi terlalu lemah. Gunakan minimal 6 karakter."
+                else "Password is too weak. Use at least 6 characters."
+            raw.contains("rate_limit") || raw.contains("too many requests") || raw.contains("429") ->
+                if (isIndo) "Terlalu banyak percobaan. Tunggu sebentar sebelum mencoba lagi."
+                else "Too many attempts. Please wait a moment and try again."
+            raw.contains("network") || raw.contains("unable to resolve host") || raw.contains("connect") ->
+                if (isIndo) "Tidak ada koneksi internet ke server autentikasi."
+                else "Unable to reach authentication server. Check your internet connection."
+            else ->
+                if (isIndo) "Gagal terhubung ke akun. Silakan coba lagi atau gunakan Mode Tamu."
+                else "Could not complete sign-in. Please try again or continue as Guest."
         }
     }
 

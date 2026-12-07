@@ -144,7 +144,7 @@ fun ExploreScreen(
                             LiquidGlassSurface(
                                 shape = RoundedCornerShape(22.dp),
                                 elevated = selected,
-                                accentBorderColor = if (selected) Color.White else null,
+                                accentBorderColor = if (selected) colors.accent else null,
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(90.dp)
@@ -157,7 +157,7 @@ fun ExploreScreen(
                                         .background(
                                             Brush.linearGradient(
                                                 listOf(
-                                                    Color.White.copy(alpha = if (selected) 0.14f else 0.04f),
+                                                    colors.accent.copy(alpha = if (selected) 0.14f else 0.04f),
                                                     Color.Transparent
                                                 )
                                             )

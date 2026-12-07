@@ -236,7 +236,14 @@ interface NoctyStrings {
     val settingsAccessibilityActiveBadge: String
     val settingsIslandModelTitle: String
     val settingsIslandModelCapsule: String
+    val settingsIslandModelSpectrum: String
+    val settingsIslandModelMinimal: String
+    val settingsIslandModelLyrics: String
     val settingsIslandModelNotch: String
+    val settingsIslandNotifTitle: String
+    val settingsIslandNotif3s: String
+    val settingsIslandNotif5s: String
+    val settingsIslandNotifStay: String
     val settingsIslandMaterialTitle: String
     val settingsIslandMaterialOled: String
     val settingsIslandMaterialGlass: String
@@ -533,8 +540,15 @@ object IndonesianStrings : NoctyStrings {
     override val settingsAccessibilityEnableBtn = "Aktifkan Layanan Aksesibilitas"
     override val settingsAccessibilityActiveBadge = "Aksesibilitas Aktif"
     override val settingsIslandModelTitle = "Geometri Dynamic Island"
-    override val settingsIslandModelCapsule = "Model A • Kapsul Melayang"
-    override val settingsIslandModelNotch = "Model B • Notch Cekung Bezel"
+    override val settingsIslandModelCapsule = "Pil Klasik"
+    override val settingsIslandModelSpectrum = "Kapsul Spektrum"
+    override val settingsIslandModelMinimal = "Minimalis Compact"
+    override val settingsIslandModelLyrics = "Lirik Mini"
+    override val settingsIslandModelNotch = "Notch Cekung"
+    override val settingsIslandNotifTitle = "Notifikasi & Auto-Revert"
+    override val settingsIslandNotif3s = "3 Detik"
+    override val settingsIslandNotif5s = "5 Detik"
+    override val settingsIslandNotifStay = "Tetap Terlihat"
     override val settingsIslandMaterialTitle = "Material Kaca Island"
     override val settingsIslandMaterialOled = "Hitam OLED"
     override val settingsIslandMaterialGlass = "Liquid Glass Blur"
@@ -831,8 +845,8 @@ object EnglishStrings : NoctyStrings {
     override val settingsAccessibilityEnableBtn = "Enable Accessibility Service"
     override val settingsAccessibilityActiveBadge = "Accessibility Active"
     override val settingsIslandModelTitle = "Dynamic Island Geometry"
-    override val settingsIslandModelCapsule = "Model A • Floating Capsule"
-    override val settingsIslandModelNotch = "Model B • Concave Notch"
+    override val settingsIslandModelCapsule = "Classic Pill"
+    override val settingsIslandModelNotch = "Concave Notch"
     override val settingsIslandMaterialTitle = "Island Surface Material"
     override val settingsIslandMaterialOled = "OLED Black"
     override val settingsIslandMaterialGlass = "Liquid Glass Blur"
@@ -906,6 +920,13 @@ object EnglishStrings : NoctyStrings {
     override val settingsPermOverlayTitle = "Floating Dynamic Island Overlay"
     override val settingsPermOverlayDesc = "Shows real-time glass Dynamic Island capsule over other apps."
     override val lockScreenSwipeUnlock = "Swipe up to unlock"
+    override val settingsIslandModelSpectrum = "Spectrum Capsule"
+    override val settingsIslandModelMinimal = "Minimal Compact"
+    override val settingsIslandModelLyrics = "Mini Lyrics"
+    override val settingsIslandNotifTitle = "Notifications & Auto-Revert"
+    override val settingsIslandNotif3s = "3 Seconds"
+    override val settingsIslandNotif5s = "5 Seconds"
+    override val settingsIslandNotifStay = "Stay Visible"
 }
 
 fun stringsFor(language: NoctyLanguage): NoctyStrings =

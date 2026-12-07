@@ -57,6 +57,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -77,6 +78,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.AuthState
 import com.example.data.model.ConnectedMusicService
 import com.example.data.model.DynamicIslandModel
+import com.example.data.model.LibraryFilter
 import com.example.data.model.NoctyTab
 import com.example.data.model.TrackDownloadStatus
 import com.example.i18n.LocalNoctyStrings
@@ -217,6 +219,46 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
     var activeImportService by remember { mutableStateOf<ConnectedMusicService?>(null) }
     var showServiceImportSheet by remember { mutableStateOf(false) }
     var manageDialogService by remember { mutableStateOf<ConnectedMusicService?>(null) }
+    val pendingShortcutRoute by viewModel.pendingShortcutRoute.collectAsStateWithLifecycle()
+
+    LaunchedEffect(pendingShortcutRoute, authState, userPlaylists) {
+        val route = pendingShortcutRoute ?: return@LaunchedEffect
+        if (authState !is AuthState.Authenticated) return@LaunchedEffect
+        when (route) {
+            "studio" -> {
+                viewModel.closeSearch()
+                viewModel.closeNowPlaying()
+                showSettings = false
+                showRecap = false
+                studioInitialSection = null
+                showStudio = true
+                viewModel.consumeShortcutRoute()
+            }
+            "recap" -> {
+                viewModel.closeSearch()
+                viewModel.closeNowPlaying()
+                showSettings = false
+                showStudio = false
+                showRecap = true
+                viewModel.consumeShortcutRoute()
+            }
+            "latest_playlist" -> {
+                viewModel.closeSearch()
+                viewModel.closeNowPlaying()
+                showSettings = false
+                showStudio = false
+                showRecap = false
+                viewModel.setLibraryFilter(LibraryFilter.PLAYLISTS)
+                viewModel.selectTab(NoctyTab.LIBRARY)
+                val latestPlaylist = userPlaylists.lastOrNull { it.tracks.isNotEmpty() }
+                if (latestPlaylist != null) {
+                    viewModel.playTrack(latestPlaylist.tracks.first(), latestPlaylist.tracks)
+                }
+                viewModel.consumeShortcutRoute()
+            }
+            else -> viewModel.consumeShortcutRoute()
+        }
+    }
 
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -291,8 +333,8 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                 !showDmScreen
 
             val topOverlayPadding = when {
-                showDynamicIsland && settings.dynamicIslandModel == DynamicIslandModel.CONCAVE_NOTCH -> 60.dp
-                showDynamicIsland -> 54.dp
+                showDynamicIsland && settings.dynamicIslandModel == DynamicIslandModel.CONCAVE_NOTCH -> 68.dp
+                showDynamicIsland -> 64.dp
                 else -> 0.dp
             }
             val bottomPadding = if (showMiniPlayer) 182.dp else 108.dp
@@ -525,6 +567,13 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                             .widthIn(max = 480.dp)
                     ) {
                         currentTrack?.let { activeTrack ->
+                            val activeIslandLyric = remember(lyrics, playbackState.positionMs, lyricOffsetMs, activeTrack.id) {
+                                if (lyrics.isEmpty()) null
+                                else {
+                                    val effMs = playbackState.positionMs + lyricOffsetMs
+                                    lyrics.lastOrNull { it.timestampMs <= effMs }?.text
+                                }
+                            }
                             DynamicIslandWidget(
                                 track = activeTrack,
                                 isPlaying = playbackState.isPlaying,
@@ -534,6 +583,7 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                                 model = settings.dynamicIslandModel,
                                 material = settings.dynamicIslandMaterial,
                                 offsetX = settings.dynamicIslandOffsetX,
+                                currentLyricLine = activeIslandLyric,
                                 incomingNotification = incomingIslandNotification,
                                 onDismissNotification = viewModel::dismissNotificationMorph,
                                 onTogglePlayPause = viewModel::togglePlayPause,

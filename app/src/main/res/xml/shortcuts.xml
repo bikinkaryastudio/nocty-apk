@@ -1,0 +1,40 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="nocty_studio"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_studio"
+        android:shortcutShortLabel="@string/shortcut_studio_short"
+        android:shortcutLongLabel="@string/shortcut_studio_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.aistudio.nocty.xkqmvp"
+            android:targetClass="com.example.MainActivity"
+            android:data="nocty://shortcut/studio" />
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="nocty_recap"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_recap"
+        android:shortcutShortLabel="@string/shortcut_recap_short"
+        android:shortcutLongLabel="@string/shortcut_recap_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.aistudio.nocty.xkqmvp"
+            android:targetClass="com.example.MainActivity"
+            android:data="nocty://shortcut/recap" />
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="latest_playlist"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_playlist"
+        android:shortcutShortLabel="@string/shortcut_latest_playlist_short"
+        android:shortcutLongLabel="@string/shortcut_latest_playlist_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.aistudio.nocty.xkqmvp"
+            android:targetClass="com.example.MainActivity"
+            android:data="nocty://shortcut/latest_playlist" />
+    </shortcut>
+</shortcuts>

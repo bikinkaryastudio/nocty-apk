@@ -71,10 +71,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.Lyrics
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
+import androidx.compose.material.icons.outlined.Schedule
 import com.example.BuildConfig
 import com.example.data.local.LocalAudioScanner
 import com.example.data.model.DynamicIslandMaterial
 import com.example.data.model.DynamicIslandModel
+import com.example.data.model.DynamicIslandNotifDuration
 import com.example.data.model.LockScreenStyle
 import com.example.data.model.NoctySettingsState
 import com.example.data.model.Track
@@ -165,7 +172,7 @@ internal fun DynamicIslandLockSubPage(
             IosInsetGroupedContainer {
                 IosInsetGroupedToggleRow(
                     icon = Icons.Outlined.Smartphone,
-                    title = strings.settingsDynamicIslandOverlay,
+                    title = if (isIndo) "Aktifkan Dynamic Island" else "Enable Dynamic Island",
                     checked = settings.floatingDynamicIslandEnabled && hasOverlayPermission,
                     badgeText = if (hasOverlayPermission) strings.permStatusAllowedBadge else strings.permStatusNeededBadge,
                     badgeGranted = hasOverlayPermission,
@@ -177,115 +184,137 @@ internal fun DynamicIslandLockSubPage(
                             onSetFloatingDynamicIsland(enabled)
                         }
                     },
-                    showDivider = true
+                    showDivider = false,
+                    testTag = "settings_island_master_toggle"
                 )
+            }
+        }
 
+        item {
+            IosSectionHeader(if (isIndo) "Pilih Model Tampilan" else "Choose Display Model")
+            IosInsetGroupedContainer {
+                val modelItems = listOf(
+                    Triple(
+                        DynamicIslandModel.CAPSULE,
+                        strings.settingsIslandModelCapsule,
+                        if (isIndo) "Timer & judul lagu seimbang" else "Balanced timer & track title"
+                    ),
+                    Triple(
+                        DynamicIslandModel.SPECTRUM_CAPSULE,
+                        strings.settingsIslandModelSpectrum,
+                        if (isIndo) "Spektrum audio & cover menyala" else "Glowing cover & audio spectrum"
+                    ),
+                    Triple(
+                        DynamicIslandModel.COMPACT_MINIMAL,
+                        strings.settingsIslandModelMinimal,
+                        if (isIndo) "Kapsul ramping bebas gangguan" else "Slim distraction-free pill"
+                    ),
+                    Triple(
+                        DynamicIslandModel.MINI_LYRICS,
+                        strings.settingsIslandModelLyrics,
+                        if (isIndo) "Menampilkan lirik aktif di Island" else "Shows active synced lyrics"
+                    )
+                )
+                modelItems.forEachIndexed { idx, (islandModel, label, subtitle) ->
+                    val selected = settings.dynamicIslandModel == islandModel
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                onUpdateSettings { it.copy(dynamicIslandModel = islandModel) }
+                            }
+                            .testTag("settings_island_model_${islandModel.code}")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Icon(
+                                imageVector = when (islandModel) {
+                                    DynamicIslandModel.CAPSULE -> Icons.Outlined.Smartphone
+                                    DynamicIslandModel.SPECTRUM_CAPSULE -> Icons.Outlined.GraphicEq
+                                    DynamicIslandModel.COMPACT_MINIMAL -> Icons.Outlined.AutoAwesome
+                                    DynamicIslandModel.MINI_LYRICS -> Icons.Outlined.Lyrics
+                                    DynamicIslandModel.CONCAVE_NOTCH -> Icons.Outlined.Smartphone
+                                },
+                                contentDescription = null,
+                                tint = if (selected) Color(0xFF34C759) else colors.textSecondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Icon(
+                                imageVector = if (selected) Icons.Outlined.Check else Icons.Outlined.RadioButtonUnchecked,
+                                contentDescription = null,
+                                tint = if (selected) Color(0xFF34C759) else colors.textSecondary.copy(alpha = 0.45f),
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        if (idx != modelItems.lastIndex) {
+                            HorizontalDivider(
+                                thickness = 0.5.dp,
+                                color = colors.glassBorderMid.copy(alpha = 0.50f),
+                                modifier = Modifier.padding(start = 52.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            IosSectionHeader(strings.settingsIslandNotifTitle)
+            IosInsetGroupedContainer {
+                DynamicIslandNotifDuration.entries.forEachIndexed { idx, durationOpt ->
+                    val selected = settings.dynamicIslandNotifDuration == durationOpt
+                    IosInsetGroupedNavRow(
+                        icon = if (selected) Icons.Outlined.Check else Icons.Outlined.Schedule,
+                        title = if (isIndo) durationOpt.labelId else durationOpt.labelEn,
+                        valueText = if (selected) (if (isIndo) "Aktif" else "Active") else null,
+                        accentTint = if (selected) Color(0xFF34C759) else null,
+                        showChevron = false,
+                        showDivider = true,
+                        onClick = {
+                            onUpdateSettings { it.copy(dynamicIslandNotifDuration = durationOpt) }
+                        },
+                        testTag = "settings_island_notif_${durationOpt.code}"
+                    )
+                }
+                IosInsetGroupedNavRow(
+                    icon = Icons.Outlined.NotificationsActive,
+                    title = strings.settingsIslandTestNotifBtn,
+                    valueText = if (isIndo) "Pratinjau" else "Preview",
+                    onClick = onTestNotificationMorph,
+                    showDivider = false,
+                    testTag = "settings_test_island_morph_btn"
+                )
+            }
+        }
+
+        item {
+            IosSectionHeader(strings.settingsIslandMaterialTitle)
+            IosInsetGroupedContainer {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text(strings.settingsIslandModelTitle, style = MaterialTheme.typography.labelLarge, color = colors.textSecondary)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        val isCapsule = settings.dynamicIslandModel == DynamicIslandModel.CAPSULE
-                        LiquidGlassSurface(
-                            shape = RoundedCornerShape(18.dp),
-                            elevated = isCapsule,
-                            accentBorderColor = if (isCapsule) Color(0xFF34C759) else null,
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable { onUpdateSettings { it.copy(dynamicIslandModel = DynamicIslandModel.CAPSULE) } }
-                                .testTag("settings_island_model_capsule")
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(34.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .width(82.dp)
-                                            .height(22.dp)
-                                            .clip(CircleShape)
-                                            .background(Color.Black)
-                                            .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(6.dp)
-                                                .clip(CircleShape)
-                                                .background(NoctyPalette.SuccessMint)
-                                        )
-                                    }
-                                }
-                                Text(
-                                    text = strings.settingsIslandModelCapsule,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-
-                        val isNotch = settings.dynamicIslandModel == DynamicIslandModel.CONCAVE_NOTCH
-                        LiquidGlassSurface(
-                            shape = RoundedCornerShape(18.dp),
-                            elevated = isNotch,
-                            accentBorderColor = if (isNotch) Color(0xFF34C759) else null,
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable { onUpdateSettings { it.copy(dynamicIslandModel = DynamicIslandModel.CONCAVE_NOTCH) } }
-                                .testTag("settings_island_model_notch")
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(34.dp),
-                                    contentAlignment = Alignment.TopCenter
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .width(96.dp)
-                                            .height(24.dp)
-                                            .clip(ConcaveNotchShape(earRadiusDp = 10.dp, bottomRadiusDp = 12.dp))
-                                            .background(Color.Black),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(6.dp)
-                                                .clip(CircleShape)
-                                                .background(Color.White)
-                                        )
-                                    }
-                                }
-                                Text(
-                                    text = strings.settingsIslandModelNotch,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-
-                    Text(strings.settingsIslandMaterialTitle, style = MaterialTheme.typography.labelLarge, color = colors.textSecondary)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         NoctyGlassChip(
                             selected = settings.dynamicIslandMaterial == DynamicIslandMaterial.OLED_BLACK,
@@ -313,8 +342,8 @@ internal fun DynamicIslandLockSubPage(
                             .fillMaxWidth()
                             .height(36.dp)
                             .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.06f))
-                            .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)
+                            .background(colors.pillBackground)
+                            .border(1.dp, colors.glassBorderMid, CircleShape)
                             .pointerInput(settings.dynamicIslandOffsetX) {
                                 detectHorizontalDragGestures { _, dragAmount ->
                                     val next = (settings.dynamicIslandOffsetX + dragAmount.roundToInt())
@@ -331,7 +360,7 @@ internal fun DynamicIslandLockSubPage(
                                 .height(20.dp)
                                 .clip(CircleShape)
                                 .background(Color.Black)
-                                .border(1.dp, Color.White.copy(alpha = 0.65f), CircleShape)
+                                .border(1.dp, colors.glassBorderTop, CircleShape)
                         )
                     }
 
@@ -358,18 +387,6 @@ internal fun DynamicIslandLockSubPage(
                             shape = CircleShape,
                             modifier = Modifier.weight(1f)
                         ) { Text("+4px") }
-                    }
-
-                    OutlinedButton(
-                        onClick = onTestNotificationMorph,
-                        shape = CircleShape,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("settings_test_island_morph_btn")
-                    ) {
-                        Icon(Icons.Outlined.NotificationsActive, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(strings.settingsIslandTestNotifBtn)
                     }
                 }
             }
@@ -438,7 +455,7 @@ internal fun DynamicIslandLockSubPage(
                             .clip(RoundedCornerShape(24.dp))
                             .border(
                                 width = if (isGlassLock) 2.dp else 1.dp,
-                                color = if (isGlassLock) Color(0xFF34C759) else Color.White.copy(alpha = 0.14f),
+                                color = if (isGlassLock) Color(0xFF34C759) else colors.glassBorderMid,
                                 shape = RoundedCornerShape(24.dp)
                             )
                             .clickable { onUpdateSettings { it.copy(lockScreenStyle = LockScreenStyle.GLASS_FROSTED) } }
@@ -469,7 +486,7 @@ internal fun DynamicIslandLockSubPage(
                             .clip(RoundedCornerShape(24.dp))
                             .border(
                                 width = if (isFullArtLock) 2.dp else 1.dp,
-                                color = if (isFullArtLock) Color(0xFF34C759) else Color.White.copy(alpha = 0.14f),
+                                color = if (isFullArtLock) Color(0xFF34C759) else colors.glassBorderMid,
                                 shape = RoundedCornerShape(24.dp)
                             )
                             .clickable { onUpdateSettings { it.copy(lockScreenStyle = LockScreenStyle.FULL_ART_LIVE) } }
@@ -499,9 +516,10 @@ internal fun DynamicIslandLockSubPage(
                         },
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = Color.White.copy(alpha = 0.14f),
-                            contentColor = Color.White
+                            containerColor = colors.pillBackground,
+                            contentColor = colors.textPrimary
                         ),
+                        border = BorderStroke(1.dp, colors.glassBorderMid),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("settings_preview_lockscreen_button")

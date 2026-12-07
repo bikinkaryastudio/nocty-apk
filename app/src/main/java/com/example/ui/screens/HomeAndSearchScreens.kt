@@ -3,13 +3,19 @@ package com.example.ui.screens
 import android.Manifest
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -62,6 +68,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -71,6 +78,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.system.NoctyShazamEngine
 import kotlinx.coroutines.launch
 import coil3.compose.AsyncImage
@@ -260,8 +268,8 @@ fun HomeScreen(
                         }
                         Surface(
                             shape = CircleShape,
-                            color = Color.White.copy(alpha = 0.09f),
-                            border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.18f))
+                            color = colors.pillBackground,
+                            border = BorderStroke(0.8.dp, colors.glassBorderMid)
                         ) {
                             Text(
                                 text = "${profile.listeningMinutes}m",
@@ -923,8 +931,8 @@ fun SearchOverlayScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(16.dp))
-                                .background(Color.White.copy(alpha = 0.08f))
-                                .border(0.8.dp, Color(0xFF7CE8FF).copy(alpha = 0.36f), RoundedCornerShape(16.dp))
+                                .background(colors.pillBackground)
+                                .border(0.8.dp, Color(0xFF7CE8FF).copy(alpha = 0.46f), RoundedCornerShape(16.dp))
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -947,7 +955,7 @@ fun SearchOverlayScreen(
                             Text(
                                 text = shazamStatus.orEmpty(),
                                 style = MaterialTheme.typography.labelMedium,
-                                color = Color.White,
+                                color = colors.textPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
@@ -980,52 +988,76 @@ private fun QuickPlayTile(
     modifier: Modifier = Modifier
 ) {
     val colors = NoctyTheme.colors
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) 0.98f else 1f,
+        animationSpec = tween(120),
+        label = "quickPlayPress"
+    )
     LiquidGlassSurface(
         shape = RoundedCornerShape(18.dp),
         elevated = isCurrent,
         accentBorderColor = if (isCurrent) track.accentColor else null,
         modifier = modifier
-            .height(62.dp)
-            .clickable(onClick = onClick)
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
+            .height(60.dp)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                onClick = onClick
+            )
             .testTag("quick_play_${track.id}")
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(end = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            NoctyCoverArt(
-                coverUrl = track.coverUrl,
-                contentDescription = track.title,
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val isNarrowTile = maxWidth < 170.dp
+            val artSize = if (isNarrowTile) 48.dp else 56.dp
+            Row(
                 modifier = Modifier
-                    .size(62.dp)
-                    .clip(RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp))
-            )
-            Spacer(modifier = Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = track.title,
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                    color = colors.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    .fillMaxSize()
+                    .padding(end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                NoctyCoverArt(
+                    coverUrl = track.coverUrl,
+                    contentDescription = track.title,
+                    modifier = Modifier
+                        .size(artSize)
+                        .clip(RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp))
                 )
-                Text(
-                    text = track.artist,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            if (isPlaying) {
-                Icon(
-                    imageVector = Icons.Rounded.GraphicEq,
-                    contentDescription = null,
-                    tint = colors.textPrimary,
-                    modifier = Modifier.size(16.dp)
-                )
+                Spacer(modifier = Modifier.width(if (isNarrowTile) 8.dp else 10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = track.title,
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontSize = if (isNarrowTile) 12.5.sp else MaterialTheme.typography.labelLarge.fontSize
+                        ),
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = track.artist,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = if (isNarrowTile) androidx.compose.ui.unit.TextUnit(11f, androidx.compose.ui.unit.TextUnitType.Sp) else MaterialTheme.typography.labelSmall.fontSize
+                        ),
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (isPlaying) {
+                    Icon(
+                        imageVector = Icons.Rounded.GraphicEq,
+                        contentDescription = null,
+                        tint = colors.textPrimary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
             }
         }
     }

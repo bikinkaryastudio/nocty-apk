@@ -668,6 +668,7 @@ fun NowPlayingSheet(
                                     totalCandidates = playbackState.mvCandidates.size,
                                     isLoadingMv = playbackState.isLoadingMv,
                                     isAudioPlaying = playbackState.isPlaying,
+                                    audioPositionMs = playbackState.positionMs,
                                     glowColor = playbackState.dominantColor,
                                     onCycleSource = onCycleMvSource,
                                     onAutoFallback = onCycleMvSource,
@@ -1524,6 +1525,7 @@ private fun OfficialMvVideoStage(
     totalCandidates: Int,
     isLoadingMv: Boolean,
     isAudioPlaying: Boolean,
+    audioPositionMs: Long,
     glowColor: Color,
     onCycleSource: () -> Unit,
     onAutoFallback: () -> Unit,
@@ -1567,6 +1569,9 @@ private fun OfficialMvVideoStage(
             runCatching {
                 videoPlayer.setMediaItem(MediaItem.fromUri(url))
                 videoPlayer.prepare()
+                if (audioPositionMs > 0L) {
+                    videoPlayer.seekTo(audioPositionMs)
+                }
                 videoPlayer.playWhenReady = isAudioPlaying
             }
         } else {
@@ -1574,9 +1579,18 @@ private fun OfficialMvVideoStage(
         }
     }
 
-    LaunchedEffect(isAudioPlaying) {
+    LaunchedEffect(audioPositionMs, isAudioPlaying, candidate?.url) {
         if (candidate != null) {
-            runCatching { videoPlayer.playWhenReady = isAudioPlaying }
+            runCatching {
+                videoPlayer.playWhenReady = isAudioPlaying
+                val vidDur = videoPlayer.duration
+                if (videoPlayer.playbackState == Player.STATE_READY && vidDur > 0L) {
+                    val targetPos = audioPositionMs.coerceIn(0L, (vidDur - 400L).coerceAtLeast(0L))
+                    if (kotlin.math.abs(videoPlayer.currentPosition - targetPos) > 1_200L) {
+                        videoPlayer.seekTo(targetPos)
+                    }
+                }
+            }
         }
     }
 
