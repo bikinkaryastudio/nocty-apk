@@ -195,6 +195,11 @@ internal fun DynamicIslandLockSubPage(
             IosInsetGroupedContainer {
                 val modelItems = listOf(
                     Triple(
+                        DynamicIslandModel.SPLIT_SATELLITE,
+                        if (isIndo) "Split-Satellite Elastis" else "Elastic Split-Satellite",
+                        if (isIndo) "2 satelit melayang menyatu saat ada notifikasi" else "Detached floating satellites that stretch & merge"
+                    ),
+                    Triple(
                         DynamicIslandModel.CAPSULE,
                         strings.settingsIslandModelCapsule,
                         if (isIndo) "Timer & judul lagu seimbang" else "Balanced timer & track title"
@@ -234,6 +239,7 @@ internal fun DynamicIslandLockSubPage(
                         ) {
                             Icon(
                                 imageVector = when (islandModel) {
+                                    DynamicIslandModel.SPLIT_SATELLITE -> Icons.Outlined.AutoAwesome
                                     DynamicIslandModel.CAPSULE -> Icons.Outlined.Smartphone
                                     DynamicIslandModel.SPECTRUM_CAPSULE -> Icons.Outlined.GraphicEq
                                     DynamicIslandModel.COMPACT_MINIMAL -> Icons.Outlined.AutoAwesome

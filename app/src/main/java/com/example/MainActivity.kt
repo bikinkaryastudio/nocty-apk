@@ -130,11 +130,26 @@ class MainActivity : ComponentActivity() {
             val strings = remember(settings.language) { stringsFor(settings.language) }
             val hasTrack = playbackState.currentTrack != null
 
+            val perfFlags = remember(settings) {
+                com.example.ui.theme.NoctyPerformanceFlags(
+                    hazeGlass = settings.perfHazeGlass,
+                    glassRefraction = settings.perfGlassRefraction,
+                    lyricsBlur = settings.perfLyricsBlur,
+                    animatedAlbumArt = settings.perfAnimatedAlbumArt,
+                    dynamicIslandMorph = settings.perfDynamicIslandMorph,
+                    highRefreshRate = settings.perfHighRefreshRate,
+                    realtimeSpectrum = settings.perfRealtimeSpectrum,
+                    studioParticles = settings.perfStudioParticles,
+                    automixVisuals = settings.perfAutomixVisuals
+                )
+            }
+
             CompositionLocalProvider(LocalNoctyStrings provides strings) {
                 NoctyTheme(
                     themeMode = settings.themeMode,
                     glassIntensity = settings.glassIntensity,
                     hapticsEnabled = settings.hapticFeedbackEnabled,
+                    performanceFlags = perfFlags,
                     dynamicPrimary = if (hasTrack) playbackState.dominantColor else null,
                     dynamicSecondary = if (hasTrack) playbackState.secondaryGlowColor else null,
                     dynamicTertiary = if (hasTrack) playbackState.tertiaryGlowColor else null
@@ -206,6 +221,7 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
     val playlistImportProgress by viewModel.playlistImportProgress.collectAsStateWithLifecycle()
     val dmThreads by viewModel.dmThreads.collectAsStateWithLifecycle()
     val dmUnreadCount = remember(dmThreads) { dmThreads.sumOf { it.unreadCount } }
+    val shazamHistory by viewModel.shazamHistory.collectAsStateWithLifecycle()
 
     val showNowPlaying by viewModel.isNowPlayingOpen.collectAsStateWithLifecycle()
     var openDspOnSheet by remember { mutableStateOf(false) }
@@ -381,11 +397,13 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                                 isPlaying = playbackState.isPlaying,
                                 bottomContentPadding = bottomPadding,
                                 shazamCatalogPool = (picksForYou + indonesiaHits + globalTop50).distinctBy { it.id },
+                                shazamHistory = shazamHistory,
                                 onQueryChange = viewModel::updateSearchQuery,
                                 onSubmitQuery = viewModel::submitSearch,
                                 onClearHistory = viewModel::clearSearchHistory,
                                 onSelectChannel = { channel -> viewModel.selectChannel(channel) },
                                 onPlayTrack = viewModel::playTrack,
+                                onRecordShazamMatch = viewModel::recordShazamRecognition,
                                 onToggleFavorite = viewModel::toggleFavorite,
                                 onOpenArtist = viewModel::openArtistProfile,
                                 onClose = viewModel::closeSearch
@@ -523,6 +541,10 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                                         studioInitialSection = null
                                         showStudio = true
                                     },
+                                    onOpenStudioSection = { sec ->
+                                        studioInitialSection = sec
+                                        showStudio = true
+                                    },
                                     onOpenSlipStudio = {
                                         studioInitialSection = StudioSection.SLIP_NOCTY
                                         showStudio = true
@@ -585,6 +607,7 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                                 offsetX = settings.dynamicIslandOffsetX,
                                 currentLyricLine = activeIslandLyric,
                                 incomingNotification = incomingIslandNotification,
+                                transitionModeCode = settings.transitionMode.code,
                                 onDismissNotification = viewModel::dismissNotificationMorph,
                                 onTogglePlayPause = viewModel::togglePlayPause,
                                 onSkipPrevious = viewModel::skipPrevious,
@@ -647,6 +670,16 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                             onSelectTab = viewModel::selectTab,
                             onToggleSearch = {
                                 if (isSearchOpen) viewModel.closeSearch() else viewModel.openSearch()
+                            },
+                            profile = currentAuth.profile,
+                            currentTrack = currentTrack,
+                            isPlaying = playbackState.isPlaying,
+                            profileStatus = settings.profileActivityStatus,
+                            onSelectProfileStatus = viewModel::setProfileActivityStatus,
+                            onOpenNowPlaying = {
+                                openDspOnSheet = false
+                                openQualityOnSheet = false
+                                viewModel.openNowPlaying()
                             }
                         )
                     }
@@ -673,6 +706,8 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                         onConnectServiceClick = { svc -> launchServiceCustomTab(context, svc) },
                         onManageServiceClick = { svc -> manageDialogService = svc },
                         onUpdateSettings = viewModel::updateSettings,
+                        onApplyPerformancePreset = viewModel::applyPerformancePreset,
+                        onSaveBenchmarkResult = viewModel::saveBenchmarkResult,
                         onSetFloatingDynamicIsland = viewModel::setFloatingDynamicIsland,
                         onTestNotificationMorph = viewModel::triggerNotificationMorphPreview,
                         onCheckForAppUpdates = viewModel::checkForAppUpdates,
@@ -765,6 +800,8 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                         recentTracks = recentTracks,
                         playEvents = playHistoryEvents,
                         recentEntries = recentEntries,
+                        favoriteTracks = favoriteTracks,
+                        dmThreads = dmThreads,
                         fallbackPool = (picksForYou + indonesiaHits + globalTop50).distinctBy { it.id },
                         initialSection = studioInitialSection,
                         lyricWhispers = lyricWhispers,

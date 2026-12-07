@@ -332,13 +332,17 @@ class MusicCatalogApi {
             )
         }
 
-        // Collect multi-source stream candidates (InnerTube native -> Piped/Invidious -> JioSaavn)
+        // Collect multi-source stream candidates (InnerTube native -> Piped/Invidious -> JioSaavn) with 2.5s fast-fail per tier
         coroutineScope {
             val innerTubeDeferred = async {
-                runCatching { resolveAllViaYouTubeAndProxies(track, quality) }.getOrElse { emptyList() }
+                withTimeoutOrNull(2_500L) {
+                    runCatching { resolveAllViaYouTubeAndProxies(track, quality) }.getOrElse { emptyList() }
+                } ?: emptyList()
             }
             val saavnDeferred = async {
-                runCatching { resolveViaJioSaavn(track, quality) }.getOrNull()
+                withTimeoutOrNull(2_500L) {
+                    runCatching { resolveViaJioSaavn(track, quality) }.getOrNull()
+                }
             }
 
             val allCandidates = mutableListOf<StreamCandidate>()
@@ -359,7 +363,9 @@ class MusicCatalogApi {
             }
 
             if (allCandidates.isEmpty()) {
-                val pipedResult = runCatching { resolveViaPiped(track, quality) }.getOrNull()
+                val pipedResult = withTimeoutOrNull(2_500L) {
+                    runCatching { resolveViaPiped(track, quality) }.getOrNull()
+                }
                 if (pipedResult != null && !pipedResult.url.isNullOrBlank()) {
                     allCandidates += StreamCandidate(
                         url = pipedResult.url,

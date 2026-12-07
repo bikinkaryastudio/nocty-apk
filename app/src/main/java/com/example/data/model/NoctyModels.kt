@@ -36,7 +36,8 @@ enum class NowPlayingViewMode {
     ARTWORK,
     VINYL,
     OFFICIAL_MV,
-    LYRICS
+    LYRICS,
+    CHORDS_LYRICS
 }
 
 data class MvStreamCandidate(
@@ -213,8 +214,10 @@ enum class SettingsCategory {
     QUALITY,
     APP_ICONS,
     APPEARANCE,
+    PERFORMANCE,
     AUDIO_DSP,
     DYNAMIC_ISLAND_LOCK,
+    CHANGELOG,
     STORAGE_UPDATES,
     OPEN_SOURCE_LICENSES
 }
@@ -376,13 +379,57 @@ enum class DynamicIslandModel(val code: String) {
     SPECTRUM_CAPSULE("spectrum_capsule"),
     COMPACT_MINIMAL("compact_minimal"),
     MINI_LYRICS("mini_lyrics"),
+    SPLIT_SATELLITE("split_satellite"),
     CONCAVE_NOTCH("concave_notch");
 
     companion object {
         fun fromCode(code: String?): DynamicIslandModel =
-            entries.firstOrNull { it.code == code } ?: CAPSULE
+            entries.firstOrNull { it.code == code } ?: SPLIT_SATELLITE
     }
 }
+
+enum class PerformancePresetMode(
+    val code: String,
+    val labelId: String,
+    val labelEn: String
+) {
+    AUTO("auto", "Otomatis", "Auto"),
+    POWER_SAVER("power_saver", "Hemat Daya", "Power Saver"),
+    BALANCED("balanced", "Seimbang", "Balanced"),
+    ULTRA_LIQUID("ultra_liquid", "Ultra Liquid", "Ultra Liquid"),
+    CUSTOM("custom", "Kustom", "Custom");
+
+    companion object {
+        fun fromCode(code: String?): PerformancePresetMode =
+            entries.firstOrNull { it.code == code } ?: BALANCED
+    }
+}
+
+enum class ProfileActivityStatus(
+    val code: String,
+    val labelId: String,
+    val labelEn: String,
+    val dotColorHex: Long
+) {
+    ONLINE("online", "Online", "Online", 0xFF34C759),
+    LISTENING("listening", "Mendengarkan", "Listening", 0xFF0A84FF),
+    FOCUS("focus", "Fokus", "Focus", 0xFFBF5AF2),
+    DND("dnd", "Jangan Ganggu", "Do Not Disturb", 0xFFFF453A);
+
+    val dotColor: Color get() = Color(dotColorHex)
+
+    companion object {
+        fun fromCode(code: String?): ProfileActivityStatus =
+            entries.firstOrNull { it.code == code } ?: LISTENING
+    }
+}
+
+@Serializable
+data class ShazamHistoryItem(
+    val id: String,
+    val track: Track,
+    val recognizedAtMs: Long
+)
 
 enum class DynamicIslandNotifDuration(
     val code: String,
@@ -464,8 +511,114 @@ data class NoctySettingsState(
     val lockScreenLyricsEnabled: Boolean = true,
     val lockScreenStyle: LockScreenStyle = LockScreenStyle.GLASS_FROSTED,
     val hasDismissedPermissionPrompt: Boolean = false,
-    val activeAppIconKey: String = "default"
-)
+    val activeAppIconKey: String = "default",
+    // Performance & 9 Liquid Effects
+    val performanceMode: PerformancePresetMode = PerformancePresetMode.BALANCED,
+    val perfHazeGlass: Boolean = true,
+    val perfGlassRefraction: Boolean = true,
+    val perfLyricsBlur: Boolean = true,
+    val perfAnimatedAlbumArt: Boolean = false,
+    val perfDynamicIslandMorph: Boolean = true,
+    val perfHighRefreshRate: Boolean = true,
+    val perfRealtimeSpectrum: Boolean = false,
+    val perfStudioParticles: Boolean = false,
+    val perfAutomixVisuals: Boolean = true,
+    val lastBenchmarkFps: Int = 0,
+    val lastBenchmarkRecommendedMode: PerformancePresetMode? = null,
+    val profileActivityStatus: ProfileActivityStatus = ProfileActivityStatus.LISTENING
+) {
+    val activePerformanceEffectsCount: Int
+        get() = listOf(
+            perfHazeGlass,
+            perfGlassRefraction,
+            perfLyricsBlur,
+            perfAnimatedAlbumArt,
+            perfDynamicIslandMorph,
+            perfHighRefreshRate,
+            perfRealtimeSpectrum,
+            perfStudioParticles,
+            perfAutomixVisuals
+        ).count { it }
+
+    fun applyPerformancePreset(
+        mode: PerformancePresetMode,
+        recommendedHighTier: Boolean = true
+    ): NoctySettingsState = when (mode) {
+        PerformancePresetMode.POWER_SAVER -> copy(
+            performanceMode = mode,
+            glassIntensity = 0.55f,
+            perfHazeGlass = false,
+            perfGlassRefraction = false,
+            perfLyricsBlur = false,
+            perfAnimatedAlbumArt = false,
+            perfDynamicIslandMorph = false,
+            perfHighRefreshRate = false,
+            perfRealtimeSpectrum = false,
+            perfStudioParticles = false,
+            perfAutomixVisuals = false
+        )
+        PerformancePresetMode.BALANCED -> copy(
+            performanceMode = mode,
+            glassIntensity = 1.0f,
+            perfHazeGlass = true,
+            perfGlassRefraction = true,
+            perfLyricsBlur = true,
+            perfAnimatedAlbumArt = false,
+            perfDynamicIslandMorph = true,
+            perfHighRefreshRate = true,
+            perfRealtimeSpectrum = false,
+            perfStudioParticles = false,
+            perfAutomixVisuals = true
+        )
+        PerformancePresetMode.ULTRA_LIQUID -> copy(
+            performanceMode = mode,
+            glassIntensity = 1.35f,
+            perfHazeGlass = true,
+            perfGlassRefraction = true,
+            perfLyricsBlur = true,
+            perfAnimatedAlbumArt = true,
+            perfDynamicIslandMorph = true,
+            perfHighRefreshRate = true,
+            perfRealtimeSpectrum = true,
+            perfStudioParticles = true,
+            perfAutomixVisuals = true
+        )
+        PerformancePresetMode.AUTO -> if (recommendedHighTier) {
+            copy(
+                performanceMode = mode,
+                glassIntensity = 1.15f,
+                perfHazeGlass = true,
+                perfGlassRefraction = true,
+                perfLyricsBlur = true,
+                perfAnimatedAlbumArt = true,
+                perfDynamicIslandMorph = true,
+                perfHighRefreshRate = true,
+                perfRealtimeSpectrum = true,
+                perfStudioParticles = false,
+                perfAutomixVisuals = true
+            )
+        } else {
+            applyPerformancePreset(PerformancePresetMode.BALANCED, false).copy(performanceMode = mode)
+        }
+        PerformancePresetMode.CUSTOM -> copy(performanceMode = PerformancePresetMode.CUSTOM)
+    }
+
+    fun togglePerformanceEffect(index: Int, enabled: Boolean): NoctySettingsState {
+        val next = when (index) {
+            0 -> copy(perfHazeGlass = enabled)
+            1 -> copy(perfGlassRefraction = enabled)
+            2 -> copy(perfLyricsBlur = enabled)
+            3 -> copy(perfAnimatedAlbumArt = enabled)
+            4 -> copy(perfDynamicIslandMorph = enabled)
+            5 -> copy(perfHighRefreshRate = enabled)
+            6 -> copy(perfRealtimeSpectrum = enabled)
+            7 -> copy(perfStudioParticles = enabled)
+            8 -> copy(perfAutomixVisuals = enabled)
+            else -> this
+        }
+        return next.copy(performanceMode = PerformancePresetMode.CUSTOM)
+    }
+}
 
 sealed interface AuthState {
     data object Splash : AuthState

@@ -172,6 +172,7 @@ fun ProfileScreen(
     onOpenEditProfile: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenStudio: () -> Unit = {},
+    onOpenStudioSection: (StudioSection) -> Unit = { _ -> },
     onOpenSlipStudio: (() -> Unit)? = null,
     onOpenRecap: (() -> Unit)? = null,
     onOpenTwin: () -> Unit,
@@ -597,6 +598,27 @@ fun ProfileScreen(
                                             )
                                         }
                                     }
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = Color(0xFF00D4FF).copy(alpha = 0.20f),
+                                        border = BorderStroke(0.9.dp, Color(0xFF00D4FF).copy(alpha = 0.60f)),
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .clickable { onOpenStudioSection(StudioSection.WEEKLY_AURA) }
+                                            .testTag("profile_weekly_aura_badge")
+                                    ) {
+                                        Text(
+                                            text = recapSummary.auraHeadline,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = TextUnit(10f, TextUnitType.Sp),
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            color = Color.White,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
                                 }
                             }
 
@@ -920,6 +942,55 @@ fun ProfileScreen(
                             contentDescription = strings.studioTitle,
                             tint = Color.White
                         )
+                    }
+                }
+
+                // Quick-Launch Row: Weekly Aura 9:16 | Roast My Taste | Duel Kecocokan
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(
+                        Triple(
+                            StudioSection.WEEKLY_AURA,
+                            if (isIndonesian) "Aura 9:16" else "Aura 9:16",
+                            "profile_quick_weekly_aura"
+                        ),
+                        Triple(
+                            StudioSection.ROAST_MY_TASTE,
+                            "Roast Taste",
+                            "profile_quick_roast"
+                        ),
+                        Triple(
+                            StudioSection.COMPATIBILITY_TEST,
+                            if (isIndonesian) "Duel Match" else "Match Test",
+                            "profile_quick_compat"
+                        )
+                    ).forEach { (sec, label, tag) ->
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = Color(0x991C1C1E),
+                            border = BorderStroke(0.9.dp, Color.White.copy(alpha = 0.20f)),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable { onOpenStudioSection(sec) }
+                                .testTag(tag)
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 12.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                     }
                 }
 

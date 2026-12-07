@@ -98,9 +98,22 @@ private val LightTokens = NoctyColorTokens(
     pillBackground = Color(0x140F172A)
 )
 
+data class NoctyPerformanceFlags(
+    val hazeGlass: Boolean = true,
+    val glassRefraction: Boolean = true,
+    val lyricsBlur: Boolean = true,
+    val animatedAlbumArt: Boolean = false,
+    val dynamicIslandMorph: Boolean = true,
+    val highRefreshRate: Boolean = true,
+    val realtimeSpectrum: Boolean = false,
+    val studioParticles: Boolean = false,
+    val automixVisuals: Boolean = true
+)
+
 val LocalNoctyColors = staticCompositionLocalOf { DarkTokens }
 val LocalGlassIntensity = staticCompositionLocalOf { 1.0f }
 val LocalNoctyHapticsEnabled = staticCompositionLocalOf { true }
+val LocalNoctyPerformanceFlags = staticCompositionLocalOf { NoctyPerformanceFlags() }
 
 object NoctyTheme {
     val colors: NoctyColorTokens
@@ -117,6 +130,11 @@ object NoctyTheme {
         @Composable
         @ReadOnlyComposable
         get() = LocalNoctyHapticsEnabled.current
+
+    val performanceFlags: NoctyPerformanceFlags
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalNoctyPerformanceFlags.current
 }
 
 private val NoctyShapes = Shapes(
@@ -131,6 +149,7 @@ fun NoctyTheme(
     themeMode: NoctyThemeMode = NoctyThemeMode.DARK,
     glassIntensity: Float = 1.0f,
     hapticsEnabled: Boolean = true,
+    performanceFlags: NoctyPerformanceFlags = NoctyPerformanceFlags(),
     dynamicPrimary: Color? = null,
     dynamicSecondary: Color? = null,
     dynamicTertiary: Color? = null,
@@ -216,7 +235,8 @@ fun NoctyTheme(
     CompositionLocalProvider(
         LocalNoctyColors provides tokens,
         LocalGlassIntensity provides glassIntensity.coerceIn(0.4f, 1.5f),
-        LocalNoctyHapticsEnabled provides hapticsEnabled
+        LocalNoctyHapticsEnabled provides hapticsEnabled,
+        LocalNoctyPerformanceFlags provides performanceFlags
     ) {
         MaterialTheme(
             colorScheme = colorScheme,

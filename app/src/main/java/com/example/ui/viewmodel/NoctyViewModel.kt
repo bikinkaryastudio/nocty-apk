@@ -26,13 +26,18 @@ import com.example.data.model.DmMessage
 import com.example.data.model.EqPreset
 import com.example.data.model.LibraryFilter
 import com.example.data.model.LyricLine
+import android.app.ActivityManager
+import android.content.Context
 import com.example.data.model.NoctySettingsState
 import com.example.data.model.NoctyTab
+import com.example.data.model.PerformancePresetMode
 import com.example.data.model.PlaylistImportProgress
+import com.example.data.model.ProfileActivityStatus
 import com.example.data.model.RecapSummary
 import com.example.data.model.RecentTrackEntry
 import com.example.data.model.ServiceConnectionState
 import com.example.data.model.ServicePlaylist
+import com.example.data.model.ShazamHistoryItem
 import com.example.data.model.SpaceCardItem
 import com.example.data.model.SpaceCardType
 import com.example.data.model.Track
@@ -257,6 +262,10 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
     val dmThreads: StateFlow<List<DmFriendThread>> = preferencesRepository.dmThreadsFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
+    // Nocty Shazam Recognition History
+    val shazamHistory: StateFlow<List<ShazamHistoryItem>> = preferencesRepository.shazamHistoryFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
     private var searchDebounceJob: Job? = null
     private var lyricsJob: Job? = null
     private var importJob: Job? = null
@@ -330,7 +339,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                         playerManager.pauseOnly()
                     }
                     val targetMs = (posSec * 1000.0).toLong()
-                    if (kotlin.math.abs(playbackState.value.positionMs - targetMs) > 2_500L) {
+                    if (kotlin.math.abs(playbackState.value.positionMs - targetMs) > 1_200L) {
                         playerManager.seekTo(targetMs)
                     }
                 }
@@ -956,6 +965,33 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissPermissionPrompt() {
         updateSettings { it.copy(hasDismissedPermissionPrompt = true) }
+    }
+
+    fun applyPerformancePreset(mode: PerformancePresetMode) {
+        val am = getApplication<Application>().getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val memInfo = ActivityManager.MemoryInfo()
+        am?.getMemoryInfo(memInfo)
+        val highTier = memInfo.totalMem >= 5_000_000_000L
+        updateSettings { it.applyPerformancePreset(mode, recommendedHighTier = highTier) }
+    }
+
+    fun saveBenchmarkResult(fps: Int, recommendedMode: PerformancePresetMode) {
+        updateSettings {
+            it.copy(
+                lastBenchmarkFps = fps,
+                lastBenchmarkRecommendedMode = recommendedMode
+            )
+        }
+    }
+
+    fun setProfileActivityStatus(status: ProfileActivityStatus) {
+        updateSettings { it.copy(profileActivityStatus = status) }
+    }
+
+    fun recordShazamRecognition(track: Track) {
+        viewModelScope.launch {
+            preferencesRepository.recordShazamMatch(track)
+        }
     }
 
     fun selectActiveCritter(critterId: String) {

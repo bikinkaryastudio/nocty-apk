@@ -93,6 +93,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.PI
+import kotlin.math.sin
 import com.example.data.model.CritterCatalog
 import com.example.data.model.CritterPack
 import com.example.data.model.NoctyCritterArtwork
@@ -1246,20 +1248,40 @@ private fun FloatingPulseBubble(
     modifier: Modifier = Modifier
 ) {
     val rise = remember(pulse.id) { Animatable(0f) }
+    val popScale = remember(pulse.id) { Animatable(0.42f) }
     LaunchedEffect(pulse.id) {
-        rise.animateTo(1f, tween(durationMillis = 2_100, easing = FastOutSlowInEasing))
+        rise.animateTo(1f, tween(durationMillis = 2_250, easing = FastOutSlowInEasing))
+    }
+    LaunchedEffect(pulse.id) {
+        popScale.animateTo(
+            targetValue = 1f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            )
+        )
     }
 
-    val yShift = (-180f * rise.value).dp
-    val alpha = (1f - rise.value).coerceIn(0f, 1f)
+    val yShift = (-196f * rise.value).dp
+    val driftPhase = remember(pulse.id) { if ((pulse.id.hashCode() and 1) == 0) 1f else -1f }
+    val xWaveShift = (sin(rise.value * PI * 2.0).toFloat() * 14f * driftPhase).dp
+    val alpha = when {
+        rise.value < 0.12f -> (rise.value / 0.12f).coerceIn(0f, 1f)
+        else -> (1f - ((rise.value - 0.12f) / 0.88f)).coerceIn(0f, 1f)
+    }
 
     Surface(
         shape = CircleShape,
-        color = Color(0xCC11131B),
-        border = BorderStroke(1.dp, NoctyPalette.PinkRefractive.copy(alpha = 0.65f)),
+        color = Color(0xD811131B),
+        border = BorderStroke(1.dp, NoctyPalette.PinkRefractive.copy(alpha = 0.7f)),
         modifier = modifier
-            .offset(x = horizontalOffsetDp, y = yShift)
-            .alpha(alpha)
+            .offset(x = horizontalOffsetDp + xWaveShift, y = yShift)
+            .graphicsLayer {
+                val s = popScale.value * (1f + 0.08f * (1f - rise.value))
+                scaleX = s
+                scaleY = s
+                this.alpha = alpha
+            }
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),

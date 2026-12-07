@@ -21,6 +21,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -69,8 +70,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -290,6 +293,20 @@ fun KaraokeLyricStudioTab(
                         }
                     }
 
+                    // Soft ambient glowing karaoke particles
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        for (i in 0 until 9) {
+                            val px = ((0.12f + (i * 0.19f) + sweepProgress * (if (i % 2 == 0) 0.14f else -0.10f)) % 1f) * size.width
+                            val py = ((0.15f + (i * 0.17f) - sweepProgress * 0.25f + 1f) % 1f) * size.height
+                            val radius = (3f + (i % 3) * 2.5f)
+                            drawCircle(
+                                color = Color.White.copy(alpha = 0.20f + (i % 3) * 0.08f),
+                                radius = radius,
+                                center = Offset(px, py)
+                            )
+                        }
+                    }
+
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
@@ -326,7 +343,7 @@ fun KaraokeLyricStudioTab(
                             }
                         }
 
-                        // Word-by-word karaoke sweep display
+                        // Word-by-word karaoke sweep display with kinetic glow pulse
                         val allWords = activeLines.flatMapIndexed { lineIdx, line ->
                             line.split(" ").filter { it.isNotBlank() }.map { word -> lineIdx to word }
                         }
@@ -340,10 +357,18 @@ fun KaraokeLyricStudioTab(
                                         val wPos = globalWordCounter.toFloat()
                                         globalWordCounter++
                                         val isLit = wPos <= activeWordFloat
+                                        val isCurrentFocus = kotlin.math.abs(wPos - activeWordFloat) < 1.15f
                                         withStyle(
                                             SpanStyle(
                                                 color = if (isLit) Color.White else Color.White.copy(alpha = 0.36f),
-                                                fontWeight = if (isLit) FontWeight.ExtraBold else FontWeight.SemiBold
+                                                fontWeight = if (isLit) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                                shadow = if (isCurrentFocus) {
+                                                    Shadow(
+                                                        color = Color(0xCC9EE7FF),
+                                                        offset = Offset(0f, 0f),
+                                                        blurRadius = 18f
+                                                    )
+                                                } else null
                                             )
                                         ) {
                                             append(w)
@@ -603,12 +628,23 @@ private fun drawKaraokeFrameToCanvas(
     canvas.drawText(track.title.take(28), textStart, headerY, titlePaint)
     canvas.drawText(track.artist.take(32), textStart, headerY + width * 0.042f, subPaint)
 
+    val particlePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    for (i in 0 until 9) {
+        val px = (((0.12f + i * 0.19f + progress * if (i % 2 == 0) 0.14f else -0.10f)) % 1f) * width
+        val py = (((0.15f + i * 0.17f - progress * 0.25f + 1f)) % 1f) * height
+        particlePaint.color = android.graphics.Color.argb(65 + (i % 3) * 20, 255, 255, 255)
+        canvas.drawCircle(px, py, (5f + (i % 3) * 3f), particlePaint)
+    }
+
     val allWords = lines.flatMap { it.split(" ").filter { w -> w.isNotBlank() } }
     val activeLimit = (progress * allWords.size.coerceAtLeast(1)).toInt()
     val lyricActivePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = android.graphics.Color.WHITE
         textSize = width * 0.056f
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    val lyricGlowPaint = Paint(lyricActivePaint).apply {
+        setShadowLayer(18f, 0f, 0f, 0xCC9EE7FF.toInt())
     }
     val lyricDimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = android.graphics.Color.argb(95, 255, 255, 255)
@@ -622,7 +658,11 @@ private fun drawKaraokeFrameToCanvas(
         var cursorX = pad + 44f
         val maxLineX = width - pad - 44f
         line.split(" ").filter { it.isNotBlank() }.forEach { word ->
-            val p = if (wordIdx <= activeLimit) lyricActivePaint else lyricDimPaint
+            val p = when {
+                wordIdx == activeLimit -> lyricGlowPaint
+                wordIdx < activeLimit -> lyricActivePaint
+                else -> lyricDimPaint
+            }
             val wordW = p.measureText("$word ")
             if (cursorX + wordW > maxLineX) {
                 cursorX = pad + 44f

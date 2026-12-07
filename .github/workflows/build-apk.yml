@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   build-android-apk:
-    name: Build Debug APK & Publish Release
+    name: Build Release APK & Publish Release
     runs-on: ubuntu-latest
 
     steps:
@@ -34,7 +34,7 @@ jobs:
       - name: Grant Execute Permission for Gradle Wrapper
         run: chmod +x gradlew
 
-      - name: Generate Debug Keystore & Build APK
+      - name: Generate Signing Keystore & Build Shrunk Release APK
         run: |
           if [ ! -f debug.keystore ]; then
             if [ -f debug.keystore.base64 ]; then
@@ -51,8 +51,15 @@ jobs:
                 -dname "CN=Android Debug,O=Android,C=US"
             fi
           fi
-          ./gradlew assembleDebug --stacktrace
-          cp app/build/outputs/apk/debug/app-debug.apk "NOCTY-latest.apk"
+          rm -f /tmp/ci-release.jks
+          keytool -importkeystore \
+            -srckeystore debug.keystore -srcstorepass android -srcalias androiddebugkey \
+            -destkeystore /tmp/ci-release.jks -deststorepass android -destalias upload -destkeypass android
+          KEYSTORE_PATH=/tmp/ci-release.jks \
+          STORE_PASSWORD=android \
+          KEY_PASSWORD=android \
+          ./gradlew assembleRelease --stacktrace
+          cp app/build/outputs/apk/release/app-release.apk "NOCTY-latest.apk"
 
       - name: Upload APK to GitHub Actions Artifacts
         uses: actions/upload-artifact@v4

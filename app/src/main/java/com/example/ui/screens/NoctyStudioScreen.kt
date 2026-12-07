@@ -113,6 +113,10 @@ import dev.chrisbanes.haze.hazeSource
 import java.io.File
 import java.io.FileOutputStream
 
+import com.example.data.model.DmFriendThread
+import androidx.compose.material.icons.outlined.CompareArrows
+import androidx.compose.material.icons.outlined.LocalFireDepartment
+
 enum class StudioSection {
     AUDIO_DSP,
     AMBIENT_MIXER,
@@ -120,6 +124,8 @@ enum class StudioSection {
     SLIP_NOCTY,
     DEPTH_COLLAGE,
     WEEKLY_AURA,
+    ROAST_MY_TASTE,
+    COMPATIBILITY_TEST,
     LYRIC_WHISPER
 }
 
@@ -134,6 +140,8 @@ fun NoctyStudioScreen(
     recentTracks: List<Track> = emptyList(),
     playEvents: List<PlayEventEntity> = emptyList(),
     recentEntries: List<RecentTrackEntry> = emptyList(),
+    favoriteTracks: List<Track> = emptyList(),
+    dmThreads: List<DmFriendThread> = emptyList(),
     fallbackPool: List<Track> = emptyList(),
     initialSection: StudioSection? = null,
     lyricWhispers: Map<String, String> = emptyMap(),
@@ -187,6 +195,8 @@ fun NoctyStudioScreen(
         StudioSection.AUDIO_DSP -> if (isIndo) "Audio & DSP Equalizer" else "Audio & DSP Equalizer"
         StudioSection.AMBIENT_MIXER -> "Ambient Soundscape"
         StudioSection.WEEKLY_AURA -> strings.studioTabAura
+        StudioSection.ROAST_MY_TASTE -> if (isIndo) "Roast Selera Musik" else "Roast My Taste"
+        StudioSection.COMPATIBILITY_TEST -> if (isIndo) "Uji Kecocokan Musik" else "Music Compatibility"
         StudioSection.LYRIC_WHISPER -> strings.studioTabWhisper
     }
 
@@ -260,10 +270,29 @@ fun NoctyStudioScreen(
                         )
 
                         StudioSection.WEEKLY_AURA -> StudioWeeklyAuraTab(
+                            profile = profile,
                             recapSummary = recapSummary,
-                            dominantColor = dominantColor,
-                            secondaryColor = secondaryColor,
+                            playEvents = playEvents,
+                            recentEntries = recentEntries,
+                            favoriteTracks = favoriteTracks,
+                            fallbackPool = fallbackPool,
                             onPlayTrack = { t -> onPlayTrack(t, recentTracks.ifEmpty { listOf(t) }) }
+                        )
+
+                        StudioSection.ROAST_MY_TASTE -> StudioRoastMyTasteTab(
+                            profile = profile,
+                            playEvents = playEvents,
+                            recentEntries = recentEntries,
+                            favoriteTracks = favoriteTracks,
+                            fallbackPool = fallbackPool
+                        )
+
+                        StudioSection.COMPATIBILITY_TEST -> StudioCompatibilityTestTab(
+                            profile = profile,
+                            recentEntries = recentEntries,
+                            favoriteTracks = favoriteTracks,
+                            fallbackPool = fallbackPool,
+                            dmThreads = dmThreads
                         )
 
                         StudioSection.LYRIC_WHISPER -> StudioLyricWhisperTab(
@@ -342,15 +371,31 @@ private fun NoctyStudioGroupedMenu(
         }
 
         item {
-            IosSectionHeader(if (isIndo) "Sorotan & Catatan" else "Highlights & Notes")
+            IosSectionHeader(if (isIndo) "Sorotan, Aura & Sosial" else "Highlights, Aura & Social")
             IosInsetGroupedContainer {
                 IosInsetGroupedNavRow(
                     icon = Icons.Outlined.AutoAwesome,
-                    title = "Weekly Aura",
-                    valueText = if (isIndo) "Kartu Aura" else "Aura Card",
+                    title = "Weekly Aura 9:16",
+                    valueText = if (isIndo) "Aura Mingguan" else "Aura Story",
                     onClick = { onSelectSection(StudioSection.WEEKLY_AURA) },
                     showDivider = true,
                     testTag = "studio_tab_weekly_aura"
+                )
+                IosInsetGroupedNavRow(
+                    icon = Icons.Outlined.LocalFireDepartment,
+                    title = "Roast My Taste",
+                    valueText = if (isIndo) "Santai / Pedas" else "Chill / Spicy",
+                    onClick = { onSelectSection(StudioSection.ROAST_MY_TASTE) },
+                    showDivider = true,
+                    testTag = "studio_tab_roast_my_taste"
+                )
+                IosInsetGroupedNavRow(
+                    icon = Icons.Outlined.CompareArrows,
+                    title = if (isIndo) "Uji Kecocokan Musik" else "Music Compatibility",
+                    valueText = if (isIndo) "Duel 9:16" else "Match Duel",
+                    onClick = { onSelectSection(StudioSection.COMPATIBILITY_TEST) },
+                    showDivider = true,
+                    testTag = "studio_tab_compatibility_test"
                 )
                 IosInsetGroupedNavRow(
                     icon = Icons.Outlined.ChatBubbleOutline,
@@ -1001,109 +1046,7 @@ private fun exportAndShareStudioCard(
 
 // Slip Nocty receipt maker now lives in SlipNoctyReceiptTab.kt
 
-@Composable
-private fun StudioWeeklyAuraTab(
-    recapSummary: RecapSummary,
-    dominantColor: Color,
-    secondaryColor: Color,
-    onPlayTrack: (Track) -> Unit
-) {
-    val strings = LocalNoctyStrings.current
-    val colors = NoctyTheme.colors
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        item {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(28.dp))
-                    .background(
-                        Brush.linearGradient(
-                            listOf(
-                                dominantColor.copy(alpha = 0.55f),
-                                secondaryColor.copy(alpha = 0.42f),
-                                Color(0xFF101116)
-                            )
-                        )
-                    )
-                    .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(28.dp))
-                    .padding(20.dp)
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.Spa, contentDescription = null, tint = Color.White)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(strings.recapTitle, style = MaterialTheme.typography.labelLarge, color = Color.White.copy(alpha = 0.85f))
-                    }
-                    Text(
-                        text = recapSummary.auraHeadline,
-                        style = MaterialTheme.typography.displayMedium,
-                        color = Color.White
-                    )
-                    Text(
-                        text = strings.recapAuraInsight,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Color.White.copy(alpha = 0.80f)
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column {
-                            Text("${recapSummary.totalMinutes}", style = MaterialTheme.typography.headlineMedium, color = Color.White)
-                            Text(strings.minutesListened, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.72f))
-                        }
-                        Column {
-                            Text("${recapSummary.dailyStreak}d", style = MaterialTheme.typography.headlineMedium, color = Color.White)
-                            Text(strings.dailyStreak, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.72f))
-                        }
-                        Column {
-                            Text(recapSummary.topMood, style = MaterialTheme.typography.titleMedium, color = Color.White)
-                            Text(strings.recapTopMood, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.72f))
-                        }
-                    }
-                }
-            }
-        }
-
-        recapSummary.topTrack?.let { topTrack ->
-            item {
-                LiquidGlassSurface(
-                    shape = RoundedCornerShape(22.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onPlayTrack(topTrack) }
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        NoctyCoverArt(
-                            coverUrl = topTrack.coverUrl,
-                            contentDescription = topTrack.title,
-                            modifier = Modifier
-                                .size(54.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(strings.recapTopTrack, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
-                            Text(topTrack.title, style = MaterialTheme.typography.titleMedium, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(topTrack.artist, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = colors.textPrimary)
-                    }
-                }
-            }
-        }
-    }
-}
+// Weekly Aura, Roast My Taste & Compatibility Test tabs now live in StudioSocialAndTasteTabs.kt
 
 @Composable
 private fun StudioLyricWhisperTab(

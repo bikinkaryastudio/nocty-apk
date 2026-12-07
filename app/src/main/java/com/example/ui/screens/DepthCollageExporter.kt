@@ -135,15 +135,84 @@ object DepthCollageExporter {
                 .build()
             val segmenter = SubjectSegmentation.getClient(options)
             try {
-                val inputImage = InputImage.fromBitmap(sourceBitmap, 0)
+                val inputBitmap = normalizeLowLightForSegmentation(sourceBitmap)
+                val inputImage = InputImage.fromBitmap(inputBitmap, 0)
                 val result = segmenter.process(inputImage).awaitResult()
-                result.foregroundBitmap?.copy(Bitmap.Config.ARGB_8888, false)
+                val rawFg = result.foregroundBitmap
+                if (inputBitmap !== sourceBitmap) inputBitmap.recycle()
+                rawFg?.let { fg ->
+                    val argb = fg.copy(Bitmap.Config.ARGB_8888, true)
+                    featherCutoutAlphaEdges(argb)
+                    argb
+                }
             } catch (_: Throwable) {
                 null
             } finally {
                 runCatching { segmenter.close() }
             }
         }
+
+    private fun normalizeLowLightForSegmentation(src: Bitmap): Bitmap {
+        val sampleW = 48.coerceAtMost(src.width.coerceAtLeast(1))
+        val sampleH = 48.coerceAtMost(src.height.coerceAtLeast(1))
+        val thumb = Bitmap.createScaledBitmap(src, sampleW, sampleH, true)
+        var lumaSum = 0L
+        val total = sampleW * sampleH
+        for (y in 0 until sampleH) {
+            for (x in 0 until sampleW) {
+                val px = thumb.getPixel(x, y)
+                val r = Color.red(px)
+                val g = Color.green(px)
+                val b = Color.blue(px)
+                lumaSum += ((r * 299 + g * 587 + b * 114) / 1000)
+            }
+        }
+        thumb.recycle()
+        val avgLuma = (lumaSum / total.coerceAtLeast(1)).toInt()
+        if (avgLuma >= 82) return src
+
+        val boosted = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(boosted)
+        val matrix = ColorMatrix(
+            floatArrayOf(
+                1.24f, 0f, 0f, 0f, 18f,
+                0f, 1.24f, 0f, 0f, 18f,
+                0f, 0f, 1.24f, 0f, 18f,
+                0f, 0f, 0f, 1f, 0f
+            )
+        )
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            colorFilter = ColorMatrixColorFilter(matrix)
+        }
+        canvas.drawBitmap(src, 0f, 0f, paint)
+        return boosted
+    }
+
+    private fun featherCutoutAlphaEdges(bitmap: Bitmap) {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w < 4 || h < 4) return
+        val pixels = IntArray(w * h)
+        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+        val out = pixels.copyOf()
+        for (y in 1 until h - 1) {
+            val rowOff = y * w
+            for (x in 1 until w - 1) {
+                val idx = rowOff + x
+                val c = pixels[idx]
+                val a = (c ushr 24) and 0xFF
+                if (a in 1..254) {
+                    val aL = (pixels[idx - 1] ushr 24) and 0xFF
+                    val aR = (pixels[idx + 1] ushr 24) and 0xFF
+                    val aU = (pixels[idx - w] ushr 24) and 0xFF
+                    val aD = (pixels[idx + w] ushr 24) and 0xFF
+                    val avgA = ((a * 2 + aL + aR + aU + aD) / 6).coerceIn(0, 255)
+                    out[idx] = (avgA shl 24) or (c and 0x00FFFFFF)
+                }
+            }
+        }
+        bitmap.setPixels(out, 0, w, 0, 0, w, h)
+    }
 
     suspend fun loadAlbumCoverBitmap(context: Context, coverUrl: String?): Bitmap? =
         withContext(Dispatchers.IO) {
@@ -168,7 +237,10 @@ object DepthCollageExporter {
         lyrics: List<String>,
         preset: DepthCollagePreset,
         tone: DepthPhotoTone,
-        depthEnabled: Boolean
+        depthEnabled: Boolean,
+        subjectScale: Float = 1f,
+        subjectOffsetX: Float = 0f,
+        subjectOffsetY: Float = 0f
     ): Result<DepthCollageExportResult> = withContext(Dispatchers.IO) {
         runCatching {
             val w = 1080
@@ -196,6 +268,9 @@ object DepthCollageExporter {
                 depthEnabled = depthEnabled,
                 progressFrac = 0.42f,
                 timeSec = 3f,
+                subjectScale = subjectScale,
+                subjectOffsetX = subjectOffsetX,
+                subjectOffsetY = subjectOffsetY,
                 typefaceRegular = typefaceRegular,
                 typefaceBold = typefaceBold
             )
@@ -243,6 +318,9 @@ object DepthCollageExporter {
         preset: DepthCollagePreset,
         tone: DepthPhotoTone,
         depthEnabled: Boolean,
+        subjectScale: Float = 1f,
+        subjectOffsetX: Float = 0f,
+        subjectOffsetY: Float = 0f,
         durationSeconds: Int = 15,
         onProgress: (Float) -> Unit = {}
     ): Result<DepthCollageExportResult> = withContext(Dispatchers.IO) {
@@ -324,6 +402,9 @@ object DepthCollageExporter {
                             depthEnabled = depthEnabled,
                             progressFrac = (0.15f + progress * 0.7f).coerceIn(0f, 1f),
                             timeSec = timeSec,
+                            subjectScale = subjectScale,
+                            subjectOffsetX = subjectOffsetX,
+                            subjectOffsetY = subjectOffsetY,
                             typefaceRegular = typefaceRegular,
                             typefaceBold = typefaceBold
                         )
@@ -503,6 +584,9 @@ object DepthCollageExporter {
         depthEnabled: Boolean,
         progressFrac: Float,
         timeSec: Float,
+        subjectScale: Float = 1f,
+        subjectOffsetX: Float = 0f,
+        subjectOffsetY: Float = 0f,
         typefaceRegular: Typeface = Typeface.SANS_SERIF,
         typefaceBold: Typeface = Typeface.DEFAULT_BOLD
     ) {
@@ -556,7 +640,11 @@ object DepthCollageExporter {
 
         // 3. FRONT LAYER: Foreground cutout overlapping widgets when depth effect is enabled
         if (depthEnabled && foregroundCutout != null) {
+            canvas.save()
+            canvas.translate(width * subjectOffsetX, height * subjectOffsetY)
+            canvas.scale(subjectScale, subjectScale, width / 2f, height * 0.6f)
             drawBitmapCenterCrop(canvas, foregroundCutout, width, height, null)
+            canvas.restore()
         }
     }
 

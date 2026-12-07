@@ -94,7 +94,10 @@ import com.example.BuildConfig
 import com.example.data.local.LocalAudioScanner
 import com.example.data.model.AudioQuality
 import com.example.data.model.ConnectedMusicService
+import androidx.compose.material.icons.outlined.NewReleases
+import androidx.compose.material.icons.outlined.Speed
 import com.example.data.model.NoctySettingsState
+import com.example.data.model.PerformancePresetMode
 import com.example.data.model.ServiceConnectionState
 import com.example.data.model.SettingsCategory
 import com.example.data.model.Track
@@ -141,6 +144,8 @@ fun SettingsScreen(
     onConnectServiceClick: (ConnectedMusicService) -> Unit = {},
     onManageServiceClick: (ConnectedMusicService) -> Unit = {},
     onUpdateSettings: ((NoctySettingsState) -> NoctySettingsState) -> Unit,
+    onApplyPerformancePreset: (PerformancePresetMode) -> Unit = {},
+    onSaveBenchmarkResult: (Int, PerformancePresetMode) -> Unit = { _, _ -> },
     onSetFloatingDynamicIsland: (Boolean) -> Unit,
     onTestNotificationMorph: () -> Unit,
     onCheckForAppUpdates: () -> Unit,
@@ -201,7 +206,9 @@ fun SettingsScreen(
         activeCategory == SettingsCategory.QUALITY -> if (isIndo) "Kualitas Streaming" else "Streaming Quality"
         activeCategory == SettingsCategory.APP_ICONS -> if (isIndo) "Ikon Aplikasi" else "App Icons"
         activeCategory == SettingsCategory.APPEARANCE -> if (isIndo) "Kalibrasi Blur & FPS" else "Blur & FPS"
+        activeCategory == SettingsCategory.PERFORMANCE -> if (isIndo) "Performa & Kaca Cair" else "Performance & Glass"
         activeCategory == SettingsCategory.DYNAMIC_ISLAND_LOCK -> strings.settingsSectionIslandLock
+        activeCategory == SettingsCategory.CHANGELOG -> if (isIndo) "Catatan Pembaruan" else "Release Notes"
         activeCategory == SettingsCategory.OPEN_SOURCE_LICENSES ->
             if (isIndo) "Lisensi Sumber Terbuka" else "Open-Source Licenses"
         else -> strings.settingsSectionStorageUpdates
@@ -318,6 +325,15 @@ fun SettingsScreen(
                             onSetThemeMode = onSetThemeMode,
                             onUpdateSettings = onUpdateSettings
                         )
+
+                        SettingsCategory.PERFORMANCE.name -> SettingsPerformanceSubPage(
+                            settings = settings,
+                            onApplyPreset = onApplyPerformancePreset,
+                            onSaveBenchmarkResult = onSaveBenchmarkResult,
+                            onUpdateSettings = onUpdateSettings
+                        )
+
+                        SettingsCategory.CHANGELOG.name -> SettingsChangelogSubPage()
 
                         SettingsCategory.DYNAMIC_ISLAND_LOCK.name -> DynamicIslandLockSubPage(
                             settings = settings,
@@ -561,6 +577,15 @@ private fun SettingsIosInsetHomeList(
                     showDivider = true,
                     testTag = "settings_row_appearance"
                 )
+                val perfLabel = "${if (isIndo) settings.performanceMode.labelId else settings.performanceMode.labelEn} (${settings.activePerformanceEffectsCount}/9)"
+                IosInsetGroupedNavRow(
+                    icon = Icons.Outlined.Speed,
+                    title = if (isIndo) "Performa & Kaca Cair" else "Performance & Liquid Glass",
+                    valueText = perfLabel,
+                    onClick = { onSelectCategory(SettingsCategory.PERFORMANCE) },
+                    showDivider = true,
+                    testTag = "settings_row_performance"
+                )
                 IosInsetGroupedToggleRow(
                     icon = Icons.Outlined.Pets,
                     title = if (isIndo) "Animasi Maskot Critters" else "Critters Mascot Motion",
@@ -650,6 +675,14 @@ private fun SettingsIosInsetHomeList(
                     onClick = { onSelectCategory(SettingsCategory.STORAGE_UPDATES) },
                     showDivider = true,
                     testTag = "settings_row_clear_cache"
+                )
+                IosInsetGroupedNavRow(
+                    icon = Icons.Outlined.NewReleases,
+                    title = if (isIndo) "Catatan Pembaruan" else "Release Notes",
+                    badgeText = "v${BuildConfig.VERSION_NAME}",
+                    onClick = { onSelectCategory(SettingsCategory.CHANGELOG) },
+                    showDivider = true,
+                    testTag = "settings_row_changelog"
                 )
                 IosInsetGroupedNavRow(
                     icon = Icons.Outlined.Info,

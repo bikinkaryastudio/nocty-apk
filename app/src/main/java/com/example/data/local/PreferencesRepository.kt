@@ -20,8 +20,11 @@ import com.example.data.model.DynamicIslandModel
 import com.example.data.model.DynamicIslandNotifDuration
 import com.example.data.model.LockScreenStyle
 import com.example.data.model.NoctySettingsState
+import com.example.data.model.PerformancePresetMode
+import com.example.data.model.ProfileActivityStatus
 import com.example.data.model.ProfileBackgroundMode
 import com.example.data.model.RecentTrackEntry
+import com.example.data.model.ShazamHistoryItem
 import com.example.data.model.SpaceCardItem
 import com.example.data.model.SpaceCardType
 import com.example.data.model.Track
@@ -106,6 +109,22 @@ class PreferencesRepository(private val context: Context) {
         val CRITTERS_ANIMATION_ENABLED = booleanPreferencesKey("critters_animation_enabled")
         val LOCK_SCREEN_LYRICS_ENABLED = booleanPreferencesKey("lock_screen_lyrics_enabled")
         val DM_THREADS_JSON = stringPreferencesKey("dm_threads_json")
+
+        // Performance & Profile Status & Shazam History
+        val PERF_MODE = stringPreferencesKey("perf_mode")
+        val PERF_HAZE_GLASS = booleanPreferencesKey("perf_haze_glass")
+        val PERF_GLASS_REFRACTION = booleanPreferencesKey("perf_glass_refraction")
+        val PERF_LYRICS_BLUR = booleanPreferencesKey("perf_lyrics_blur")
+        val PERF_ANIMATED_ART = booleanPreferencesKey("perf_animated_art")
+        val PERF_ISLAND_MORPH = booleanPreferencesKey("perf_island_morph")
+        val PERF_HIGH_REFRESH = booleanPreferencesKey("perf_high_refresh")
+        val PERF_REALTIME_SPECTRUM = booleanPreferencesKey("perf_realtime_spectrum")
+        val PERF_STUDIO_PARTICLES = booleanPreferencesKey("perf_studio_particles")
+        val PERF_AUTOMIX_VISUALS = booleanPreferencesKey("perf_automix_visuals")
+        val LAST_BENCHMARK_FPS = intPreferencesKey("last_benchmark_fps")
+        val LAST_BENCHMARK_MODE = stringPreferencesKey("last_benchmark_mode")
+        val PROFILE_ACTIVITY_STATUS = stringPreferencesKey("profile_activity_status")
+        val SHAZAM_HISTORY_JSON = stringPreferencesKey("shazam_history_json")
     }
 
     private val defaultDynamicIslandEnabled: Boolean by lazy {
@@ -149,8 +168,26 @@ class PreferencesRepository(private val context: Context) {
             lockScreenLyricsEnabled = prefs[Keys.LOCK_SCREEN_LYRICS_ENABLED] ?: true,
             lockScreenStyle = LockScreenStyle.fromCode(prefs[Keys.LOCK_SCREEN_STYLE]),
             hasDismissedPermissionPrompt = prefs[Keys.HAS_DISMISSED_PERMISSION_PROMPT] ?: false,
-            activeAppIconKey = prefs[Keys.ACTIVE_APP_ICON_KEY] ?: "default"
+            activeAppIconKey = prefs[Keys.ACTIVE_APP_ICON_KEY] ?: "default",
+            performanceMode = PerformancePresetMode.fromCode(prefs[Keys.PERF_MODE]),
+            perfHazeGlass = prefs[Keys.PERF_HAZE_GLASS] ?: true,
+            perfGlassRefraction = prefs[Keys.PERF_GLASS_REFRACTION] ?: true,
+            perfLyricsBlur = prefs[Keys.PERF_LYRICS_BLUR] ?: true,
+            perfAnimatedAlbumArt = prefs[Keys.PERF_ANIMATED_ART] ?: false,
+            perfDynamicIslandMorph = prefs[Keys.PERF_ISLAND_MORPH] ?: true,
+            perfHighRefreshRate = prefs[Keys.PERF_HIGH_REFRESH] ?: true,
+            perfRealtimeSpectrum = prefs[Keys.PERF_REALTIME_SPECTRUM] ?: false,
+            perfStudioParticles = prefs[Keys.PERF_STUDIO_PARTICLES] ?: false,
+            perfAutomixVisuals = prefs[Keys.PERF_AUTOMIX_VISUALS] ?: true,
+            lastBenchmarkFps = prefs[Keys.LAST_BENCHMARK_FPS] ?: 0,
+            lastBenchmarkRecommendedMode = prefs[Keys.LAST_BENCHMARK_MODE]?.let { PerformancePresetMode.fromCode(it) },
+            profileActivityStatus = ProfileActivityStatus.fromCode(prefs[Keys.PROFILE_ACTIVITY_STATUS])
         )
+    }
+
+    val shazamHistoryFlow: Flow<List<ShazamHistoryItem>> = context.noctyDataStore.data.map { prefs ->
+        val raw = prefs[Keys.SHAZAM_HISTORY_JSON] ?: return@map emptyList()
+        runCatching { json.decodeFromString<List<ShazamHistoryItem>>(raw) }.getOrDefault(emptyList())
     }
 
     val critterGamificationFlow: Flow<CritterGamificationState> = context.noctyDataStore.data.map { prefs ->
@@ -309,7 +346,20 @@ class PreferencesRepository(private val context: Context) {
                 lockScreenLyricsEnabled = prefs[Keys.LOCK_SCREEN_LYRICS_ENABLED] ?: true,
                 lockScreenStyle = LockScreenStyle.fromCode(prefs[Keys.LOCK_SCREEN_STYLE]),
                 hasDismissedPermissionPrompt = prefs[Keys.HAS_DISMISSED_PERMISSION_PROMPT] ?: false,
-                activeAppIconKey = prefs[Keys.ACTIVE_APP_ICON_KEY] ?: "default"
+                activeAppIconKey = prefs[Keys.ACTIVE_APP_ICON_KEY] ?: "default",
+                performanceMode = PerformancePresetMode.fromCode(prefs[Keys.PERF_MODE]),
+                perfHazeGlass = prefs[Keys.PERF_HAZE_GLASS] ?: true,
+                perfGlassRefraction = prefs[Keys.PERF_GLASS_REFRACTION] ?: true,
+                perfLyricsBlur = prefs[Keys.PERF_LYRICS_BLUR] ?: true,
+                perfAnimatedAlbumArt = prefs[Keys.PERF_ANIMATED_ART] ?: false,
+                perfDynamicIslandMorph = prefs[Keys.PERF_ISLAND_MORPH] ?: true,
+                perfHighRefreshRate = prefs[Keys.PERF_HIGH_REFRESH] ?: true,
+                perfRealtimeSpectrum = prefs[Keys.PERF_REALTIME_SPECTRUM] ?: false,
+                perfStudioParticles = prefs[Keys.PERF_STUDIO_PARTICLES] ?: false,
+                perfAutomixVisuals = prefs[Keys.PERF_AUTOMIX_VISUALS] ?: true,
+                lastBenchmarkFps = prefs[Keys.LAST_BENCHMARK_FPS] ?: 0,
+                lastBenchmarkRecommendedMode = prefs[Keys.LAST_BENCHMARK_MODE]?.let { PerformancePresetMode.fromCode(it) },
+                profileActivityStatus = ProfileActivityStatus.fromCode(prefs[Keys.PROFILE_ACTIVITY_STATUS])
             )
             val updated = transform(current)
             prefs[Keys.SHOW_NOW_PLAYING_FRIENDS] = updated.showNowPlayingToFriends
@@ -347,6 +397,39 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.LOCK_SCREEN_STYLE] = updated.lockScreenStyle.code
             prefs[Keys.HAS_DISMISSED_PERMISSION_PROMPT] = updated.hasDismissedPermissionPrompt
             prefs[Keys.ACTIVE_APP_ICON_KEY] = updated.activeAppIconKey
+            prefs[Keys.PERF_MODE] = updated.performanceMode.code
+            prefs[Keys.PERF_HAZE_GLASS] = updated.perfHazeGlass
+            prefs[Keys.PERF_GLASS_REFRACTION] = updated.perfGlassRefraction
+            prefs[Keys.PERF_LYRICS_BLUR] = updated.perfLyricsBlur
+            prefs[Keys.PERF_ANIMATED_ART] = updated.perfAnimatedAlbumArt
+            prefs[Keys.PERF_ISLAND_MORPH] = updated.perfDynamicIslandMorph
+            prefs[Keys.PERF_HIGH_REFRESH] = updated.perfHighRefreshRate
+            prefs[Keys.PERF_REALTIME_SPECTRUM] = updated.perfRealtimeSpectrum
+            prefs[Keys.PERF_STUDIO_PARTICLES] = updated.perfStudioParticles
+            prefs[Keys.PERF_AUTOMIX_VISUALS] = updated.perfAutomixVisuals
+            prefs[Keys.LAST_BENCHMARK_FPS] = updated.lastBenchmarkFps
+            if (updated.lastBenchmarkRecommendedMode != null) {
+                prefs[Keys.LAST_BENCHMARK_MODE] = updated.lastBenchmarkRecommendedMode.code
+            }
+            prefs[Keys.PROFILE_ACTIVITY_STATUS] = updated.profileActivityStatus.code
+        }
+    }
+
+    suspend fun recordShazamMatch(track: Track) {
+        context.noctyDataStore.edit { prefs ->
+            val current = prefs[Keys.SHAZAM_HISTORY_JSON]
+                ?.let { runCatching { json.decodeFromString<List<ShazamHistoryItem>>(it) }.getOrNull() }
+                .orEmpty()
+            val entry = ShazamHistoryItem(
+                id = "shz_${UUID.randomUUID().toString().take(8)}",
+                track = track,
+                recognizedAtMs = System.currentTimeMillis()
+            )
+            val updated = (listOf(entry) + current.filterNot {
+                it.track.title.equals(track.title, ignoreCase = true) &&
+                    it.track.artist.equals(track.artist, ignoreCase = true)
+            }).take(25)
+            prefs[Keys.SHAZAM_HISTORY_JSON] = json.encodeToString(updated)
         }
     }
 

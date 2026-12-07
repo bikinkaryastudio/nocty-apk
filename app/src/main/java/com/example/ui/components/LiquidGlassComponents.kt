@@ -145,6 +145,7 @@ fun AtmosphericMeshGlow(
     modifier: Modifier = Modifier
 ) {
     val colors = NoctyTheme.colors
+    val perfFlags = NoctyTheme.performanceFlags
     val animPrimary by animateColorAsState(
         targetValue = primaryGlow,
         animationSpec = tween(durationMillis = 900, easing = FastOutSlowInEasing),
@@ -190,8 +191,9 @@ fun AtmosphericMeshGlow(
         if (!hasGlow || size.width <= 0f || size.height <= 0f) return@Canvas
 
         val maxDim = max(size.width, size.height)
-        val motionAmp = if (isPlaying) 0.08f else 0.025f
-        val pulse = if (isPlaying) breatheScale else 0.96f
+        val animateAmbient = isPlaying && (perfFlags.studioParticles || perfFlags.automixVisuals)
+        val motionAmp = if (animateAmbient) 0.08f else 0.0f
+        val pulse = if (animateAmbient) breatheScale else 0.96f
 
         val orb1Center = Offset(
             x = size.width * (0.28f + cos(driftPhase) * motionAmp),
@@ -285,16 +287,17 @@ fun LiquidGlassSurface(
 ) {
     val colors = NoctyTheme.colors
     val intensity = NoctyTheme.glassIntensity
+    val perfFlags = NoctyTheme.performanceFlags
     val fillBase = if (elevated) colors.glassSurfaceElevated else colors.glassSurface
 
-    val blurModifier = if (hazeState != null) {
+    val blurModifier = if (hazeState != null && perfFlags.hazeGlass) {
         Modifier.hazeEffect(
             state = hazeState,
             style = HazeStyle(
                 backgroundColor = fillBase,
                 tint = HazeTint(fillBase),
                 blurRadius = (26f * intensity).dp,
-                noiseFactor = 0.025f
+                noiseFactor = if (perfFlags.glassRefraction) 0.025f else 0f
             )
         )
     } else {
@@ -319,18 +322,22 @@ fun LiquidGlassSurface(
         modifier = modifier
             .clip(shape)
             .then(blurModifier)
-            .drawBehind {
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = if (colors.isDark) 0.06f else 0.35f),
-                            Color.Transparent
-                        ),
-                        startY = 0f,
-                        endY = size.height * 0.28f
-                    )
-                )
-            }
+            .then(
+                if (perfFlags.glassRefraction) {
+                    Modifier.drawBehind {
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.White.copy(alpha = if (colors.isDark) 0.06f else 0.35f),
+                                    Color.Transparent
+                                ),
+                                startY = 0f,
+                                endY = size.height * 0.28f
+                            )
+                        )
+                    }
+                } else Modifier
+            )
             .border(width = 1.dp, brush = borderBrush, shape = shape),
         content = content
     )
@@ -346,15 +353,16 @@ fun Ios26GlassPanel(
 ) {
     val colors = NoctyTheme.colors
     val intensity = NoctyTheme.glassIntensity
+    val perfFlags = NoctyTheme.performanceFlags
     val blurTint = if (colors.isDark) Color(0x781C1C1E) else Color(0x8CEFF3FA)
-    val hazeModifier = if (hazeState != null) {
+    val hazeModifier = if (hazeState != null && perfFlags.hazeGlass) {
         Modifier.hazeEffect(
             state = hazeState,
             style = HazeStyle(
                 backgroundColor = colors.canvas,
                 tint = HazeTint(blurTint),
                 blurRadius = (blurRadius.value * intensity).dp,
-                noiseFactor = 0.03f
+                noiseFactor = if (perfFlags.glassRefraction) 0.03f else 0f
             )
         )
     } else {
@@ -371,18 +379,22 @@ fun Ios26GlassPanel(
             )
             .clip(shape)
             .then(hazeModifier)
-            .drawBehind {
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = if (colors.isDark) 0.07f else 0.42f),
-                            Color.Transparent
-                        ),
-                        startY = 0f,
-                        endY = size.height * 0.35f
-                    )
-                )
-            }
+            .then(
+                if (perfFlags.glassRefraction) {
+                    Modifier.drawBehind {
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.White.copy(alpha = if (colors.isDark) 0.07f else 0.42f),
+                                    Color.Transparent
+                                ),
+                                startY = 0f,
+                                endY = size.height * 0.35f
+                            )
+                        )
+                    }
+                } else Modifier
+            )
             .border(
                 width = 1.dp,
                 brush = Brush.verticalGradient(
@@ -453,9 +465,14 @@ fun DynamicIslandWidget(
     offsetX: Int = 0,
     currentLyricLine: String? = null,
     incomingNotification: NoctyIncomingNotification? = null,
+    transitionModeCode: String = "automix",
     onDismissNotification: () -> Unit = {}
 ) {
     var expanded by remember { mutableStateOf(false) }
+    var isElasticMerging by remember { mutableStateOf(false) }
+    var prevTrackId by remember { mutableStateOf(track.id) }
+    var prevTransitionCode by remember { mutableStateOf(transitionModeCode) }
+    val perfFlags = NoctyTheme.performanceFlags
     val haptics = LocalHapticFeedback.current
     val hapticsEnabled = NoctyTheme.hapticsEnabled
     val hazeState = LocalBackgroundHazeState.current
@@ -463,6 +480,19 @@ fun DynamicIslandWidget(
     val remainingMs = (safeDuration - positionMs).coerceAtLeast(0L)
     val progress = (positionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
     val hasNotif = incomingNotification != null
+
+    androidx.compose.runtime.LaunchedEffect(track.id, transitionModeCode, incomingNotification?.id, model) {
+        val changed = track.id != prevTrackId || transitionModeCode != prevTransitionCode
+        prevTrackId = track.id
+        prevTransitionCode = transitionModeCode
+        if (model == DynamicIslandModel.SPLIT_SATELLITE && perfFlags.dynamicIslandMorph && (changed || hasNotif)) {
+            isElasticMerging = true
+            kotlinx.coroutines.delay(1_450L)
+            isElasticMerging = false
+        } else {
+            isElasticMerging = false
+        }
+    }
 
     val stageKey = when {
         hasNotif -> "notif"
@@ -472,20 +502,24 @@ fun DynamicIslandWidget(
 
     val morphTransition = updateTransition(targetState = stageKey, label = "dynamicIslandMorph")
     val targetCorner by morphTransition.animateDp(
-        transitionSpec = { spring(dampingRatio = 0.82f, stiffness = 360f) },
+        transitionSpec = { spring(dampingRatio = 0.76f, stiffness = 340f) },
         label = "islandCorner"
     ) { stage ->
         when {
             model == DynamicIslandModel.CONCAVE_NOTCH -> 24.dp
-            stage == "expanded" || stage == "notif" -> 34.dp
+            stage == "expanded" || stage == "notif" -> 28.dp
             else -> 99.dp
         }
     }
     val containerScale by morphTransition.animateFloat(
-        transitionSpec = { spring(dampingRatio = 0.82f, stiffness = 360f) },
+        transitionSpec = { spring(dampingRatio = 0.72f, stiffness = 320f) },
         label = "islandScale"
     ) { stage ->
-        if (stage == "compact") 0.992f else 1.0f
+        when {
+            stage == "compact" && isElasticMerging -> 1.035f
+            stage == "compact" -> 0.992f
+            else -> 1.0f
+        }
     }
 
     val shape: Shape = if (model == DynamicIslandModel.CONCAVE_NOTCH && !expanded && !hasNotif) {
@@ -502,7 +536,7 @@ fun DynamicIslandWidget(
     var horizDragAccum by remember { mutableFloatStateOf(0f) }
     var vertDragAccum by remember { mutableFloatStateOf(0f) }
 
-    val glassModifier = if (isGlass && hazeState != null) {
+    val glassModifier = if (isGlass && hazeState != null && perfFlags.hazeGlass) {
         Modifier.hazeEffect(
             state = hazeState,
             style = HazeStyle(
@@ -516,19 +550,67 @@ fun DynamicIslandWidget(
         Modifier.background(bgColor)
     }
 
-    Box(
+    val isSplitCompact = model == DynamicIslandModel.SPLIT_SATELLITE && stageKey == "compact" && !isElasticMerging
+    val satelliteGap by animateDpAsState(
+        targetValue = if (isSplitCompact) 8.dp else 0.dp,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 320f),
+        label = "splitSatelliteGap"
+    )
+    val satelliteSize by animateDpAsState(
+        targetValue = if (isSplitCompact) 34.dp else 0.dp,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 320f),
+        label = "splitSatelliteSize"
+    )
+
+    Row(
         modifier = modifier
             .offset { IntOffset(offsetX, 0) }
             .graphicsLayer {
                 scaleX = containerScale
                 scaleY = containerScale
+            },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(satelliteGap)
+    ) {
+        // Left Detached Audio Satellite (visible in compact Split-Satellite idle state)
+        if (satelliteSize > 2.dp) {
+            Box(
+                modifier = Modifier
+                    .size(satelliteSize)
+                    .shadow(14.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.6f))
+                    .clip(CircleShape)
+                    .then(glassModifier)
+                    .border(
+                        1.dp,
+                        Color.White.copy(alpha = if (isGlass) 0.28f else 0.18f),
+                        CircleShape
+                    )
+                    .clickable {
+                        if (hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onTogglePlayPause()
+                    }
+                    .testTag("dynamic_island_left_satellite"),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(if (isPlaying) 12.dp else 9.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (isPlaying) NoctyPalette.SuccessMint else Color.White.copy(alpha = 0.45f)
+                        )
+                )
             }
-            .animateContentSize(
-                animationSpec = spring(dampingRatio = 0.82f, stiffness = 360f)
-            )
-            .shadow(18.dp, shape, ambientColor = Color.Black.copy(alpha = 0.65f))
-            .clip(shape)
-            .then(glassModifier)
+        }
+
+        Box(
+            modifier = Modifier
+                .animateContentSize(
+                    animationSpec = spring(dampingRatio = 0.72f, stiffness = 320f)
+                )
+                .shadow(18.dp, shape, ambientColor = Color.Black.copy(alpha = 0.65f))
+                .clip(shape)
+                .then(glassModifier)
             .then(
                 if (model != DynamicIslandModel.CONCAVE_NOTCH) {
                     Modifier.border(
@@ -930,6 +1012,56 @@ fun DynamicIslandWidget(
                 }
             }
         }
+        }
+
+        // Right Detached Ring Satellite (progress ring + mini cover art)
+        if (satelliteSize > 2.dp) {
+            Box(
+                modifier = Modifier
+                    .size(satelliteSize)
+                    .shadow(14.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.6f))
+                    .clip(CircleShape)
+                    .then(glassModifier)
+                    .border(
+                        1.dp,
+                        Color.White.copy(alpha = if (isGlass) 0.28f else 0.18f),
+                        CircleShape
+                    )
+                    .clickable {
+                        if (hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        expanded = true
+                    }
+                    .testTag("dynamic_island_right_satellite"),
+                contentAlignment = Alignment.Center
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize().padding(3.dp)) {
+                    drawArc(
+                        color = Color.White.copy(alpha = 0.18f),
+                        startAngle = -90f,
+                        sweepAngle = 360f,
+                        useCenter = false,
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.2.dp.toPx())
+                    )
+                    drawArc(
+                        color = dominantGlow,
+                        startAngle = -90f,
+                        sweepAngle = (progress * 360f).coerceIn(8f, 360f),
+                        useCenter = false,
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(
+                            width = 2.2.dp.toPx(),
+                            cap = androidx.compose.ui.graphics.StrokeCap.Round
+                        )
+                    )
+                }
+                NoctyCoverArt(
+                    coverUrl = track.coverUrl,
+                    contentDescription = track.title,
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clip(CircleShape)
+                )
+            }
+        }
     }
 }
 
@@ -973,264 +1105,7 @@ fun AnimatedAudioWaveform(
     }
 }
 
-/**
- * Floating iOS 26 Dock (`Beranda`, `Jelajah`, `Twin`, `Koleksi`, `Profil`) with smooth spring-physics
- * sliding liquid-glass pill bubble (`stiffness = Spring.StiffnessLow`, `dampingRatio = 0.78f`)
- * + Separate Search Orb.
- */
-@Composable
-fun Ios26BottomDockAndSearchOrb(
-    selectedTab: NoctyTab,
-    isSearchOpen: Boolean,
-    hazeState: HazeState,
-    onSelectTab: (NoctyTab) -> Unit,
-    onToggleSearch: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val strings = LocalNoctyStrings.current
-    val colors = NoctyTheme.colors
-    val haptics = LocalHapticFeedback.current
-    val hapticsEnabled = NoctyTheme.hapticsEnabled
-    val density = LocalDensity.current
-
-    val tabs = remember(strings) {
-        listOf(
-            Triple(NoctyTab.HOME, strings.navHome, Icons.Rounded.Home),
-            Triple(NoctyTab.EXPLORE, strings.navExplore, Icons.Rounded.Explore),
-            Triple(NoctyTab.TWIN, strings.navTwin, Icons.Rounded.Group),
-            Triple(NoctyTab.LIBRARY, strings.navLibrary, Icons.Rounded.LibraryMusic),
-            Triple(NoctyTab.PROFILE, strings.navProfile, Icons.Rounded.Person)
-        )
-    }
-
-    val targetIndex = tabs.indexOfFirst { it.first == selectedTab }.coerceAtLeast(0)
-    val animatedIndex by animateFloatAsState(
-        targetValue = targetIndex.toFloat(),
-        animationSpec = spring(
-            dampingRatio = 0.84f,
-            stiffness = 420f
-        ),
-        label = "dockBubbleIndex"
-    )
-    val bubbleAlpha by animateFloatAsState(
-        targetValue = if (isSearchOpen) 0f else 1f,
-        animationSpec = spring(
-            dampingRatio = 0.84f,
-            stiffness = 420f
-        ),
-        label = "dockBubbleAlpha"
-    )
-    val searchOrbScale by animateFloatAsState(
-        targetValue = if (isSearchOpen) 1.08f else 1f,
-        animationSpec = spring(
-            dampingRatio = 0.84f,
-            stiffness = 420f
-        ),
-        label = "searchOrbScale"
-    )
-    val dockMorphScale by animateFloatAsState(
-        targetValue = if (isSearchOpen) 0.97f else 1f,
-        animationSpec = spring(
-            dampingRatio = 0.84f,
-            stiffness = 420f
-        ),
-        label = "dockMorphScale"
-    )
-
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Ios26GlassPanel(
-            hazeState = hazeState,
-            shape = CircleShape,
-            modifier = Modifier
-                .weight(1f)
-                .height(60.dp)
-                .graphicsLayer {
-                    scaleX = dockMorphScale
-                    scaleY = dockMorphScale
-                }
-                .testTag("bottom_dock_capsule")
-        ) {
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 4.dp, vertical = 4.dp)
-            ) {
-                val slotWidth = maxWidth / tabs.size.toFloat()
-                val slotWidthPx = with(density) { slotWidth.toPx() }
-                val motionStretch = abs(animatedIndex - targetIndex.toFloat()).coerceIn(0f, 1.5f)
-                val stretchX = 1f + motionStretch * 0.14f
-                val stretchY = 1f - motionStretch * 0.045f
-
-                // Smooth spring-animated active Liquid Glass pill sliding underneath tab labels
-                Box(
-                    modifier = Modifier
-                        .offset {
-                            IntOffset(x = (animatedIndex * slotWidthPx).roundToInt(), y = 0)
-                        }
-                        .width(slotWidth)
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            alpha = bubbleAlpha
-                            scaleX = stretchX
-                            scaleY = stretchY
-                        }
-                        .clip(CircleShape)
-                        .background(
-                            brush = Brush.verticalGradient(
-                                colors = if (colors.isDark) {
-                                    listOf(
-                                        Color.White.copy(alpha = (0.24f + motionStretch * 0.08f).coerceAtMost(0.38f)),
-                                        Color.White.copy(alpha = 0.11f)
-                                    )
-                                } else {
-                                    listOf(
-                                        Color.White.copy(alpha = 0.96f),
-                                        Color(0x16000000)
-                                    )
-                                }
-                            )
-                        )
-                        .border(
-                            width = 1.dp,
-                            brush = Brush.verticalGradient(
-                                listOf(
-                                    colors.lensBorder.copy(alpha = (0.75f + motionStretch * 0.25f).coerceAtMost(1f)),
-                                    Color.White.copy(alpha = 0.14f)
-                                )
-                            ),
-                            shape = CircleShape
-                        )
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxSize(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    tabs.forEachIndexed { idx, (tab, label, icon) ->
-                        val isSelected = !isSearchOpen && selectedTab == tab
-                        val proximity = (1f - abs(animatedIndex - idx.toFloat())).coerceIn(0f, 1f) * bubbleAlpha
-                        val interactionSource = remember { MutableInteractionSource() }
-
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxSize()
-                                .clip(CircleShape)
-                                .clickable(
-                                    interactionSource = interactionSource,
-                                    indication = null,
-                                    onClick = {
-                                        if (hapticsEnabled) {
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        }
-                                        onSelectTab(tab)
-                                    }
-                                )
-                                .testTag("nav_tab_${tab.name.lowercase()}"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            val activeTint = if (colors.isDark) Color.White else Color(0xFF1C1C1E)
-                            val inactiveTint = colors.textSecondary
-                            val iconTint = Color(
-                                red = inactiveTint.red + (activeTint.red - inactiveTint.red) * proximity,
-                                green = inactiveTint.green + (activeTint.green - inactiveTint.green) * proximity,
-                                blue = inactiveTint.blue + (activeTint.blue - inactiveTint.blue) * proximity,
-                                alpha = inactiveTint.alpha + (activeTint.alpha - inactiveTint.alpha) * proximity
-                            )
-
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center,
-                                modifier = Modifier
-                                    .padding(horizontal = 2.dp)
-                                    .graphicsLayer {
-                                        val s = 1f + proximity * 0.05f
-                                        scaleX = s
-                                        scaleY = s
-                                    }
-                            ) {
-                                Icon(
-                                    imageVector = icon,
-                                    contentDescription = label,
-                                    tint = iconTint,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontSize = TextUnit(9.5f, TextUnitType.Sp)
-                                    ),
-                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                    color = iconTint,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Clip
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Standalone Floating Circular Search Orb (`ios26-search-orb`)
-        Ios26GlassPanel(
-            hazeState = hazeState,
-            shape = CircleShape,
-            modifier = Modifier
-                .size(60.dp)
-                .graphicsLayer {
-                    scaleX = searchOrbScale
-                    scaleY = searchOrbScale
-                }
-                .then(
-                    if (isSearchOpen) {
-                        Modifier.border(
-                            width = 1.5.dp,
-                            color = Color.White.copy(alpha = 0.72f),
-                            shape = CircleShape
-                        )
-                    } else Modifier
-                )
-                .clickable {
-                    if (hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onToggleSearch()
-                }
-                .testTag("search_orb_button")
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        if (isSearchOpen) {
-                            Color.White.copy(alpha = 0.16f)
-                        } else {
-                            Color.Transparent
-                        }
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Search,
-                    contentDescription = strings.navSearchOrb,
-                    tint = if (isSearchOpen) {
-                        if (colors.isDark) Color.White else Color(0xFF1C1C1E)
-                    } else {
-                        colors.textPrimary
-                    },
-                    modifier = Modifier.size(24.dp)
-                )
-            }
-        }
-    }
-}
+// Ios26BottomDockAndSearchOrb moved to LiquidBottomNavDock.kt
 
 @Composable
 fun FloatingMiniPlayer(

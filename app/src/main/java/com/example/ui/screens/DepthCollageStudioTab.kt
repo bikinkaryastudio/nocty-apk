@@ -113,6 +113,9 @@ fun DepthCollageStudioTab(
     var selectedPreset by remember { mutableStateOf(DepthCollagePreset.URBAN_COLLAGE) }
     var selectedTone by remember { mutableStateOf(DepthPhotoTone.CINEMATIC) }
     var depthEnabled by remember { mutableStateOf(true) }
+    var subjectScale by remember { mutableFloatStateOf(1f) }
+    var subjectOffsetX by remember { mutableFloatStateOf(0f) }
+    var subjectOffsetY by remember { mutableFloatStateOf(0f) }
     var videoDurationSec by remember { mutableIntStateOf(15) }
 
     var bgPhotoBitmap by remember { mutableStateOf<Bitmap?>(null) }
@@ -172,6 +175,9 @@ fun DepthCollageStudioTab(
         selectedPreset,
         selectedTone,
         depthEnabled,
+        subjectScale,
+        subjectOffsetX,
+        subjectOffsetY,
         previewTimeSec
     ) {
         val rendered = withContext(Dispatchers.Default) {
@@ -194,6 +200,9 @@ fun DepthCollageStudioTab(
                 depthEnabled = depthEnabled,
                 progressFrac = progressFrac,
                 timeSec = previewTimeSec,
+                subjectScale = subjectScale,
+                subjectOffsetX = subjectOffsetX,
+                subjectOffsetY = subjectOffsetY,
                 typefaceRegular = typefaceRegular,
                 typefaceBold = typefaceBold
             )
@@ -492,6 +501,73 @@ fun DepthCollageStudioTab(
                         )
                     }
 
+                    if (depthEnabled && cutoutBitmap != null) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (isIndo) "Atur Posisi & Skala Subjek 3D" else "Adjust 3D Subject Scale & Position",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.textPrimary
+                                )
+                                Text(
+                                    text = if (isIndo) "Reset" else "Reset",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.accent,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            subjectScale = 1f
+                                            subjectOffsetX = 0f
+                                            subjectOffsetY = 0f
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                        .testTag("depth_reset_subject_transform")
+                                )
+                            }
+                            Text(
+                                text = "${if (isIndo) "Skala" else "Scale"} ${(subjectScale * 100).toInt()}%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary
+                            )
+                            com.example.ui.components.NoctyGlassSlider(
+                                value = subjectScale,
+                                onValueChange = { subjectScale = it },
+                                valueRange = 0.75f..1.35f,
+                                activeColor = colors.accent,
+                                modifier = Modifier.testTag("depth_subject_scale_slider")
+                            )
+                            Text(
+                                text = if (isIndo) "Geser Horizontal / Vertikal" else "Horizontal / Vertical Pan",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                com.example.ui.components.NoctyGlassSlider(
+                                    value = subjectOffsetX,
+                                    onValueChange = { subjectOffsetX = it },
+                                    valueRange = -0.25f..0.25f,
+                                    activeColor = colors.accent,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("depth_subject_x_slider")
+                                )
+                                com.example.ui.components.NoctyGlassSlider(
+                                    value = subjectOffsetY,
+                                    onValueChange = { subjectOffsetY = it },
+                                    valueRange = -0.25f..0.25f,
+                                    activeColor = colors.accent,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("depth_subject_y_slider")
+                                )
+                            }
+                        }
+                    }
+
                     Text(
                         text = if (isIndo) "3 Preset Kolase CapCut" else "3 CapCut Collage Presets",
                         style = MaterialTheme.typography.titleSmall,
@@ -722,7 +798,10 @@ fun DepthCollageStudioTab(
                                             lyrics = lyricLinesText,
                                             preset = selectedPreset,
                                             tone = selectedTone,
-                                            depthEnabled = depthEnabled
+                                            depthEnabled = depthEnabled,
+                                            subjectScale = subjectScale,
+                                            subjectOffsetX = subjectOffsetX,
+                                            subjectOffsetY = subjectOffsetY
                                         )
                                         isExportingPhoto = false
                                         res.onSuccess { exported ->
@@ -769,6 +848,9 @@ fun DepthCollageStudioTab(
                                             preset = selectedPreset,
                                             tone = selectedTone,
                                             depthEnabled = depthEnabled,
+                                            subjectScale = subjectScale,
+                                            subjectOffsetX = subjectOffsetX,
+                                            subjectOffsetY = subjectOffsetY,
                                             durationSeconds = videoDurationSec,
                                             onProgress = { p -> videoExportProgress = p }
                                         )

@@ -78,6 +78,7 @@ import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.MusicVideo
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Pause
@@ -688,6 +689,16 @@ fun NowPlayingSheet(
                                     onOpenLyricCard = { quote -> lyricCardQuote = quote }
                                 )
                             }
+
+                            NowPlayingViewMode.CHORDS_LYRICS -> {
+                                ChordLyricsStage(
+                                    track = track,
+                                    lyrics = lyrics,
+                                    positionMs = playbackState.positionMs,
+                                    offsetMs = lyricOffsetMs,
+                                    onSeekTo = onSeekTo
+                                )
+                            }
                         }
                     }
                 }
@@ -836,6 +847,31 @@ fun NowPlayingSheet(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        LiquidGlassSurface(
+                            shape = CircleShape,
+                            elevated = viewMode == NowPlayingViewMode.CHORDS_LYRICS,
+                            accentBorderColor = if (viewMode == NowPlayingViewMode.CHORDS_LYRICS) colors.textPrimary.copy(alpha = 0.55f) else null,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clickable {
+                                    viewMode = if (viewMode == NowPlayingViewMode.CHORDS_LYRICS) {
+                                        NowPlayingViewMode.ARTWORK
+                                    } else {
+                                        NowPlayingViewMode.CHORDS_LYRICS
+                                    }
+                                }
+                                .testTag("now_playing_chords_toggle")
+                        ) {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MusicNote,
+                                    contentDescription = if (isIndonesian) "Chord & Lirik" else "Chords & Lyrics",
+                                    tint = if (viewMode == NowPlayingViewMode.CHORDS_LYRICS) colors.textPrimary else colors.textSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
                         LiquidGlassSurface(
                             shape = CircleShape,
                             elevated = viewMode == NowPlayingViewMode.LYRICS,

@@ -7,9 +7,11 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas as AndroidCanvas
 import android.graphics.Color as AndroidColor
+import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.os.Build
 import android.os.Environment
@@ -72,6 +74,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -115,13 +118,23 @@ import kotlin.math.roundToInt
 enum class SlipTemplateId(
     val labelId: String,
     val labelEn: String,
-    @DrawableRes val drawableRes: Int,
+    @DrawableRes val drawableRes: Int? = null,
     val leftFrac: Float,
     val topFrac: Float,
     val widthFrac: Float,
     val heightFrac: Float,
     val rotationDeg: Float
 ) {
+    CLASSIC(
+        labelId = "Struk Klasik",
+        labelEn = "Classic Receipt",
+        drawableRes = null,
+        leftFrac = 0.200f,
+        topFrac = 0.165f,
+        widthFrac = 0.600f,
+        heightFrac = 0.670f,
+        rotationDeg = 0f
+    ),
     DENIM(
         labelId = "Denim Patch",
         labelEn = "Denim Patch",
@@ -361,12 +374,45 @@ fun SlipNoctyReceiptTab(
                                             shape = shape
                                         )
                                 ) {
-                                    Image(
-                                        painter = painterResource(id = template.drawableRes),
-                                        contentDescription = if (isIndonesian) template.labelId else template.labelEn,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
+                                    val drawableRes = template.drawableRes
+                                    if (drawableRes != null) {
+                                        Image(
+                                            painter = painterResource(id = drawableRes),
+                                            contentDescription = if (isIndonesian) template.labelId else template.labelEn,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(
+                                                    Brush.verticalGradient(
+                                                        listOf(Color(0xFF14161D), Color(0xFF21242E))
+                                                    )
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .padding(horizontal = 13.dp, vertical = 16.dp)
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(Color(0xFFF7F5EE))
+                                                    .padding(horizontal = 6.dp, vertical = 8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                repeat(6) { idx ->
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth(if (idx % 2 == 0) 0.9f else 0.65f)
+                                                            .height(2.5.dp)
+                                                            .background(Color(0xFF2B2D33))
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                                 Text(
                                     text = if (isIndonesian) template.labelId else template.labelEn,
@@ -573,17 +619,47 @@ private fun SlipNoctyStoryPreviewCard(
         val cardW = maxWidth
         val cardH = maxHeight
 
-        Image(
-            painter = painterResource(id = template.drawableRes),
-            contentDescription = if (isIndonesian) template.labelId else template.labelEn,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
-        )
-
         val boxW = cardW * template.widthFrac
         val boxH = cardH * template.heightFrac
         val boxX = cardW * template.leftFrac
         val boxY = cardH * template.topFrac
+
+        val drawableRes = template.drawableRes
+        if (drawableRes != null) {
+            Image(
+                painter = painterResource(id = drawableRes),
+                contentDescription = if (isIndonesian) template.labelId else template.labelEn,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color(0xFF111319),
+                                Color(0xFF1B1E27),
+                                Color(0xFF0E1015)
+                            )
+                        )
+                    )
+            ) {
+                Box(
+                    modifier = Modifier
+                        .padding(
+                            start = (boxX - 10.dp).coerceAtLeast(10.dp),
+                            top = (boxY - 12.dp).coerceAtLeast(12.dp)
+                        )
+                        .size(width = boxW + 20.dp, height = boxH + 24.dp)
+                        .shadow(16.dp, RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFFF8F6EF))
+                        .border(0.8.dp, Color(0xFFDBD6C7), RoundedCornerShape(8.dp))
+                )
+            }
+        }
 
         val denseMode = receipt.items.size > 6
         val baseSp = with(density) {
@@ -1014,8 +1090,19 @@ private suspend fun renderSlipNoctyBitmap1080x1920(
     val output = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
     val canvas = AndroidCanvas(output)
 
-    val opts = BitmapFactory.Options().apply { inScaled = false }
-    val rawTemplate = BitmapFactory.decodeResource(context.resources, template.drawableRes, opts)
+    val boxLeft = targetW * template.leftFrac
+    val boxTop = targetH * template.topFrac
+    val boxW = targetW * template.widthFrac
+    val boxH = targetH * template.heightFrac
+    val boxRect = RectF(boxLeft, boxTop, boxLeft + boxW, boxTop + boxH)
+
+    val drawableRes = template.drawableRes
+    val rawTemplate = if (drawableRes != null) {
+        val opts = BitmapFactory.Options().apply { inScaled = false }
+        BitmapFactory.decodeResource(context.resources, drawableRes, opts)
+    } else {
+        null
+    }
     if (rawTemplate != null) {
         val scale = max(targetW.toFloat() / rawTemplate.width, targetH.toFloat() / rawTemplate.height)
         val dx = (targetW - rawTemplate.width * scale) * 0.5f
@@ -1028,14 +1115,45 @@ private suspend fun renderSlipNoctyBitmap1080x1920(
         canvas.drawBitmap(rawTemplate, matrix, bitmapPaint)
         rawTemplate.recycle()
     } else {
-        canvas.drawColor(AndroidColor.WHITE)
-    }
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f,
+                0f,
+                targetW.toFloat(),
+                targetH.toFloat(),
+                intArrayOf(0xFF101218.toInt(), 0xFF1D202A.toInt(), 0xFF0C0E13.toInt()),
+                floatArrayOf(0f, 0.55f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRect(0f, 0f, targetW.toFloat(), targetH.toFloat(), bgPaint)
 
-    val boxLeft = targetW * template.leftFrac
-    val boxTop = targetH * template.topFrac
-    val boxW = targetW * template.widthFrac
-    val boxH = targetH * template.heightFrac
-    val boxRect = RectF(boxLeft, boxTop, boxLeft + boxW, boxTop + boxH)
+        val paperPadX = 36f
+        val paperPadY = 44f
+        val paperRect = RectF(
+            boxRect.left - paperPadX,
+            boxRect.top - paperPadY,
+            boxRect.right + paperPadX,
+            boxRect.bottom + paperPadY
+        )
+        val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0x77000000
+            setShadowLayer(42f, 0f, 20f, 0x99000000.toInt())
+        }
+        canvas.drawRoundRect(paperRect, 20f, 20f, shadowPaint)
+
+        val paperPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFFF8F6EF.toInt()
+        }
+        canvas.drawRoundRect(paperRect, 20f, 20f, paperPaint)
+
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2.5f
+            color = 0xFFDBD6C7.toInt()
+        }
+        canvas.drawRoundRect(paperRect, 20f, 20f, borderPaint)
+    }
 
     val monoRegular = runCatching {
         ResourcesCompat.getFont(context, R.font.jetbrains_mono)

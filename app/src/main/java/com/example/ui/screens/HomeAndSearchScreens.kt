@@ -6,6 +6,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
@@ -43,6 +44,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
@@ -68,6 +70,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -83,6 +86,7 @@ import com.example.system.NoctyShazamEngine
 import kotlinx.coroutines.launch
 import coil3.compose.AsyncImage
 import com.example.data.model.CuratedMoodChannel
+import com.example.data.model.ShazamHistoryItem
 import com.example.data.model.Track
 import com.example.data.model.UserProfile
 import com.example.i18n.LocalNoctyStrings
@@ -642,11 +646,13 @@ fun SearchOverlayScreen(
     isPlaying: Boolean,
     bottomContentPadding: Dp,
     shazamCatalogPool: List<Track> = emptyList(),
+    shazamHistory: List<ShazamHistoryItem> = emptyList(),
     onQueryChange: (String) -> Unit,
     onSubmitQuery: (String) -> Unit,
     onClearHistory: () -> Unit,
     onSelectChannel: (CuratedMoodChannel) -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
+    onRecordShazamMatch: (Track) -> Unit = {},
     onToggleFavorite: (Track) -> Unit,
     onOpenArtist: (String) -> Unit,
     onClose: () -> Unit,
@@ -682,6 +688,7 @@ fun SearchOverlayScreen(
                     } else {
                         "Matched: ${matched.title} — ${matched.artist}"
                     }
+                    onRecordShazamMatch(matched)
                     onPlayTrack(matched, pool)
                 } else {
                     shazamStatus = if (isIndonesian) "Belum menemukan kecocokan." else "No acoustic match found."
@@ -752,6 +759,94 @@ fun SearchOverlayScreen(
                         }
                     }
                     Spacer(modifier = Modifier.height(18.dp))
+                }
+            }
+
+            if (shazamHistory.isNotEmpty()) {
+                item {
+                    SectionHeader(
+                        title = if (isIndonesian) "Riwayat Identifikasi Shazam" else "Shazam Recognition History"
+                    )
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(shazamHistory, key = { it.id }) { item ->
+                            val track = item.track
+                            LiquidGlassSurface(
+                                shape = RoundedCornerShape(18.dp),
+                                accentBorderColor = if (track.id == currentTrackId) track.accentColor else null,
+                                modifier = Modifier
+                                    .width(232.dp)
+                                    .clickable {
+                                        onPlayTrack(track, shazamHistory.map { it.track })
+                                    }
+                                    .testTag("shazam_history_${item.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    NoctyCoverArt(
+                                        coverUrl = track.coverUrl,
+                                        contentDescription = track.title,
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = track.title,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = colors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = track.artist,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onToggleFavorite(track) },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("shazam_fav_${item.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (track.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                            contentDescription = if (isIndonesian) "Favoritkan" else "Favorite",
+                                            tint = if (track.isFavorite) NoctyPalette.PinkRefractive else colors.textSecondary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            onPlayTrack(track, shazamHistory.map { it.track })
+                                        },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("shazam_play_${item.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PlayArrow,
+                                            contentDescription = if (isIndonesian) "Putar" else "Play",
+                                            tint = Color(0xFF7CE8FF),
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(16.dp))
                 }
             }
 
@@ -927,6 +1022,7 @@ fun SearchOverlayScreen(
                     )
 
                     if (shazamListening || !shazamStatus.isNullOrBlank()) {
+                        val avgEnergy = shazamBands.average().toFloat().coerceIn(0.15f, 1f)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -937,6 +1033,32 @@ fun SearchOverlayScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
+                            Box(
+                                modifier = Modifier.size(30.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                    val c = center
+                                    val maxR = size.minDimension * 0.48f
+                                    drawCircle(
+                                        color = Color(0xFF7CE8FF).copy(alpha = if (shazamListening) 0.28f else 0.16f),
+                                        radius = maxR * (0.65f + 0.35f * avgEnergy),
+                                        center = c,
+                                        style = Stroke(width = 1.4.dp.toPx())
+                                    )
+                                    drawCircle(
+                                        color = Color(0xFF7CE8FF).copy(alpha = if (shazamListening) 0.55f else 0.3f),
+                                        radius = maxR * (0.38f + 0.25f * avgEnergy),
+                                        center = c,
+                                        style = Stroke(width = 1.6.dp.toPx())
+                                    )
+                                    drawCircle(
+                                        color = Color(0xFF7CE8FF),
+                                        radius = maxR * 0.18f,
+                                        center = c
+                                    )
+                                }
+                            }
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(3.dp),
                                 verticalAlignment = Alignment.CenterVertically,
