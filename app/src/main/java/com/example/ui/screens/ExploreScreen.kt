@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -67,10 +68,11 @@ fun ExploreScreen(
     val isIndonesian = strings.language == NoctyLanguage.INDONESIAN
     val activeChannel = curatedChannels.firstOrNull { it.id == selectedChannelId }
 
-    LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = topOverlayPadding, bottom = bottomContentPadding)
-    ) {
+    Box(modifier = modifier.fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = topOverlayPadding, bottom = bottomContentPadding + 68.dp)
+        ) {
         item {
             Column(
                 modifier = Modifier
@@ -293,6 +295,44 @@ fun ExploreScreen(
                         onOpenArtist = { onOpenArtist(track.artist) }
                     )
                 }
+            }
+        }
+        }
+
+        // Bottom-reachable glass Search capsule right above the navigation dock
+        LiquidGlassSurface(
+            shape = CircleShape,
+            elevated = true,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 20.dp)
+                .padding(bottom = (bottomContentPadding - 16.dp).coerceAtLeast(88.dp))
+                .widthIn(max = 460.dp)
+                .fillMaxWidth()
+                .clickable(onClick = onOpenSearch)
+                .testTag("explore_bottom_search_capsule")
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = strings.navSearchOrb,
+                    tint = colors.textPrimary,
+                    modifier = Modifier.size(19.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (isIndonesian) "Cari Lagu / Artis" else "Search Songs / Artists",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }

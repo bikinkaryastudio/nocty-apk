@@ -184,7 +184,7 @@ fun HomeScreen(
                     )
                 }
 
-                // Strictly 2 small glass action buttons: Settings + Profile Avatar
+                // Strictly 2 clean glass action buttons: Settings + Profile Avatar
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically

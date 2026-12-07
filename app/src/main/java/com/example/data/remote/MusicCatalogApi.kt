@@ -1305,7 +1305,7 @@ class MusicCatalogApi {
                         val rate = if (codec == "OPUS") 48000 else 44100
                         StreamCandidate(
                             url = url,
-                            userAgent = "NOCTY-Android/5.0",
+                            userAgent = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36",
                             useBrowserReferer = false,
                             bitrateKbps = (bitrate / 1000).coerceIn(48, 320),
                             codec = codec,
@@ -1327,7 +1327,7 @@ class MusicCatalogApi {
                         if (!url.startsWith("https://")) return@mapNotNull null
                         StreamCandidate(
                             url = url,
-                            userAgent = "NOCTY-Android/5.0",
+                            userAgent = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36",
                             useBrowserReferer = false,
                             bitrateKbps = 128,
                             codec = "AAC",
@@ -1384,7 +1384,7 @@ class MusicCatalogApi {
                                 val codec = if (mime.contains("webm") || mime.contains("opus")) "OPUS" else "AAC"
                                 StreamCandidate(
                                     url = url,
-                                    userAgent = "NOCTY-Android/5.0",
+                                    userAgent = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36",
                                     useBrowserReferer = false,
                                     bitrateKbps = (bitrate / 1000).coerceIn(48, 320),
                                     codec = codec,
@@ -1422,7 +1422,7 @@ class MusicCatalogApi {
                             val codec = if (type.contains("opus") || type.contains("webm")) "OPUS" else "AAC"
                             StreamCandidate(
                                 url = url,
-                                userAgent = "NOCTY-Android/5.0",
+                                userAgent = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36",
                                 useBrowserReferer = false,
                                 bitrateKbps = (bitrate / 1000).coerceIn(48, 320),
                                 codec = codec,
@@ -1440,7 +1440,7 @@ class MusicCatalogApi {
                             if (!url.startsWith("https://")) return@mapNotNull null
                             StreamCandidate(
                                 url = url,
-                                userAgent = "NOCTY-Android/5.0",
+                                userAgent = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36",
                                 useBrowserReferer = false,
                                 bitrateKbps = 128,
                                 codec = "AAC",

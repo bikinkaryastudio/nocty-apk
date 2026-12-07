@@ -28,11 +28,18 @@ data class StreamHeaderPolicy(
 )
 
 object NoctyStreamHeaderBridge {
+    private const val DEFAULT_BROWSER_UA =
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
+
     @Volatile
     var activePolicy: StreamHeaderPolicy = StreamHeaderPolicy(
-        userAgent = "NOCTY-Android/5.0",
+        userAgent = DEFAULT_BROWSER_UA,
         useBrowserReferer = false
     )
+
+    @Volatile
+    @OptIn(UnstableApi::class)
+    var httpDataSourceFactoryProvider: ((uriStr: String, policy: StreamHeaderPolicy) -> DefaultHttpDataSource.Factory)? = null
 
     private val urlPolicies = ConcurrentHashMap<String, StreamHeaderPolicy>()
 
@@ -41,7 +48,7 @@ object NoctyStreamHeaderBridge {
         userAgent: String?,
         useBrowserReferer: Boolean = false
     ) {
-        val cleanUa = userAgent?.trim()?.takeIf { it.isNotBlank() } ?: "NOCTY-Android/5.0"
+        val cleanUa = userAgent?.trim()?.takeIf { it.isNotBlank() } ?: DEFAULT_BROWSER_UA
         val policy = StreamHeaderPolicy(
             userAgent = cleanUa,
             useBrowserReferer = useBrowserReferer
@@ -119,22 +126,25 @@ object NoctyMediaCache {
 
                 private fun buildHttpFactory(uriStr: String): DefaultHttpDataSource.Factory {
                     val policy = NoctyStreamHeaderBridge.resolvePolicy(uriStr)
-                    val factory = DefaultHttpDataSource.Factory()
-                        .setUserAgent(policy.userAgent)
-                        .setConnectTimeoutMs(12_000)
-                        .setReadTimeoutMs(18_000)
-                        .setAllowCrossProtocolRedirects(true)
-                    // Never send browser Origin/Referer headers for native InnerTube clients
-                    if (policy.useBrowserReferer && (
-                            uriStr.contains("googlevideo.com", ignoreCase = true) ||
-                                uriStr.contains("youtube.com", ignoreCase = true)
-                            )
-                    ) {
-                        factory.setDefaultRequestProperties(
-                            mapOf("Referer" to "https://www.youtube.com/")
-                        )
+                    NoctyStreamHeaderBridge.httpDataSourceFactoryProvider?.invoke(uriStr, policy)?.let {
+                        return it
                     }
-                    return factory
+                    val headers = buildMap {
+                        put("User-Agent", policy.userAgent)
+                        if (policy.useBrowserReferer && (
+                                uriStr.contains("googlevideo.com", ignoreCase = true) ||
+                                    uriStr.contains("youtube.com", ignoreCase = true)
+                                )
+                        ) {
+                            put("Referer", "https://www.youtube.com/")
+                        }
+                    }
+                    return DefaultHttpDataSource.Factory()
+                        .setUserAgent(policy.userAgent)
+                        .setDefaultRequestProperties(headers)
+                        .setConnectTimeoutMs(4_000)
+                        .setReadTimeoutMs(8_000)
+                        .setAllowCrossProtocolRedirects(true)
                 }
 
                 private fun parseTotalLengthFromHeaders(headers: Map<String, List<String>>): Long {

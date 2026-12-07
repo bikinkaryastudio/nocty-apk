@@ -95,8 +95,12 @@ internal fun SettingsChangelogSubPage(
                             "Performance & Liquid Glass sub-page with 9 individual toggles & live FPS device benchmark"
                         ),
                     ChangelogTagType.UI_MOTION to (
-                        "Dock Liquid Glass morphing ke Kapsul Status Profil & Dynamic Island Split-Satellite elastis" to
-                            "Morphing Liquid Glass Bottom Dock into Profile Status Capsule & Elastic Split-Satellite Island"
+                        "3 Mode Morphing Navbar & Mini Player iOS 26 (Bubble + Mini Player sejajar saat scroll, Kapsul Profil otomatis, tanpa tombol pojok kanan)" to
+                            "3-Mode iOS 26 Morphing Navbar & Mini Player (scroll compact docking, auto Profile Status Capsule, no extra corner orb)"
+                        ),
+                    ChangelogTagType.FIX to (
+                        "Perbaikan 'Menghubungkan jalur audio' via browser User-Agent standar & timeout 4 detik antar-mirror server media" to
+                            "Fixed stalled audio connecting bug via standard browser User-Agent & 4-second rapid mirror fallback"
                         ),
                     ChangelogTagType.FEATURE to (
                         "4 Fitur Baru: Weekly Aura 9:16, Roast My Taste, Uji Kecocokan Musik & Chord Gitar Sinkron" to

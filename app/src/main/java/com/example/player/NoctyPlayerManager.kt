@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.util.Log
 import android.util.LruCache
+import androidx.annotation.OptIn
 import androidx.compose.ui.graphics.Color
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
@@ -14,6 +15,8 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
@@ -92,9 +95,43 @@ class NoctyPlayerManager(
     private val musicCatalogApi: MusicCatalogApi = MusicCatalogApi(),
     private val localLibraryRepository: NoctyLocalLibraryRepository? = null
 ) {
+    companion object {
+        const val BROWSER_USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
+        const val MIRROR_CONNECT_TIMEOUT_MS = 4_000
+        const val MIRROR_READ_TIMEOUT_MS = 8_000
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val imageLoader = ImageLoader.Builder(context).build()
     private val paletteCache = LruCache<String, Triple<Color, Color, Color>>(48)
+
+    @OptIn(UnstableApi::class)
+    val browserHttpDataSourceFactory: DefaultHttpDataSource.Factory =
+        createBrowserHttpDataSourceFactory()
+
+    @OptIn(UnstableApi::class)
+    fun createBrowserHttpDataSourceFactory(
+        userAgentOverride: String? = null,
+        extraHeaders: Map<String, String> = emptyMap()
+    ): DefaultHttpDataSource.Factory {
+        val candidateUa = userAgentOverride?.trim().orEmpty()
+        val effectiveUserAgent = if (candidateUa.contains("com.google.android.youtube")) {
+            candidateUa
+        } else {
+            BROWSER_USER_AGENT
+        }
+        val requestHeaders = buildMap {
+            put("User-Agent", effectiveUserAgent)
+            putAll(extraHeaders)
+        }
+        return DefaultHttpDataSource.Factory()
+            .setUserAgent(effectiveUserAgent)
+            .setDefaultRequestProperties(requestHeaders)
+            .setConnectTimeoutMs(MIRROR_CONNECT_TIMEOUT_MS)
+            .setReadTimeoutMs(MIRROR_READ_TIMEOUT_MS)
+            .setAllowCrossProtocolRedirects(true)
+    }
 
     private val _state = MutableStateFlow(PlaybackUiState())
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
@@ -112,6 +149,7 @@ class NoctyPlayerManager(
     private var lastRetriedTrackId: String? = null
     private var relayRecoveryTrackId: String? = null
     private var relayRecoveryJob: Job? = null
+    private var mirrorWatchdogJob: Job? = null
     private var activeCandidates: List<StreamCandidate> = emptyList()
     private var activeCandidateIndex: Int = 0
     private var currentActiveUrl: String? = null
@@ -180,6 +218,21 @@ class NoctyPlayerManager(
     }
 
     init {
+        NoctyStreamHeaderBridge.httpDataSourceFactoryProvider = { uriStr, policy ->
+            val headers = if (policy.useBrowserReferer && (
+                    uriStr.contains("googlevideo.com", ignoreCase = true) ||
+                        uriStr.contains("youtube.com", ignoreCase = true)
+                    )
+            ) {
+                mapOf("Referer" to "https://www.youtube.com/")
+            } else {
+                emptyMap()
+            }
+            createBrowserHttpDataSourceFactory(
+                userAgentOverride = policy.userAgent,
+                extraHeaders = headers
+            )
+        }
         ensureConnected()
         scope.launch {
             NoctyDspEngine.isHardwareAttached.collect { attached ->
@@ -206,6 +259,7 @@ class NoctyPlayerManager(
             if (isPlaying) {
                 lastRetriedTrackId = null
                 relayRecoveryTrackId = null
+                mirrorWatchdogJob?.cancel()
                 startProgressLoop()
             } else {
                 stopProgressLoop()
@@ -221,10 +275,14 @@ class NoctyPlayerManager(
             val duration = controller?.duration?.takeIf { it > 0L }
                 ?: _state.value.currentTrack?.durationMs
                 ?: 0L
+            if (playbackState == Player.STATE_READY) {
+                mirrorWatchdogJob?.cancel()
+            }
             _state.update {
                 it.copy(
                     isBuffering = buffering,
                     isConnecting = if (playbackState == Player.STATE_READY) false else it.isConnecting,
+                    isResolvingStream = if (playbackState == Player.STATE_READY) false else it.isResolvingStream,
                     relayStatusMessage = if (playbackState == Player.STATE_READY) null else it.relayStatusMessage,
                     playbackError = if (playbackState == Player.STATE_READY) null else it.playbackError,
                     durationMs = duration
@@ -334,7 +392,7 @@ class NoctyPlayerManager(
                                 isConnecting = false,
                                 isPlaying = false,
                                 relayStatusMessage = null,
-                                playbackError = "Menghubungkan jalur audio — Ketuk untuk coba lagi"
+                                playbackError = "Jalur audio sibuk — Ketuk untuk muat ulang"
                             )
                         }
                     }
@@ -355,7 +413,7 @@ class NoctyPlayerManager(
                     isConnecting = false,
                     isPlaying = false,
                     relayStatusMessage = null,
-                    playbackError = "Menghubungkan jalur audio — Ketuk untuk coba lagi"
+                    playbackError = "Jalur audio sibuk — Ketuk untuk muat ulang"
                 )
             }
         }
@@ -487,7 +545,7 @@ class NoctyPlayerManager(
                             activeStreamTier = null,
                             isCurrentTrackCachedOffline = false,
                             relayStatusMessage = null,
-                            playbackError = "Menghubungkan jalur audio — Ketuk untuk coba lagi"
+                            playbackError = "Jalur audio sibuk — Ketuk untuk muat ulang"
                         )
                     }
                     return@launch
@@ -553,7 +611,7 @@ class NoctyPlayerManager(
                         activeStreamTier = null,
                         isCurrentTrackCachedOffline = false,
                         relayStatusMessage = null,
-                        playbackError = "Menghubungkan jalur audio — Ketuk untuk coba lagi"
+                        playbackError = "Jalur audio sibuk — Ketuk untuk muat ulang"
                     )
                 }
                 return@launch
@@ -730,6 +788,48 @@ class NoctyPlayerManager(
         controller.prepare()
         controller.play()
         NoctyOverlayStateBridge.update(track, true, startPositionMs, track.durationMs)
+        scheduleMirrorStallWatchdog(controller, track, startPositionMs)
+    }
+
+    private fun scheduleMirrorStallWatchdog(
+        controller: MediaController,
+        track: Track,
+        positionMs: Long
+    ) {
+        mirrorWatchdogJob?.cancel()
+        if (track.isLocalAudio) return
+        mirrorWatchdogJob = scope.launch {
+            delay(4_800L)
+            val cur = _state.value
+            if (cur.currentTrack?.id == track.id &&
+                !cur.isPlaying &&
+                controller.playbackState == Player.STATE_BUFFERING &&
+                activeCandidateIndex + 1 < activeCandidates.size
+            ) {
+                activeCandidateIndex += 1
+                val nextCand = activeCandidates[activeCandidateIndex]
+                NoctyStreamHeaderBridge.rememberForUrl(
+                    url = nextCand.url,
+                    userAgent = nextCand.userAgent,
+                    useBrowserReferer = nextCand.useBrowserReferer
+                )
+                currentActiveUrl = nextCand.url
+                val updatedTrack = track.copy(
+                    streamUrl = nextCand.url,
+                    durationMs = nextCand.durationMs.takeIf { it > 30_000L } ?: track.durationMs
+                )
+                _state.update {
+                    it.copy(
+                        currentTrack = updatedTrack,
+                        resolvedBitrateKbps = nextCand.bitrateKbps.takeIf { k -> k > 0 } ?: it.resolvedBitrateKbps,
+                        streamCodecLabel = nextCand.codec.ifBlank { it.streamCodecLabel },
+                        streamSampleRateHz = nextCand.sampleRateHz.takeIf { hz -> hz > 0 } ?: it.streamSampleRateHz
+                    )
+                }
+                Log.i("NoctyAudio", "Mirror watchdog switched to #${activeCandidateIndex} (${nextCand.sourceLabel})")
+                prepareAndPlayMediaItem(controller, updatedTrack, nextCand.url, positionMs)
+            }
+        }
     }
 
     private fun normalizePlayableUrl(raw: String?): String? {
@@ -1264,6 +1364,7 @@ class NoctyPlayerManager(
         resolveJob?.cancel()
         mvResolveJob?.cancel()
         relayRecoveryJob?.cancel()
+        mirrorWatchdogJob?.cancel()
         sleepTimerJob?.cancel()
         precueJob?.cancel()
         mediaController?.removeListener(playerListener)

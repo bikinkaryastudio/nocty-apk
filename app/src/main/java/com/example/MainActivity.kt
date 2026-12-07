@@ -59,6 +59,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,7 +67,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -86,8 +91,7 @@ import com.example.i18n.stringsFor
 import com.example.system.PermissionCheckerHelper
 import com.example.ui.components.AtmosphericMeshGlow
 import com.example.ui.components.DynamicIslandWidget
-import com.example.ui.components.FloatingMiniPlayer
-import com.example.ui.components.Ios26BottomDockAndSearchOrb
+import com.example.ui.components.Ios26UnifiedMorphingDock
 import com.example.ui.components.LiquidGlassSurface
 import com.example.ui.components.LocalBackgroundHazeState
 import com.example.ui.screens.ArtistProfileDialog
@@ -340,7 +344,14 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                 !showRecap &&
                 !showEditProfile &&
                 !showDmScreen
-            val showMiniPlayer = currentTrack != null &&
+            val lastHistoryTrack = remember(recentEntries, picksForYou, indonesiaHits) {
+                recentEntries.firstOrNull()?.track
+                    ?: picksForYou.firstOrNull()
+                    ?: indonesiaHits.firstOrNull()
+            }
+            val showMiniPlayer = (currentTrack != null || lastHistoryTrack != null) &&
+                selectedTab != NoctyTab.PROFILE &&
+                !isSearchOpen &&
                 !showNowPlaying &&
                 !showSettings &&
                 !showStudio &&
@@ -348,12 +359,49 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                 !showEditProfile &&
                 !showDmScreen
 
+            var isScrolledCompact by remember { mutableStateOf(false) }
+            var profileTabsExpanded by remember { mutableStateOf(false) }
+            var scrollDepthPx by remember { mutableFloatStateOf(0f) }
+
+            LaunchedEffect(selectedTab, isSearchOpen) {
+                scrollDepthPx = 0f
+                isScrolledCompact = false
+                profileTabsExpanded = false
+            }
+
+            val dockNestedScrollConnection = remember {
+                object : NestedScrollConnection {
+                    override fun onPostScroll(
+                        consumed: Offset,
+                        available: Offset,
+                        source: NestedScrollSource
+                    ): Offset {
+                        if (consumed.y < -1f) {
+                            scrollDepthPx = (scrollDepthPx - consumed.y).coerceAtMost(420f)
+                            if (scrollDepthPx > 42f && !isScrolledCompact) {
+                                isScrolledCompact = true
+                            }
+                        } else if (consumed.y > 1f) {
+                            scrollDepthPx = (scrollDepthPx - consumed.y).coerceAtLeast(0f)
+                            if (scrollDepthPx <= 16f && isScrolledCompact) {
+                                isScrolledCompact = false
+                            }
+                        } else if (available.y > 14f && isScrolledCompact) {
+                            // Hit top-of-list overscroll
+                            scrollDepthPx = 0f
+                            isScrolledCompact = false
+                        }
+                        return Offset.Zero
+                    }
+                }
+            }
+
             val topOverlayPadding = when {
                 showDynamicIsland && settings.dynamicIslandModel == DynamicIslandModel.CONCAVE_NOTCH -> 68.dp
                 showDynamicIsland -> 64.dp
                 else -> 0.dp
             }
-            val bottomPadding = if (showMiniPlayer) 182.dp else 108.dp
+            val bottomPadding = if (showMiniPlayer && !isScrolledCompact) 188.dp else 112.dp
 
             BackHandler(enabled = isSearchOpen && !showNowPlaying && !showSettings && !showStudio && !showRecap && !showEditProfile && !showDmScreen) {
                 viewModel.closeSearch()
@@ -375,6 +423,7 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
+                            .nestedScroll(dockNestedScrollConnection)
                             .hazeSource(overlayHazeState)
                     ) {
                         AnimatedContent(
@@ -626,63 +675,57 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                         }
                     }
 
-                    // Floating Mini-Player + iOS 26 Dock & Separate Search Orb
-                    Column(
+                    // Unified 3-Mode Morphing Liquid Glass Bottom Navigation & Mini Player
+                    Ios26UnifiedMorphingDock(
+                        selectedTab = selectedTab,
+                        isSearchOpen = isSearchOpen,
+                        isScrolledCompact = isScrolledCompact,
+                        profileTabsExpanded = profileTabsExpanded,
+                        hazeState = overlayHazeState,
+                        profile = currentAuth.profile,
+                        currentTrack = currentTrack,
+                        resumeFallbackTrack = lastHistoryTrack,
+                        isPlaying = playbackState.isPlaying,
+                        isBuffering = (playbackState.isBuffering || playbackState.isResolvingStream || playbackState.isConnecting) && playbackState.playbackError == null,
+                        positionMs = playbackState.positionMs,
+                        durationMs = playbackState.durationMs,
+                        dominantGlow = playbackState.dominantColor,
+                        playbackError = playbackState.playbackError,
+                        profileStatus = settings.profileActivityStatus,
+                        onSelectTab = { tab ->
+                            if (isSearchOpen) {
+                                viewModel.closeSearch()
+                                viewModel.selectTab(tab)
+                            } else if (tab == NoctyTab.EXPLORE && selectedTab == NoctyTab.EXPLORE) {
+                                viewModel.openSearch()
+                            } else {
+                                viewModel.selectTab(tab)
+                            }
+                        },
+                        onExpandFromCompact = {
+                            scrollDepthPx = 0f
+                            isScrolledCompact = false
+                        },
+                        onToggleProfileTabsExpanded = { expanded ->
+                            profileTabsExpanded = expanded
+                        },
+                        onSelectProfileStatus = viewModel::setProfileActivityStatus,
+                        onOpenNowPlaying = {
+                            openDspOnSheet = false
+                            openQualityOnSheet = false
+                            viewModel.openNowPlaying()
+                        },
+                        onPlayResumeTrack = { resumeTrack ->
+                            val resumeQueue = recentTracks.ifEmpty { listOf(resumeTrack) }
+                            viewModel.playTrack(resumeTrack, resumeQueue)
+                        },
+                        onTogglePlayPause = viewModel::togglePlayPause,
+                        onSkipNext = viewModel::skipNext,
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .navigationBarsPadding()
                             .padding(bottom = 12.dp)
-                    ) {
-                        AnimatedVisibility(
-                            visible = showMiniPlayer,
-                            enter = fadeIn() + slideInVertically { it / 2 },
-                            exit = fadeOut() + slideOutVertically { it / 2 }
-                        ) {
-                            currentTrack?.let { activeTrack ->
-                                FloatingMiniPlayer(
-                                    track = activeTrack,
-                                    isPlaying = playbackState.isPlaying,
-                                    isBuffering = (playbackState.isBuffering || playbackState.isResolvingStream || playbackState.isConnecting) && playbackState.playbackError == null,
-                                    positionMs = playbackState.positionMs,
-                                    durationMs = playbackState.durationMs,
-                                    dominantGlow = playbackState.dominantColor,
-                                    hazeState = overlayHazeState,
-                                    playbackError = playbackState.playbackError,
-                                    onOpenNowPlaying = {
-                                        openDspOnSheet = false
-                                        openQualityOnSheet = false
-                                        viewModel.openNowPlaying()
-                                    },
-                                    onTogglePlayPause = viewModel::togglePlayPause,
-                                    onSkipNext = viewModel::skipNext
-                                )
-                            }
-                        }
-
-                        if (showMiniPlayer) {
-                            Spacer(modifier = Modifier.height(10.dp))
-                        }
-
-                        Ios26BottomDockAndSearchOrb(
-                            selectedTab = selectedTab,
-                            isSearchOpen = isSearchOpen,
-                            hazeState = overlayHazeState,
-                            onSelectTab = viewModel::selectTab,
-                            onToggleSearch = {
-                                if (isSearchOpen) viewModel.closeSearch() else viewModel.openSearch()
-                            },
-                            profile = currentAuth.profile,
-                            currentTrack = currentTrack,
-                            isPlaying = playbackState.isPlaying,
-                            profileStatus = settings.profileActivityStatus,
-                            onSelectProfileStatus = viewModel::setProfileActivityStatus,
-                            onOpenNowPlaying = {
-                                openDspOnSheet = false
-                                openQualityOnSheet = false
-                                viewModel.openNowPlaying()
-                            }
-                        )
-                    }
+                    )
                 }
 
                 // Complete Native Settings Screen
