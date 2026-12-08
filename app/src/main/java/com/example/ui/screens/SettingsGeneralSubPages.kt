@@ -189,8 +189,18 @@ internal fun PrivacySubPage(
                     onCheckedChange = { checked ->
                         onUpdateSettings { it.copy(defaultTwinRoomPublic = checked) }
                     },
-                    showDivider = false,
+                    showDivider = true,
                     testTag = "privacy_twin_public_toggle"
+                )
+                IosInsetGroupedToggleRow(
+                    icon = Icons.Outlined.AutoAwesome,
+                    title = if (isIndo) "Mode Nocty Snitch (Cepuin Selera di DM/Twin)" else "Nocty Snitch Mode (DM/Twin Callouts)",
+                    checked = settings.snitchModeEnabled,
+                    onCheckedChange = { checked ->
+                        onUpdateSettings { it.copy(snitchModeEnabled = checked) }
+                    },
+                    showDivider = false,
+                    testTag = "privacy_snitch_mode_toggle"
                 )
             }
         }

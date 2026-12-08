@@ -357,7 +357,9 @@ data class DmMessage(
     val replyToMessageId: String? = null,
     val replyToPreview: String? = null,
     val attachedTrack: Track? = null,
-    val attachedLyricQuote: String? = null
+    val attachedLyricQuote: String? = null,
+    val isSnitchBot: Boolean = false,
+    val snitchTargetHandle: String? = null
 )
 
 @Serializable
@@ -525,7 +527,8 @@ data class NoctySettingsState(
     val perfAutomixVisuals: Boolean = true,
     val lastBenchmarkFps: Int = 0,
     val lastBenchmarkRecommendedMode: PerformancePresetMode? = null,
-    val profileActivityStatus: ProfileActivityStatus = ProfileActivityStatus.LISTENING
+    val profileActivityStatus: ProfileActivityStatus = ProfileActivityStatus.LISTENING,
+    val snitchModeEnabled: Boolean = true
 ) {
     val activePerformanceEffectsCount: Int
         get() = listOf(
@@ -670,7 +673,47 @@ data class TwinChatMessage(
     val senderName: String,
     val text: String,
     val timestampMs: Long,
-    val isSystem: Boolean = false
+    val isSystem: Boolean = false,
+    val isSnitchBot: Boolean = false,
+    val attachedTrack: Track? = null
+)
+
+enum class RoastTriggerType {
+    REPEAT_TRACK,
+    ARTIST_MONOPOLY,
+    RAPID_SKIP,
+    MIDNIGHT_SAD_REPEAT,
+    MAX_VOLUME
+}
+
+data class RadioDjRoastCard(
+    val id: String,
+    val triggerType: RoastTriggerType,
+    val headlineId: String,
+    val headlineEn: String,
+    val commentaryId: String,
+    val commentaryEn: String,
+    val spicyCommentaryId: String,
+    val spicyCommentaryEn: String,
+    val emoji: String,
+    val track: Track,
+    val isSpicy: Boolean = false,
+    val repeatCount: Int = 3,
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
+data class DynamicIslandRoastReaction(
+    val id: String,
+    val triggerType: RoastTriggerType,
+    val emoji: String,
+    val shortLineId: String,
+    val shortLineEn: String,
+    val fullRoastId: String,
+    val fullRoastEn: String,
+    val badgeId: String,
+    val badgeEn: String,
+    val track: Track?,
+    val createdAtMs: Long = System.currentTimeMillis()
 )
 
 data class TwinQueueItem(

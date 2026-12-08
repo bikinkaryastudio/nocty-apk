@@ -100,6 +100,11 @@ import com.example.ui.components.SonicTierAvatarRing
 import com.example.ui.components.SonicTierCompactPill
 import com.example.ui.theme.NoctyPalette
 import com.example.ui.theme.NoctyTheme
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.runtime.rememberCoroutineScope
+import com.example.ui.components.NoctyGlassSwitch
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -128,6 +133,8 @@ fun NoctyDmScreen(
     onDeleteMessage: (friendId: String, messageId: String) -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
     onOpenTwinLounge: (Track?) -> Unit,
+    snitchModeEnabled: Boolean = true,
+    onToggleSnitchMode: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val strings = LocalNoctyStrings.current
@@ -153,6 +160,8 @@ fun NoctyDmScreen(
         NoctyDmInboxView(
             threads = threads,
             isIndonesian = isIndonesian,
+            snitchModeEnabled = snitchModeEnabled,
+            onToggleSnitchMode = onToggleSnitchMode,
             onBack = onBack,
             onSelectThread = { friendId -> activeFriendId = friendId },
             modifier = modifier
@@ -164,6 +173,8 @@ fun NoctyDmScreen(
             knownTracks = knownTracks,
             lyricWhispers = lyricWhispers,
             isIndonesian = isIndonesian,
+            snitchModeEnabled = snitchModeEnabled,
+            onToggleSnitchMode = onToggleSnitchMode,
             onBackToInbox = { activeFriendId = null },
             onSendMessage = { text, replyId, replyPrev, attachedTrack, lyricQuote ->
                 onSendMessage(activeThread.friendId, text, replyId, replyPrev, attachedTrack, lyricQuote)
@@ -185,6 +196,8 @@ fun NoctyDmScreen(
 private fun NoctyDmInboxView(
     threads: List<DmFriendThread>,
     isIndonesian: Boolean,
+    snitchModeEnabled: Boolean,
+    onToggleSnitchMode: (Boolean) -> Unit,
     onBack: () -> Unit,
     onSelectThread: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -242,6 +255,56 @@ private fun NoctyDmInboxView(
             }
 
             Spacer(modifier = Modifier.height(10.dp))
+            LiquidGlassSurface(
+                shape = RoundedCornerShape(18.dp),
+                accentBorderColor = Color(0xFFBF5AF2).copy(alpha = 0.42f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 10.dp)
+                    .testTag("dm_snitch_mode_card")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = Color(0xFFBF5AF2),
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column {
+                            Text(
+                                text = if (isIndonesian) "Mode Nocty Snitch" else "Nocty Snitch Mode",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White
+                            )
+                            Text(
+                                text = if (isIndonesian) "Cepuin kebiasaan dengar unik ke DM" else "Post playful taste callouts in DM",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.65f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    NoctyGlassSwitch(
+                        checked = snitchModeEnabled,
+                        onCheckedChange = onToggleSnitchMode,
+                        modifier = Modifier.testTag("dm_snitch_mode_switch")
+                    )
+                }
+            }
+
             Text(
                 text = if (isIndonesian) "TEMAN MUTUAL & AKTIVITAS MUSIK" else "MUTUAL FRIENDS & LISTENING ACTIVITY",
                 style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.7.sp),
@@ -371,6 +434,8 @@ private fun NoctyDmChatRoomView(
     knownTracks: List<Track>,
     lyricWhispers: Map<String, String>,
     isIndonesian: Boolean,
+    snitchModeEnabled: Boolean,
+    onToggleSnitchMode: (Boolean) -> Unit,
     onBackToInbox: () -> Unit,
     onSendMessage: (
         text: String,
@@ -386,6 +451,7 @@ private fun NoctyDmChatRoomView(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
     val listState = rememberLazyListState()
     val friendTier = SonicTier.entries.firstOrNull { it.tierNumber == thread.friendTierNumber }
@@ -535,7 +601,24 @@ private fun NoctyDmChatRoomView(
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             focusedMessage = msg
                         },
-                        onPlayAttachedTrack = { tr -> onPlayTrack(tr, listOf(tr) + knownTracks) }
+                        onPlayAttachedTrack = { tr -> onPlayTrack(tr, listOf(tr) + knownTracks) },
+                        onShareSnitchCard = { snitchMsg ->
+                            scope.launch {
+                                val bmp = renderSnitchChatBitmap9x16(
+                                    context = context,
+                                    friendName = thread.friendName,
+                                    snitchText = snitchMsg.text,
+                                    track = snitchMsg.attachedTrack
+                                )
+                                shareSocialCardBitmap(
+                                    context = context,
+                                    fileName = "nocty_snitch_${snitchMsg.id}.png",
+                                    shareText = snitchMsg.text,
+                                    chooserTitle = if (isIndonesian) "Bagikan Chat Snitch 9:16" else "Share Snitch Chat 9:16",
+                                    bitmap = bmp
+                                )
+                            }
+                        }
                     )
                 }
             }
@@ -724,7 +807,8 @@ private fun NoctyDmChatRoomView(
                         DmBubbleCard(
                             message = msg,
                             isIndonesian = isIndonesian,
-                            onPlayAttachedTrack = {}
+                            onPlayAttachedTrack = {},
+                            onShareSnitchCard = {}
                         )
                     }
 
@@ -903,7 +987,8 @@ private fun SwipeableDmBubbleItem(
     isIndonesian: Boolean,
     onSwipeReply: () -> Unit,
     onLongPress: () -> Unit,
-    onPlayAttachedTrack: (Track) -> Unit
+    onPlayAttachedTrack: (Track) -> Unit,
+    onShareSnitchCard: (DmMessage) -> Unit = {}
 ) {
     var dragOffsetX by remember(message.id) { mutableFloatStateOf(0f) }
     val animOffset by animateFloatAsState(
@@ -946,7 +1031,8 @@ private fun SwipeableDmBubbleItem(
         DmBubbleCard(
             message = message,
             isIndonesian = isIndonesian,
-            onPlayAttachedTrack = onPlayAttachedTrack
+            onPlayAttachedTrack = onPlayAttachedTrack,
+            onShareSnitchCard = onShareSnitchCard
         )
     }
 }
@@ -955,7 +1041,8 @@ private fun SwipeableDmBubbleItem(
 private fun DmBubbleCard(
     message: DmMessage,
     isIndonesian: Boolean,
-    onPlayAttachedTrack: (Track) -> Unit
+    onPlayAttachedTrack: (Track) -> Unit,
+    onShareSnitchCard: (DmMessage) -> Unit = {}
 ) {
     val timeLabel = remember(message.timestampMs) {
         SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(message.timestampMs))
@@ -971,12 +1058,18 @@ private fun DmBubbleCard(
             modifier = Modifier
                 .clip(bubbleShape)
                 .then(
-                    if (message.senderIsMe) {
-                        Modifier.background(
+                    when {
+                        message.isSnitchBot -> Modifier
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(Color(0xD8271A46), Color(0xD812283E))
+                                )
+                            )
+                            .border(1.dp, Color(0xFFBF5AF2).copy(alpha = 0.65f), bubbleShape)
+                        message.senderIsMe -> Modifier.background(
                             Brush.verticalGradient(listOf(Color(0xFF0A84FF), Color(0xFF0066CC)))
                         )
-                    } else {
-                        Modifier
+                        else -> Modifier
                             .background(Color(0xD020222B))
                             .border(0.8.dp, Color.White.copy(alpha = 0.16f), bubbleShape)
                     }
@@ -984,6 +1077,25 @@ private fun DmBubbleCard(
                 .padding(horizontal = 13.dp, vertical = 9.dp)
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (message.isSnitchBot) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = Color(0xFF7CE8FF),
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "Nocty AI • Snitch Mode",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF7CE8FF)
+                        )
+                    }
+                }
                 if (!message.replyToPreview.isNullOrBlank()) {
                     Box(
                         modifier = Modifier
@@ -1068,12 +1180,46 @@ private fun DmBubbleCard(
                     }
                 }
 
-                Text(
-                    text = timeLabel,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                    color = Color.White.copy(alpha = 0.68f),
-                    modifier = Modifier.align(Alignment.End)
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = if (message.isSnitchBot) Arrangement.SpaceBetween else Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (message.isSnitchBot) {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.White.copy(alpha = 0.14f),
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable { onShareSnitchCard(message) }
+                                .testTag("dm_snitch_share_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Share,
+                                    contentDescription = "Share Snitch Chat",
+                                    tint = Color(0xFF7CE8FF),
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Text(
+                                    text = if (isIndonesian) "Bagikan Chat (9:16)" else "Share Chat (9:16)",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = timeLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = Color.White.copy(alpha = 0.68f)
+                    )
+                }
             }
         }
 

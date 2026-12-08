@@ -94,6 +94,11 @@ import com.example.ui.components.DynamicIslandWidget
 import com.example.ui.components.Ios26UnifiedMorphingDock
 import com.example.ui.components.LiquidGlassSurface
 import com.example.ui.components.LocalBackgroundHazeState
+import android.widget.Toast
+import androidx.compose.runtime.rememberCoroutineScope
+import com.example.data.model.DynamicIslandRoastReaction
+import com.example.i18n.NoctyLanguage
+import com.example.ui.components.IosEmojiText
 import com.example.ui.screens.ArtistProfileDialog
 import com.example.ui.screens.EditProfileScreen
 import com.example.ui.screens.ExploreScreen
@@ -110,6 +115,9 @@ import com.example.ui.screens.ServiceImportBottomSheet
 import com.example.ui.screens.ServiceManageDialog
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.launchServiceCustomTab
+import com.example.ui.screens.renderLiveRoastBitmap9x16
+import com.example.ui.screens.saveSocialCardBitmapToGallery
+import com.example.ui.screens.shareSocialCardBitmap
 import com.example.ui.screens.SplashScreen
 import com.example.ui.screens.StudioSection
 import com.example.ui.screens.WelcomeAuthGateScreen
@@ -118,6 +126,7 @@ import com.example.ui.theme.NoctyTheme
 import com.example.ui.viewmodel.NoctyViewModel
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
@@ -171,6 +180,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun NoctyRootApp(viewModel: NoctyViewModel) {
     val authState by viewModel.authState.collectAsStateWithLifecycle()
@@ -182,9 +192,14 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
     val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
 
     val homeLoading by viewModel.homeLoading.collectAsStateWithLifecycle()
+    val homeRefreshing by viewModel.homeRefreshing.collectAsStateWithLifecycle()
     val indonesiaHits by viewModel.indonesiaHits.collectAsStateWithLifecycle()
     val globalTop50 by viewModel.globalTop50.collectAsStateWithLifecycle()
     val picksForYou by viewModel.picksForYou.collectAsStateWithLifecycle()
+    val viralIndonesia by viewModel.viralIndonesia.collectAsStateWithLifecycle()
+    val newReleases by viewModel.newReleases.collectAsStateWithLifecycle()
+    val radioDjRoast by viewModel.radioDjRoast.collectAsStateWithLifecycle()
+    val islandRoastReaction by viewModel.islandRoastReaction.collectAsStateWithLifecycle()
     val selectedChannelId by viewModel.selectedChannelId.collectAsStateWithLifecycle()
     val channelTracks by viewModel.channelTracks.collectAsStateWithLifecycle()
 
@@ -239,6 +254,8 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
     var activeImportService by remember { mutableStateOf<ConnectedMusicService?>(null) }
     var showServiceImportSheet by remember { mutableStateOf(false) }
     var manageDialogService by remember { mutableStateOf<ConnectedMusicService?>(null) }
+    var exploreAutoFocusTick by remember { mutableIntStateOf(0) }
+    var activeRoastDetailSheet by remember { mutableStateOf<DynamicIslandRoastReaction?>(null) }
     val pendingShortcutRoute by viewModel.pendingShortcutRoute.collectAsStateWithLifecycle()
 
     LaunchedEffect(pendingShortcutRoute, authState, userPlaylists) {
@@ -281,6 +298,8 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
     }
 
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val isIndo = settings.language == NoctyLanguage.INDONESIAN
     val lifecycleOwner = LocalLifecycleOwner.current
     var permRefreshTick by remember { mutableIntStateOf(0) }
     val permStatus = remember(permRefreshTick, context) {
@@ -401,7 +420,7 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                 showDynamicIsland -> 64.dp
                 else -> 0.dp
             }
-            val bottomPadding = if (showMiniPlayer && !isScrolledCompact) 188.dp else 112.dp
+            val bottomPadding = if (showMiniPlayer) 160.dp else 104.dp
 
             BackHandler(enabled = isSearchOpen && !showNowPlaying && !showSettings && !showStudio && !showRecap && !showEditProfile && !showDmScreen) {
                 viewModel.closeSearch()
@@ -482,15 +501,53 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                                         showStudio = true
                                     },
                                     onOpenRecap = { showRecap = true },
-                                    onRefreshFeed = viewModel::refreshHomeFeed,
+                                    onRefreshFeed = { viewModel.refreshHomeFeed(forceRefresh = true) },
                                     onSelectChannel = viewModel::selectChannel,
                                     onPlayTrack = viewModel::playTrack,
                                     onToggleFavorite = viewModel::toggleFavorite,
                                     onOpenArtist = viewModel::openArtistProfile,
-                                    onOpenProfile = { viewModel.selectTab(NoctyTab.PROFILE) }
+                                    onOpenProfile = { viewModel.selectTab(NoctyTab.PROFILE) },
+                                    viralIndonesia = viralIndonesia,
+                                    newReleases = newReleases,
+                                    isRefreshing = homeRefreshing,
+                                    onPullToRefresh = { viewModel.refreshHomeFeed(forceRefresh = true) },
+                                    radioDjRoast = radioDjRoast,
+                                    onDismissRadioDj = viewModel::dismissRadioDjRoast,
+                                    onMakeRadioDjSpicy = viewModel::makeRadioDjRoastSpicier,
+                                    onShareRadioDjCard = { card ->
+                                        scope.launch {
+                                            val headline = if (isIndo) card.headlineId else card.headlineEn
+                                            val text = if (isIndo) {
+                                                if (card.isSpicy) card.spicyCommentaryId else card.commentaryId
+                                            } else {
+                                                if (card.isSpicy) card.spicyCommentaryEn else card.commentaryEn
+                                            }
+                                            val bmp = renderLiveRoastBitmap9x16(
+                                                context = context,
+                                                emoji = card.emoji,
+                                                badge = "SIARAN MALAM • ${card.repeatCount}x",
+                                                headline = headline,
+                                                commentary = text,
+                                                username = currentAuth.profile.username,
+                                                track = card.track
+                                            )
+                                            shareSocialCardBitmap(
+                                                context = context,
+                                                fileName = "nocty_radio_dj_${card.id}.png",
+                                                shareText = text,
+                                                chooserTitle = if (isIndo) "Bagikan Kartu Roast 9:16" else "Share Roast Card 9:16",
+                                                bitmap = bmp
+                                            )
+                                        }
+                                    }
                                 )
 
                                 NoctyTab.EXPLORE -> ExploreScreen(
+                                    query = searchQuery,
+                                    searchResults = searchResults,
+                                    isSearchLoading = searchLoading,
+                                    recentSearches = recentSearches,
+                                    shazamHistory = shazamHistory,
                                     curatedChannels = viewModel.curatedChannels,
                                     selectedChannelId = selectedChannelId,
                                     channelTracks = channelTracks,
@@ -500,11 +557,17 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                                     isPlaying = playbackState.isPlaying,
                                     topOverlayPadding = topOverlayPadding,
                                     bottomContentPadding = bottomPadding,
-                                    onOpenSearch = viewModel::openSearch,
+                                    onQueryChange = viewModel::updateSearchQuery,
+                                    onSubmitQuery = viewModel::submitSearch,
+                                    onClearHistory = viewModel::clearSearchHistory,
+                                    onRecordShazamMatch = viewModel::recordShazamRecognition,
                                     onSelectChannel = { channel -> viewModel.selectChannel(channel) },
                                     onPlayTrack = viewModel::playTrack,
                                     onToggleFavorite = viewModel::toggleFavorite,
-                                    onOpenArtist = viewModel::openArtistProfile
+                                    onOpenArtist = viewModel::openArtistProfile,
+                                    autoFocusTick = exploreAutoFocusTick,
+                                    isRefreshing = homeRefreshing,
+                                    onPullToRefresh = { viewModel.refreshHomeFeed(forceRefresh = true) }
                                 )
 
                                 NoctyTab.LIBRARY -> LibraryScreen(
@@ -558,7 +621,10 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                                     onTogglePlayPause = viewModel::togglePlayPause,
                                     onApproveQueue = viewModel::approveTwinQueueItem,
                                     onRejectQueue = viewModel::rejectTwinQueueItem,
-                                    onUpdatePresence = viewModel::updateTwinPresence
+                                    onUpdatePresence = viewModel::updateTwinPresence,
+                                    snitchModeEnabled = settings.snitchModeEnabled,
+                                    onToggleSnitchMode = viewModel::toggleSnitchMode,
+                                    onPlayTrack = viewModel::playTrack
                                 )
 
                                 NoctyTab.PROFILE -> ProfileScreen(
@@ -656,8 +722,13 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                                 offsetX = settings.dynamicIslandOffsetX,
                                 currentLyricLine = activeIslandLyric,
                                 incomingNotification = incomingIslandNotification,
+                                roastReaction = islandRoastReaction,
                                 transitionModeCode = settings.transitionMode.code,
                                 onDismissNotification = viewModel::dismissNotificationMorph,
+                                onTapRoast = { reaction ->
+                                    activeRoastDetailSheet = reaction
+                                    viewModel.dismissIslandRoast()
+                                },
                                 onTogglePlayPause = viewModel::togglePlayPause,
                                 onSkipPrevious = viewModel::skipPrevious,
                                 onSkipNext = viewModel::skipNext,
@@ -696,10 +767,11 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                             if (isSearchOpen) {
                                 viewModel.closeSearch()
                                 viewModel.selectTab(tab)
-                            } else if (tab == NoctyTab.EXPLORE && selectedTab == NoctyTab.EXPLORE) {
-                                viewModel.openSearch()
                             } else {
                                 viewModel.selectTab(tab)
+                            }
+                            if (tab == NoctyTab.EXPLORE) {
+                                exploreAutoFocusTick += 1
                             }
                         },
                         onExpandFromCompact = {
@@ -969,7 +1041,36 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                             studioInitialSection = StudioSection.SLIP_NOCTY
                             showStudio = true
                         },
-                        onRetryPlayback = viewModel::retryCurrentTrack
+                        onRetryPlayback = viewModel::retryCurrentTrack,
+                        radioDjRoast = radioDjRoast,
+                        onDismissRadioDj = viewModel::dismissRadioDjRoast,
+                        onMakeRadioDjSpicy = viewModel::makeRadioDjRoastSpicier,
+                        onShareRadioDjCard = { card ->
+                            scope.launch {
+                                val headline = if (isIndo) card.headlineId else card.headlineEn
+                                val text = if (isIndo) {
+                                    if (card.isSpicy) card.spicyCommentaryId else card.commentaryId
+                                } else {
+                                    if (card.isSpicy) card.spicyCommentaryEn else card.commentaryEn
+                                }
+                                val bmp = renderLiveRoastBitmap9x16(
+                                    context = context,
+                                    emoji = card.emoji,
+                                    badge = "SIARAN MALAM • ${card.repeatCount}x",
+                                    headline = headline,
+                                    commentary = text,
+                                    username = currentAuth.profile.username,
+                                    track = card.track
+                                )
+                                shareSocialCardBitmap(
+                                    context = context,
+                                    fileName = "nocty_radio_dj_${card.id}.png",
+                                    shareText = text,
+                                    chooserTitle = if (isIndo) "Bagikan Kartu Roast 9:16" else "Share Roast Card 9:16",
+                                    bitmap = bmp
+                                )
+                            }
+                        }
                     )
                 }
 
@@ -996,8 +1097,132 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                                 viewModel.playTrack(track)
                             }
                             viewModel.selectTab(NoctyTab.TWIN)
-                        }
+                        },
+                        snitchModeEnabled = settings.snitchModeEnabled,
+                        onToggleSnitchMode = viewModel::toggleSnitchMode
                     )
+                }
+
+                // Dynamic Island Spontaneous Roast Detail Sheet (9:16 Save & Share)
+                activeRoastDetailSheet?.let { reaction ->
+                    val roastSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+                    val badge = if (isIndo) reaction.badgeId else reaction.badgeEn
+                    val headline = if (isIndo) reaction.shortLineId else reaction.shortLineEn
+                    val fullText = if (isIndo) reaction.fullRoastId else reaction.fullRoastEn
+                    ModalBottomSheet(
+                        onDismissRequest = { activeRoastDetailSheet = null },
+                        sheetState = roastSheetState,
+                        containerColor = Color(0xF414161E),
+                        contentColor = Color.White,
+                        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .navigationBarsPadding()
+                                .padding(horizontal = 22.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                IosEmojiText(
+                                    text = reaction.emoji,
+                                    style = MaterialTheme.typography.headlineLarge
+                                )
+                                Column {
+                                    Text(
+                                        text = badge,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = NoctyPalette.CyanPrism
+                                    )
+                                    IosEmojiText(
+                                        text = headline,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White
+                                    )
+                                }
+                            }
+                            IosEmojiText(
+                                text = fullText,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color.White.copy(alpha = 0.88f)
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Button(
+                                    onClick = {
+                                        scope.launch {
+                                            val bmp = renderLiveRoastBitmap9x16(
+                                                context = context,
+                                                emoji = reaction.emoji,
+                                                badge = badge,
+                                                headline = headline,
+                                                commentary = fullText,
+                                                username = currentAuth.profile.username,
+                                                track = reaction.track
+                                            )
+                                            val ok = saveSocialCardBitmapToGallery(
+                                                context = context,
+                                                filePrefix = "nocty_roast_story",
+                                                bitmap = bmp
+                                            )
+                                            Toast.makeText(
+                                                context,
+                                                if (ok) {
+                                                    if (isIndo) "Story 9:16 tersimpan di Pictures/NOCTY!" else "9:16 Story saved to Pictures/NOCTY!"
+                                                } else {
+                                                    if (isIndo) "Gagal menyimpan Story." else "Failed to save Story."
+                                                },
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                            activeRoastDetailSheet = null
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(16.dp)
+                                ) {
+                                    Text(if (isIndo) "Simpan Story 9:16" else "Save Story 9:16")
+                                }
+                                Button(
+                                    onClick = {
+                                        scope.launch {
+                                            val bmp = renderLiveRoastBitmap9x16(
+                                                context = context,
+                                                emoji = reaction.emoji,
+                                                badge = badge,
+                                                headline = headline,
+                                                commentary = fullText,
+                                                username = currentAuth.profile.username,
+                                                track = reaction.track
+                                            )
+                                            shareSocialCardBitmap(
+                                                context = context,
+                                                fileName = "nocty_roast_${reaction.id}.png",
+                                                shareText = fullText,
+                                                chooserTitle = if (isIndo) "Bagikan Roast 9:16" else "Share Roast 9:16",
+                                                bitmap = bmp
+                                            )
+                                            activeRoastDetailSheet = null
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Color.White.copy(alpha = 0.14f),
+                                        contentColor = Color.White
+                                    ),
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(16.dp)
+                                ) {
+                                    Text(if (isIndo) "Bagikan" else "Share")
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // 1-Click Spotify & YouTube Music Playlist Importer Bottom Sheet

@@ -143,6 +143,9 @@ fun NoctyTwinScreen(
     onApproveQueue: (String) -> Unit,
     onRejectQueue: (String) -> Unit,
     onUpdatePresence: (TwinPresenceStatus) -> Unit,
+    snitchModeEnabled: Boolean = true,
+    onToggleSnitchMode: (Boolean) -> Unit = {},
+    onPlayTrack: (Track, List<Track>) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val strings = LocalNoctyStrings.current
@@ -168,6 +171,8 @@ fun NoctyTwinScreen(
                 currentTrack = twinState.syncedTrack ?: currentTrack,
                 isPlaying = isPlaying,
                 isIndonesian = isIndonesian,
+                snitchModeEnabled = snitchModeEnabled,
+                onToggleSnitchMode = onToggleSnitchMode,
                 topOverlayPadding = topOverlayPadding,
                 bottomContentPadding = bottomContentPadding,
                 onLeaveOrEndRoom = onLeaveOrEndRoom,
@@ -178,7 +183,8 @@ fun NoctyTwinScreen(
                 onTogglePlayPause = onTogglePlayPause,
                 onApproveQueue = onApproveQueue,
                 onRejectQueue = onRejectQueue,
-                onUpdatePresence = onUpdatePresence
+                onUpdatePresence = onUpdatePresence,
+                onPlayTrack = onPlayTrack
             )
         }
 
@@ -434,6 +440,8 @@ private fun TwinActiveRoomContent(
     currentTrack: Track?,
     isPlaying: Boolean,
     isIndonesian: Boolean,
+    snitchModeEnabled: Boolean,
+    onToggleSnitchMode: (Boolean) -> Unit,
     topOverlayPadding: Dp,
     bottomContentPadding: Dp,
     onLeaveOrEndRoom: () -> Unit,
@@ -444,12 +452,14 @@ private fun TwinActiveRoomContent(
     onTogglePlayPause: () -> Unit,
     onApproveQueue: (String) -> Unit,
     onRejectQueue: (String) -> Unit,
-    onUpdatePresence: (TwinPresenceStatus) -> Unit
+    onUpdatePresence: (TwinPresenceStatus) -> Unit,
+    onPlayTrack: (Track, List<Track>) -> Unit
 ) {
     val strings = LocalNoctyStrings.current
     val colors = NoctyTheme.colors
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var chatDraft by remember { mutableStateOf("") }
     var showQrInviteSheet by remember { mutableStateOf(false) }
 
@@ -571,6 +581,23 @@ private fun TwinActiveRoomContent(
                         ) {
                             Text(if (twinState.isHost) strings.twinEndRoom else strings.twinLeaveRoom, color = NoctyPalette.ErrorRose)
                         }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (isIndonesian) "Mode Nocty Snitch (AI Cepu)" else "Nocty Snitch Mode (AI Callouts)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.textSecondary
+                        )
+                        NoctyGlassSwitch(
+                            checked = snitchModeEnabled,
+                            onCheckedChange = onToggleSnitchMode,
+                            modifier = Modifier.testTag("twin_snitch_mode_switch")
+                        )
                     }
                 }
             }
@@ -792,15 +819,86 @@ private fun TwinActiveRoomContent(
         }
 
         items(twinState.messages, key = { it.id }) { msg ->
-            LiquidGlassSurface(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            LiquidGlassSurface(
+                shape = RoundedCornerShape(16.dp),
+                accentBorderColor = if (msg.isSnitchBot) NoctyPalette.AuroraViolet.copy(alpha = 0.65f) else null,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     IosEmojiText(
                         text = msg.senderName,
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
-                        color = if (msg.isSystem) colors.textPrimary else colors.textSecondary
+                        color = if (msg.isSnitchBot) NoctyPalette.CyanPrism else if (msg.isSystem) colors.textPrimary else colors.textSecondary
                     )
                     IosEmojiText(text = msg.text, style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+                    msg.attachedTrack?.let { tr ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(colors.pillBackground)
+                                .clickable { onPlayTrack(tr, listOf(tr)) }
+                                .padding(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            NoctyCoverArt(
+                                coverUrl = tr.coverUrl,
+                                contentDescription = tr.title,
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(tr.title, style = MaterialTheme.typography.labelMedium, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(tr.artist, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = NoctyPalette.CyanPrism, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                    if (msg.isSnitchBot) {
+                        Surface(
+                            shape = CircleShape,
+                            color = NoctyPalette.CyanPrism.copy(alpha = 0.22f),
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable {
+                                    scope.launch {
+                                        val bmp = renderSnitchChatBitmap9x16(
+                                            context = context,
+                                            friendName = twinState.roomName,
+                                            snitchText = msg.text,
+                                            track = msg.attachedTrack
+                                        )
+                                        shareSocialCardBitmap(
+                                            context = context,
+                                            fileName = "nocty_twin_snitch_${msg.id}.png",
+                                            shareText = msg.text,
+                                            chooserTitle = if (isIndonesian) "Bagikan Chat Snitch 9:16" else "Share Snitch Chat 9:16",
+                                            bitmap = bmp
+                                        )
+                                    }
+                                }
+                                .testTag("twin_snitch_share_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Rounded.Share, contentDescription = null, tint = NoctyPalette.CyanPrism, modifier = Modifier.size(13.dp))
+                                Text(
+                                    text = if (isIndonesian) "Bagikan Chat (9:16)" else "Share Chat (9:16)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textPrimary
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

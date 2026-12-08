@@ -50,6 +50,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -59,6 +60,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import com.example.data.model.RadioDjRoastCard
+import com.example.ui.components.IosEmojiText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -102,6 +106,7 @@ import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import java.util.Calendar
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     profile: UserProfile,
@@ -126,6 +131,14 @@ fun HomeScreen(
     onToggleFavorite: (Track) -> Unit,
     onOpenArtist: (String) -> Unit,
     onOpenProfile: () -> Unit,
+    viralIndonesia: List<Track> = emptyList(),
+    newReleases: List<Track> = emptyList(),
+    isRefreshing: Boolean = false,
+    onPullToRefresh: () -> Unit = onRefreshFeed,
+    radioDjRoast: RadioDjRoastCard? = null,
+    onDismissRadioDj: () -> Unit = {},
+    onMakeRadioDjSpicy: () -> Unit = {},
+    onShareRadioDjCard: (RadioDjRoastCard) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val strings = LocalNoctyStrings.current
@@ -150,8 +163,13 @@ fun HomeScreen(
         curatedChannels.firstOrNull { it.id == selectedChannelId }
     }
 
+    PullToRefreshBox(
+        isRefreshing = isRefreshing,
+        onRefresh = onPullToRefresh,
+        modifier = modifier.fillMaxSize()
+    ) {
     LazyColumn(
-        modifier = modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = topOverlayPadding, bottom = bottomContentPadding)
     ) {
         item {
@@ -434,6 +452,106 @@ fun HomeScreen(
                         }
                     }
                 }
+
+                if (radioDjRoast != null) {
+                    val djComment = if (isIndonesian) {
+                        if (radioDjRoast.isSpicy) radioDjRoast.spicyCommentaryId else radioDjRoast.commentaryId
+                    } else {
+                        if (radioDjRoast.isSpicy) radioDjRoast.spicyCommentaryEn else radioDjRoast.commentaryEn
+                    }
+                    LiquidGlassSurface(
+                        shape = RoundedCornerShape(22.dp),
+                        elevated = true,
+                        accentBorderColor = NoctyPalette.CyanPrism.copy(alpha = 0.55f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("home_radio_dj_card")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                IosEmojiText(
+                                    text = "${radioDjRoast.emoji} ${if (isIndonesian) radioDjRoast.headlineId else radioDjRoast.headlineEn}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = NoctyPalette.CyanPrism,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Surface(shape = CircleShape, color = colors.pillBackground) {
+                                    Text(
+                                        text = "${radioDjRoast.track.title}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                            IosEmojiText(
+                                text = djComment,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textPrimary
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = colors.pillBackground,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable(onClick = onDismissRadioDj)
+                                ) {
+                                    Text(
+                                        text = if (isIndonesian) "Lanjut Dengar" else "Keep Listening",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textPrimary,
+                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
+                                    )
+                                }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = NoctyPalette.AuroraViolet.copy(alpha = 0.25f),
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable(onClick = onMakeRadioDjSpicy)
+                                ) {
+                                    IosEmojiText(
+                                        text = if (isIndonesian) "Roast Pedas 🔥" else "Spicy Roast 🔥",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textPrimary,
+                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
+                                    )
+                                }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = NoctyPalette.CyanPrism.copy(alpha = 0.24f),
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable { onShareRadioDjCard(radioDjRoast) }
+                                ) {
+                                    Text(
+                                        text = if (isIndonesian) "Bagikan Kartu 9:16" else "Share Card 9:16",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textPrimary,
+                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -611,6 +729,36 @@ fun HomeScreen(
             }
         }
 
+        if (viralIndonesia.isNotEmpty()) {
+            item {
+                SectionHeader(title = if (isIndonesian) "Viral & Trending" else "Viral & Trending")
+                HorizontalTrackCarousel(
+                    tracks = viralIndonesia,
+                    currentTrackId = currentTrackId,
+                    isPlaying = isPlaying,
+                    showRank = false,
+                    onPlayTrack = { track -> onPlayTrack(track, viralIndonesia) },
+                    onOpenArtist = onOpenArtist
+                )
+                Spacer(modifier = Modifier.height(22.dp))
+            }
+        }
+
+        if (newReleases.isNotEmpty()) {
+            item {
+                SectionHeader(title = if (isIndonesian) "Rilis Baru" else "New Releases")
+                HorizontalTrackCarousel(
+                    tracks = newReleases,
+                    currentTrackId = currentTrackId,
+                    isPlaying = isPlaying,
+                    showRank = false,
+                    onPlayTrack = { track -> onPlayTrack(track, newReleases) },
+                    onOpenArtist = onOpenArtist
+                )
+                Spacer(modifier = Modifier.height(22.dp))
+            }
+        }
+
         if (globalTop50.isNotEmpty()) {
             item {
                 SectionHeader(title = strings.globalTop50)
@@ -632,6 +780,7 @@ fun HomeScreen(
                 }
             }
         }
+    }
     }
 }
 

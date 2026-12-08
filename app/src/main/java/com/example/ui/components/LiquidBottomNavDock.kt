@@ -41,7 +41,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Home
@@ -51,6 +50,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -197,7 +197,7 @@ fun Ios26UnifiedMorphingDock(
     val tabs = remember(strings) {
         listOf(
             Triple(NoctyTab.HOME, strings.navHome, Icons.Rounded.Home),
-            Triple(NoctyTab.EXPLORE, strings.navExplore, Icons.Rounded.Explore),
+            Triple(NoctyTab.EXPLORE, strings.navExplore, Icons.Rounded.Search),
             Triple(NoctyTab.TWIN, strings.navTwin, Icons.Rounded.Group),
             Triple(NoctyTab.LIBRARY, strings.navLibrary, Icons.Rounded.LibraryMusic),
             Triple(NoctyTab.PROFILE, strings.navProfile, Icons.Rounded.Person)
@@ -327,7 +327,7 @@ fun Ios26UnifiedMorphingDock(
             val rightSlotWidth = (totalWidth - bubbleSize - rowGap).coerceAtLeast(160.dp)
             val fullNavHeight = 66.dp
             val miniHeightFull = 60.dp
-            val miniGapFull = 10.dp
+            val miniGapFull = 8.dp
             val hasFloatingMiniSpace = displayMiniTrack != null && !isSearchOpen && dockMode != BottomDockMode.MODE_C_PROFILE
             val containerHeight by transition.animateDp(
                 transitionSpec = { spring(dampingRatio = 0.72f, stiffness = 280f) },

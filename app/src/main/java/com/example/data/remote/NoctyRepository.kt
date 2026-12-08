@@ -35,7 +35,9 @@ data class HomeFeedData(
     val indonesiaHits: List<Track>,
     val globalTop50: List<Track>,
     val picksForYou: List<Track>,
-    val channels: List<CuratedMoodChannel>
+    val channels: List<CuratedMoodChannel>,
+    val viralIndonesia: List<Track> = emptyList(),
+    val newReleases: List<Track> = emptyList()
 )
 
 class NoctyRepository(
@@ -44,6 +46,7 @@ class NoctyRepository(
     val playbackHistorySyncRepository: PlaybackHistorySyncRepository? = null,
     val musicCatalogApi: MusicCatalogApi = MusicCatalogApi(),
     val lrcLibApi: LrcLibApi = LrcLibApi(localLibraryRepository),
+    private val liveCatalogRepository: LiveCatalogRepository? = null,
     private val supabase: SupabaseClient = SupabaseClientProvider.client
 ) {
     val sessionStatus: Flow<SessionStatus> = supabase.auth.sessionStatus
@@ -160,43 +163,90 @@ class NoctyRepository(
         preferencesRepository.setGuestActive(false)
     }
 
-    suspend fun loadHomeFeed(): HomeFeedData = withContext(Dispatchers.IO) {
-        val favoriteIds = preferencesRepository.favoriteTracksFlow.first().map { it.id }.toSet()
+    suspend fun loadHomeFeed(forceRefresh: Boolean = false): HomeFeedData = withContext(Dispatchers.IO) {
+        val favoriteTracks = preferencesRepository.favoriteTracksFlow.first()
+        val favoriteIds = favoriteTracks.map { it.id }.toSet()
+        val recentEntries = preferencesRepository.recentEntriesFlow.first()
+        val recentArtists = runCatching {
+            localLibraryRepository?.recentPlayEventsFlow?.first()?.map { it.artist }.orEmpty()
+        }.getOrDefault(emptyList())
+        val artistSeeds = (recentArtists + recentEntries.map { it.track.artist } + favoriteTracks.map { it.artist })
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(5)
+
+        val liveSnapshot = liveCatalogRepository?.loadLiveHomeCatalog(
+            favoriteArtistSeeds = artistSeeds,
+            forceRefresh = forceRefresh
+        )
+
+        if (liveSnapshot != null && (liveSnapshot.indonesiaHits.isNotEmpty() || liveSnapshot.globalTop50.isNotEmpty())) {
+            val idHits = liveSnapshot.indonesiaHits.map { it.copy(isFavorite = it.id in favoriteIds) }
+            val usHits = liveSnapshot.globalTop50.map { it.copy(isFavorite = it.id in favoriteIds) }
+            val viralId = liveSnapshot.viralIndonesia.map { it.copy(isFavorite = it.id in favoriteIds) }
+            val newRel = liveSnapshot.newReleases.map { it.copy(isFavorite = it.id in favoriteIds) }
+            val picks = liveSnapshot.picksForYou.ifEmpty { idHits.take(12) }.map { it.copy(isFavorite = it.id in favoriteIds) }
+            return@withContext HomeFeedData(
+                indonesiaHits = idHits,
+                globalTop50 = usHits,
+                picksForYou = picks,
+                channels = musicCatalogApi.curatedChannels,
+                viralIndonesia = viralId,
+                newReleases = newRel
+            )
+        }
+
         coroutineScope {
             val idHitsDeferred = async { musicCatalogApi.fetchTopCharts("id", 25) }
             val usHitsDeferred = async { musicCatalogApi.fetchTopCharts("us", 25) }
+            val picksQuery = artistSeeds.take(4).joinToString(" ").ifBlank {
+                "Bernadya Tulus Reality Club The Weeknd"
+            }
             val picksDeferred = async {
                 musicCatalogApi.fetchPicksForMood(
-                    query = "Bernadya Tulus Reality Club The Weeknd",
+                    query = picksQuery,
                     moodLabel = "Pilihan Buatmu"
                 )
+            }
+            val viralDeferred = async {
+                val year = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
+                musicCatalogApi.searchLiveCatalogTracks("lagu viral indonesia terbaru $year")
             }
 
             val idHits = idHitsDeferred.await().map { it.copy(isFavorite = it.id in favoriteIds) }
             val usHits = usHitsDeferred.await().map { it.copy(isFavorite = it.id in favoriteIds) }
             val picksRaw = picksDeferred.await().ifEmpty { idHits.take(12) }
             val picks = picksRaw.map { it.copy(isFavorite = it.id in favoriteIds) }
+            val viral = viralDeferred.await().map { it.copy(isFavorite = it.id in favoriteIds) }
 
             HomeFeedData(
                 indonesiaHits = idHits,
                 globalTop50 = usHits,
                 picksForYou = picks,
-                channels = musicCatalogApi.curatedChannels
+                channels = musicCatalogApi.curatedChannels,
+                viralIndonesia = viral,
+                newReleases = picks.take(12)
             )
         }
     }
 
     suspend fun searchTracks(query: String): List<Track> = withContext(Dispatchers.IO) {
         val favoriteIds = preferencesRepository.favoriteTracksFlow.first().map { it.id }.toSet()
-        musicCatalogApi.searchDualMarket(query).map { it.copy(isFavorite = it.id in favoriteIds) }
+        musicCatalogApi.searchLiveCatalogTracks(query).map { it.copy(isFavorite = it.id in favoriteIds) }
     }
 
     suspend fun fetchChannelTracks(channel: CuratedMoodChannel, isIndonesian: Boolean): List<Track> =
         withContext(Dispatchers.IO) {
             val favoriteIds = preferencesRepository.favoriteTracksFlow.first().map { it.id }.toSet()
             val label = if (isIndonesian) channel.titleId else channel.titleEn
-            musicCatalogApi.fetchPicksForMood(channel.query, label)
-                .map { it.copy(isFavorite = it.id in favoriteIds) }
+            val live = musicCatalogApi.searchLiveCatalogTracks(channel.query)
+            val resolved = if (live.isNotEmpty()) {
+                live
+            } else {
+                musicCatalogApi.fetchPicksForMood(channel.query, label)
+            }
+            resolved.map { it.copy(isFavorite = it.id in favoriteIds) }
         }
 
     suspend fun fetchArtistProfile(artistName: String): ArtistProfileData =

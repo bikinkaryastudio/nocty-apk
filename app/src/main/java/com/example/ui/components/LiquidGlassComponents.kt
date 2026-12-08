@@ -465,8 +465,10 @@ fun DynamicIslandWidget(
     offsetX: Int = 0,
     currentLyricLine: String? = null,
     incomingNotification: NoctyIncomingNotification? = null,
+    roastReaction: com.example.data.model.DynamicIslandRoastReaction? = null,
     transitionModeCode: String = "automix",
-    onDismissNotification: () -> Unit = {}
+    onDismissNotification: () -> Unit = {},
+    onTapRoast: (com.example.data.model.DynamicIslandRoastReaction) -> Unit = {}
 ) {
     var expanded by remember { mutableStateOf(false) }
     var isElasticMerging by remember { mutableStateOf(false) }
@@ -480,14 +482,15 @@ fun DynamicIslandWidget(
     val remainingMs = (safeDuration - positionMs).coerceAtLeast(0L)
     val progress = (positionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
     val hasNotif = incomingNotification != null
+    val hasRoast = roastReaction != null && !hasNotif
 
-    androidx.compose.runtime.LaunchedEffect(track.id, transitionModeCode, incomingNotification?.id, model) {
+    androidx.compose.runtime.LaunchedEffect(track.id, transitionModeCode, incomingNotification?.id, roastReaction?.id, model) {
         val changed = track.id != prevTrackId || transitionModeCode != prevTransitionCode
         prevTrackId = track.id
         prevTransitionCode = transitionModeCode
-        if (model == DynamicIslandModel.SPLIT_SATELLITE && perfFlags.dynamicIslandMorph && (changed || hasNotif)) {
+        if (model == DynamicIslandModel.SPLIT_SATELLITE && perfFlags.dynamicIslandMorph && (changed || hasNotif || hasRoast)) {
             isElasticMerging = true
-            kotlinx.coroutines.delay(1_450L)
+            kotlinx.coroutines.delay(if (hasRoast) 4_000L else 1_450L)
             isElasticMerging = false
         } else {
             isElasticMerging = false
@@ -496,18 +499,19 @@ fun DynamicIslandWidget(
 
     val stageKey = when {
         hasNotif -> "notif"
+        hasRoast -> "roast"
         expanded -> "expanded"
         else -> "compact"
     }
 
     val morphTransition = updateTransition(targetState = stageKey, label = "dynamicIslandMorph")
     val targetCorner by morphTransition.animateDp(
-        transitionSpec = { spring(dampingRatio = 0.76f, stiffness = 340f) },
+        transitionSpec = { spring(dampingRatio = 0.72f, stiffness = 280f) },
         label = "islandCorner"
     ) { stage ->
         when {
             model == DynamicIslandModel.CONCAVE_NOTCH -> 24.dp
-            stage == "expanded" || stage == "notif" -> 28.dp
+            stage == "expanded" || stage == "notif" || stage == "roast" -> 28.dp
             else -> 99.dp
         }
     }
@@ -657,7 +661,11 @@ fun DynamicIslandWidget(
             }
             .clickable {
                 if (hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                if (hasNotif) onDismissNotification() else expanded = !expanded
+                when {
+                    hasNotif -> onDismissNotification()
+                    hasRoast && roastReaction != null -> onTapRoast(roastReaction)
+                    else -> expanded = !expanded
+                }
             }
             .testTag("dynamic_island_widget")
     ) {
@@ -666,17 +674,47 @@ fun DynamicIslandWidget(
             transitionSpec = {
                 (fadeIn(tween(190)) + scaleIn(
                     initialScale = 0.94f,
-                    animationSpec = spring(dampingRatio = 0.84f, stiffness = 380f)
+                    animationSpec = spring(dampingRatio = 0.76f, stiffness = 300f)
                 )) togetherWith (fadeOut(tween(130)) + scaleOut(
                     targetScale = 0.94f,
                     animationSpec = tween(130)
                 )) using SizeTransform(clip = true) { _, _ ->
-                    spring(dampingRatio = 0.82f, stiffness = 360f)
+                    spring(dampingRatio = 0.70f, stiffness = 280f)
                 }
             },
             label = "dynamicIslandStage"
         ) { stage ->
             when (stage) {
+                "roast" -> {
+                    val reaction = roastReaction
+                    val isIndo = com.example.i18n.LocalNoctyStrings.current.language == com.example.i18n.NoctyLanguage.INDONESIAN
+                    Row(
+                        modifier = Modifier
+                            .padding(
+                                start = if (model == DynamicIslandModel.CONCAVE_NOTCH) 26.dp else 14.dp,
+                                end = if (model == DynamicIslandModel.CONCAVE_NOTCH) 26.dp else 14.dp,
+                                top = 8.dp,
+                                bottom = 8.dp
+                            )
+                            .testTag("dynamic_island_roast_banner"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        IosEmojiText(
+                            text = reaction?.emoji ?: "🔥",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        IosEmojiText(
+                            text = if (isIndo) (reaction?.shortLineId ?: "") else (reaction?.shortLineEn ?: ""),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(min = 120.dp, max = 232.dp)
+                        )
+                    }
+                }
+
                 "notif" -> {
                     val notif = incomingNotification
                     Row(

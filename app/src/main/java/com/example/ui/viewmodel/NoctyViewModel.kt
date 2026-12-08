@@ -28,13 +28,17 @@ import com.example.data.model.LibraryFilter
 import com.example.data.model.LyricLine
 import android.app.ActivityManager
 import android.content.Context
+import android.media.AudioManager
+import com.example.data.model.DynamicIslandRoastReaction
 import com.example.data.model.NoctySettingsState
 import com.example.data.model.NoctyTab
 import com.example.data.model.PerformancePresetMode
 import com.example.data.model.PlaylistImportProgress
 import com.example.data.model.ProfileActivityStatus
+import com.example.data.model.RadioDjRoastCard
 import com.example.data.model.RecapSummary
 import com.example.data.model.RecentTrackEntry
+import com.example.data.model.RoastTriggerType
 import com.example.data.model.ServiceConnectionState
 import com.example.data.model.ServicePlaylist
 import com.example.data.model.ShazamHistoryItem
@@ -47,6 +51,8 @@ import com.example.data.model.TwinPresenceStatus
 import com.example.data.model.TwinRoomUiState
 import com.example.data.model.UserPlaylist
 import com.example.data.model.UserProfile
+import com.example.data.remote.LiveCatalogRepository
+import com.example.data.remote.MusicCatalogApi
 import com.example.data.remote.MusicPlaylistImporter
 import com.example.data.remote.NoctyRepository
 import com.example.data.remote.PlaybackHistorySyncRepository
@@ -89,10 +95,14 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
     private val localDatabase = NoctyDatabase.getInstance(application)
     private val localLibraryRepository = NoctyLocalLibraryRepository(localDatabase)
     private val playbackHistorySyncRepository = PlaybackHistorySyncRepository(application, localLibraryRepository)
+    private val catalogApi = MusicCatalogApi()
+    private val liveCatalogRepository = LiveCatalogRepository(application, catalogApi)
     private val repository = NoctyRepository(
         preferencesRepository = preferencesRepository,
         localLibraryRepository = localLibraryRepository,
-        playbackHistorySyncRepository = playbackHistorySyncRepository
+        playbackHistorySyncRepository = playbackHistorySyncRepository,
+        musicCatalogApi = catalogApi,
+        liveCatalogRepository = liveCatalogRepository
     )
     private val playerManager = NoctyPlayerManager(application, repository.musicCatalogApi, localLibraryRepository)
     private val encryptedSessionStore = NoctyEncryptedSessionStore(application)
@@ -138,6 +148,9 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
     private val _homeLoading = MutableStateFlow(false)
     val homeLoading: StateFlow<Boolean> = _homeLoading.asStateFlow()
 
+    private val _homeRefreshing = MutableStateFlow(false)
+    val homeRefreshing: StateFlow<Boolean> = _homeRefreshing.asStateFlow()
+
     private val _indonesiaHits = MutableStateFlow<List<Track>>(emptyList())
     val indonesiaHits: StateFlow<List<Track>> = _indonesiaHits.asStateFlow()
 
@@ -146,6 +159,19 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _picksForYou = MutableStateFlow<List<Track>>(emptyList())
     val picksForYou: StateFlow<List<Track>> = _picksForYou.asStateFlow()
+
+    private val _viralIndonesia = MutableStateFlow<List<Track>>(emptyList())
+    val viralIndonesia: StateFlow<List<Track>> = _viralIndonesia.asStateFlow()
+
+    private val _newReleases = MutableStateFlow<List<Track>>(emptyList())
+    val newReleases: StateFlow<List<Track>> = _newReleases.asStateFlow()
+
+    // Spontaneous Taste Roast states (Radio DJ & Dynamic Island 4s reaction)
+    private val _radioDjRoast = MutableStateFlow<RadioDjRoastCard?>(null)
+    val radioDjRoast: StateFlow<RadioDjRoastCard?> = _radioDjRoast.asStateFlow()
+
+    private val _islandRoastReaction = MutableStateFlow<DynamicIslandRoastReaction?>(null)
+    val islandRoastReaction: StateFlow<DynamicIslandRoastReaction?> = _islandRoastReaction.asStateFlow()
 
     val curatedChannels: List<CuratedMoodChannel> = repository.musicCatalogApi.curatedChannels
 
@@ -269,8 +295,19 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
     private var searchDebounceJob: Job? = null
     private var lyricsJob: Job? = null
     private var importJob: Job? = null
+    private var islandRoastDismissJob: Job? = null
     private var lastLyricsTrackId: String? = null
     private var applyingRemoteTwinSync = false
+
+    // Real-time Roast & Snitch detector state
+    private var consecutiveTrackId: String? = null
+    private var consecutiveTrackCount: Int = 0
+    private var consecutiveArtistName: String? = null
+    private var consecutiveArtistCount: Int = 0
+    private val skipTimestampsMs = ArrayDeque<Long>()
+    private var lastVolumeRoastAtMs: Long = 0L
+    private var lastSkipRoastAtMs: Long = 0L
+    private var lastSnitchPostedAtMs: Long = 0L
 
     init {
         bootstrapApp()
@@ -278,6 +315,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         observeSettingsToPlayer()
         observeFavorites()
         observeCurrentTrackForLyrics()
+        observePlaybackVolumeForRoast()
         setupTwinCallbacks()
         NoctyOverlayStateBridge.setOnToggleFavoriteHandler {
             playbackState.value.currentTrack?.let { toggleFavorite(it) }
@@ -411,6 +449,8 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                 _indonesiaHits.value = _indonesiaHits.value.map { it.copy(isFavorite = it.id in favIds) }
                 _globalTop50.value = _globalTop50.value.map { it.copy(isFavorite = it.id in favIds) }
                 _picksForYou.value = _picksForYou.value.map { it.copy(isFavorite = it.id in favIds) }
+                _viralIndonesia.value = _viralIndonesia.value.map { it.copy(isFavorite = it.id in favIds) }
+                _newReleases.value = _newReleases.value.map { it.copy(isFavorite = it.id in favIds) }
                 _channelTracks.value = _channelTracks.value.map { it.copy(isFavorite = it.id in favIds) }
                 _searchResults.value = _searchResults.value.map { it.copy(isFavorite = it.id in favIds) }
                 playerManager.syncFavoriteStatus(favIds)
@@ -457,14 +497,21 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun refreshHomeFeed() {
+    fun refreshHomeFeed(forceRefresh: Boolean = false) {
         viewModelScope.launch {
-            _homeLoading.value = true
-            val feed = repository.loadHomeFeed()
+            if (forceRefresh) {
+                _homeRefreshing.value = true
+            } else {
+                _homeLoading.value = true
+            }
+            val feed = repository.loadHomeFeed(forceRefresh = forceRefresh)
             _indonesiaHits.value = feed.indonesiaHits
             _globalTop50.value = feed.globalTop50
             _picksForYou.value = feed.picksForYou
+            _viralIndonesia.value = feed.viralIndonesia
+            _newReleases.value = feed.newReleases
             _homeLoading.value = false
+            _homeRefreshing.value = false
         }
     }
 
@@ -646,7 +693,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         searchDebounceJob = viewModelScope.launch {
-            delay(360L)
+            delay(350L)
             executeSearch(trimmed, saveHistory = false)
         }
     }
@@ -751,6 +798,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         if (twinState.value.roomCode != null) {
             twinClient.sendPlaybackSync(track, true, 0.0)
         }
+        evaluatePlayTrackRoast(track)
         viewModelScope.launch {
             preferencesRepository.recordRecentTrack(track)
             repository.recordPlayEvent(track)
@@ -781,7 +829,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun defaultQueue(): List<Track> {
-        return (_picksForYou.value + _indonesiaHits.value + _globalTop50.value)
+        return (_picksForYou.value + _indonesiaHits.value + _viralIndonesia.value + _globalTop50.value)
             .distinctBy { it.id }
             .ifEmpty { recentEntries.value.map { it.track } }
     }
@@ -792,9 +840,204 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun seekTo(positionMs: Long) = playerManager.seekTo(positionMs)
 
-    fun skipNext() = playerManager.skipNext()
+    fun skipNext() {
+        playerManager.skipNext()
+        recordSkipAndCheckRoast()
+    }
 
-    fun skipPrevious() = playerManager.skipPrevious()
+    fun skipPrevious() {
+        playerManager.skipPrevious()
+        recordSkipAndCheckRoast()
+    }
+
+    private fun currentUserHandle(): String =
+        (_authState.value as? AuthState.Authenticated)?.profile?.username
+            ?.trim()
+            ?.removePrefix("@")
+            ?.ifBlank { "nocty_user" }
+            ?: "nocty_user"
+
+    private fun observePlaybackVolumeForRoast() {
+        viewModelScope.launch {
+            while (true) {
+                delay(3_000L)
+                val currentTrack = playbackState.value.currentTrack
+                if (playbackState.value.isPlaying && currentTrack != null) {
+                    val am = getApplication<Application>().getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                    val curVol = am?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
+                    val maxVol = am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 1
+                    val ratio = curVol.toFloat() / maxVol.toFloat()
+                    val now = System.currentTimeMillis()
+                    if (ratio >= 0.92f && now - lastVolumeRoastAtMs > 120_000L) {
+                        lastVolumeRoastAtMs = now
+                        triggerDynamicIslandRoast(
+                            RoastTriggerType.MAX_VOLUME,
+                            currentTrack,
+                            repeatCount = 1
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun evaluatePlayTrackRoast(track: Track) {
+        if (consecutiveTrackId == track.id) {
+            consecutiveTrackCount += 1
+        } else {
+            consecutiveTrackId = track.id
+            consecutiveTrackCount = 1
+        }
+
+        val normalizedArtist = track.artist.substringBefore(",").trim().lowercase()
+        if (normalizedArtist.isNotBlank() && consecutiveArtistName == normalizedArtist) {
+            consecutiveArtistCount += 1
+        } else {
+            consecutiveArtistName = normalizedArtist
+            consecutiveArtistCount = 1
+        }
+
+        val hour24 = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+        val handle = currentUserHandle()
+        val isLateNight = NoctyRoastEngine.isLateNightHour(hour24)
+        val isSad = NoctyRoastEngine.isSadOrMellowTrack(track)
+
+        when {
+            consecutiveTrackCount >= 3 -> {
+                val trigger = if (isLateNight && isSad) {
+                    RoastTriggerType.MIDNIGHT_SAD_REPEAT
+                } else {
+                    RoastTriggerType.REPEAT_TRACK
+                }
+                _radioDjRoast.value = NoctyRoastEngine.buildRadioDjCard(
+                    track = track,
+                    triggerType = trigger,
+                    repeatCount = consecutiveTrackCount,
+                    username = handle
+                )
+                triggerDynamicIslandRoast(trigger, track, consecutiveTrackCount)
+                maybeDispatchSnitch(trigger, track, consecutiveTrackCount)
+            }
+            consecutiveArtistCount >= 4 -> {
+                _radioDjRoast.value = NoctyRoastEngine.buildRadioDjCard(
+                    track = track,
+                    triggerType = RoastTriggerType.ARTIST_MONOPOLY,
+                    repeatCount = consecutiveArtistCount,
+                    username = handle
+                )
+                triggerDynamicIslandRoast(RoastTriggerType.REPEAT_TRACK, track, consecutiveArtistCount)
+                maybeDispatchSnitch(RoastTriggerType.ARTIST_MONOPOLY, track, consecutiveArtistCount)
+            }
+            isLateNight && isSad && consecutiveTrackCount >= 2 -> {
+                triggerDynamicIslandRoast(RoastTriggerType.MIDNIGHT_SAD_REPEAT, track, consecutiveTrackCount)
+                maybeDispatchSnitch(RoastTriggerType.MIDNIGHT_SAD_REPEAT, track, consecutiveTrackCount)
+            }
+        }
+    }
+
+    private fun recordSkipAndCheckRoast() {
+        val now = System.currentTimeMillis()
+        skipTimestampsMs.addLast(now)
+        while (skipTimestampsMs.isNotEmpty() && now - skipTimestampsMs.first() > 15_000L) {
+            skipTimestampsMs.removeFirst()
+        }
+        if (skipTimestampsMs.size >= 4 && now - lastSkipRoastAtMs > 25_000L) {
+            lastSkipRoastAtMs = now
+            val track = playbackState.value.currentTrack
+            triggerDynamicIslandRoast(RoastTriggerType.RAPID_SKIP, track, skipTimestampsMs.size)
+            if (track != null) {
+                maybeDispatchSnitch(RoastTriggerType.RAPID_SKIP, track, skipTimestampsMs.size)
+            }
+        }
+    }
+
+    private fun triggerDynamicIslandRoast(
+        triggerType: RoastTriggerType,
+        track: Track?,
+        repeatCount: Int
+    ) {
+        val reaction = NoctyRoastEngine.buildDynamicIslandReaction(
+            triggerType = triggerType,
+            track = track,
+            repeatCount = repeatCount
+        )
+        _islandRoastReaction.value = reaction
+        islandRoastDismissJob?.cancel()
+        islandRoastDismissJob = viewModelScope.launch {
+            delay(4_000L)
+            _islandRoastReaction.value = null
+        }
+    }
+
+    private fun maybeDispatchSnitch(
+        triggerType: RoastTriggerType,
+        track: Track,
+        repeatCount: Int
+    ) {
+        if (!settings.value.snitchModeEnabled) return
+        val now = System.currentTimeMillis()
+        if (now - lastSnitchPostedAtMs < 60_000L) return
+        lastSnitchPostedAtMs = now
+
+        val isIndo = settings.value.language == NoctyLanguage.INDONESIAN
+        val handle = currentUserHandle()
+        val msgText = NoctyRoastEngine.buildSnitchText(
+            triggerType = triggerType,
+            handle = handle,
+            track = track,
+            repeatCount = repeatCount,
+            isIndonesian = isIndo
+        )
+        viewModelScope.launch {
+            preferencesRepository.postSnitchDmMessage(
+                text = msgText,
+                targetHandle = handle,
+                attachedTrack = track
+            )
+            if (twinState.value.roomCode != null) {
+                twinClient.postSnitchMessage(msgText, track)
+            }
+        }
+    }
+
+    fun makeRadioDjRoastSpicier() {
+        _radioDjRoast.value = _radioDjRoast.value?.let { card ->
+            card.copy(isSpicy = !card.isSpicy)
+        }
+    }
+
+    fun dismissRadioDjRoast() {
+        _radioDjRoast.value = null
+    }
+
+    fun dismissIslandRoast() {
+        islandRoastDismissJob?.cancel()
+        _islandRoastReaction.value = null
+    }
+
+    fun toggleSnitchMode(enabled: Boolean) {
+        updateSettings { it.copy(snitchModeEnabled = enabled) }
+    }
+
+    fun triggerManualRoastCheck() {
+        val current = playbackState.value.currentTrack ?: defaultQueue().firstOrNull() ?: return
+        val handle = currentUserHandle()
+        val hour24 = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+        val trigger = if (NoctyRoastEngine.isLateNightHour(hour24) && NoctyRoastEngine.isSadOrMellowTrack(current)) {
+            RoastTriggerType.MIDNIGHT_SAD_REPEAT
+        } else {
+            RoastTriggerType.REPEAT_TRACK
+        }
+        val count = consecutiveTrackCount.coerceAtLeast(3)
+        _radioDjRoast.value = NoctyRoastEngine.buildRadioDjCard(
+            track = current,
+            triggerType = trigger,
+            repeatCount = count,
+            username = handle
+        )
+        triggerDynamicIslandRoast(trigger, current, count)
+        maybeDispatchSnitch(trigger, current, count)
+    }
 
     fun toggleShuffle() = playerManager.toggleShuffle()
 
@@ -1458,6 +1701,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         searchDebounceJob?.cancel()
         lyricsJob?.cancel()
         importJob?.cancel()
+        islandRoastDismissJob?.cancel()
         playbackHistorySyncRepository.release()
         ambientEngine.release()
         twinClient.release()

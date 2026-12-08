@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Camera
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorMatrix
@@ -34,7 +35,6 @@ import coil3.request.ImageRequest
 import coil3.request.allowHardware
 import coil3.toBitmap
 import com.example.R
-import com.example.data.model.LyricLine
 import com.example.data.model.Track
 import com.example.data.remote.NoctyHttp
 import com.example.player.NoctyStreamHeaderBridge
@@ -52,7 +52,7 @@ import java.nio.ByteBuffer
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.math.max
-import kotlin.math.roundToInt
+import kotlin.math.sin
 
 enum class DepthCollagePreset(
     val titleId: String,
@@ -60,23 +60,29 @@ enum class DepthCollagePreset(
     val subtitleId: String,
     val subtitleEn: String
 ) {
-    URBAN_COLLAGE(
-        titleId = "Urban Street",
-        titleEn = "Urban Street",
-        subtitleId = "Cover atas + lirik besar & scrubber bawah",
-        subtitleEn = "Top cover + lyric glass & bottom bar"
+    AURALYS_4CARD(
+        titleId = "Auralys 4-Card 3D",
+        titleEn = "Auralys 4-Card 3D",
+        subtitleId = "4 kartu pemutar kaca miring + kilau sudut",
+        subtitleEn = "4 tilted glass player cards + corner glints"
     ),
-    EDITORIAL_MULTI(
-        titleId = "Editorial Multi-Card",
-        titleEn = "Editorial Multi-Card",
-        subtitleId = "6 widget mengambang estetik berlapis",
-        subtitleEn = "6 layered floating music cards"
+    APPLE_WARM(
+        titleId = "Apple Music Kaca",
+        titleEn = "Apple Music Glass",
+        subtitleId = "4 kartu iOS hangat bernuansa sampul album",
+        subtitleEn = "4 warm tinted iOS cards with volume slider"
     ),
-    AESTHETIC_TILT(
-        titleId = "Aesthetic Tilt",
-        titleEn = "Aesthetic Tilt",
-        subtitleId = "Kartu miring dinamis di belakang subjek",
-        subtitleEn = "Dynamic tilted cards behind subject"
+    CAPCUT_LYRIC(
+        titleId = "CapCut Lirik + Kartu",
+        titleEn = "CapCut Lyric + Cards",
+        subtitleId = "1 kartu lirik sinkron + 3 kartu pemutar miring",
+        subtitleEn = "1 synced lyric card + 3 tilted music cards"
+    ),
+    MINIMAL_SILVER(
+        titleId = "Silver Editorial",
+        titleEn = "Silver Editorial",
+        subtitleId = "4 kartu kaca perak modern & kontras tajam",
+        subtitleEn = "4 crisp silver glass cards with high contrast"
     )
 }
 
@@ -86,11 +92,79 @@ enum class DepthPhotoTone(val labelId: String, val labelEn: String) {
     ORIGINAL("Asli", "Original")
 }
 
+data class CollageCardSlot(
+    val id: Int,
+    val labelId: String,
+    val labelEn: String,
+    val track: Track,
+    val normX: Float,
+    val normY: Float,
+    val rotZ: Float,
+    val rotY: Float,
+    val widthFrac: Float = 0.42f,
+    val progressFrac: Float = 0.48f
+)
+
 data class DepthCollageExportResult(
     val uri: Uri,
     val displayPath: String,
     val mimeType: String
 )
+
+fun defaultCollageCardSlots(tracksPool: List<Track>, fallbackTrack: Track): List<CollageCardSlot> {
+    val distinct = (tracksPool + fallbackTrack).distinctBy { it.id }
+    fun pick(index: Int): Track = distinct.getOrElse(index % distinct.size.coerceAtLeast(1)) { fallbackTrack }
+    return listOf(
+        CollageCardSlot(
+            id = 0,
+            labelId = "Kiri Atas",
+            labelEn = "Top Left",
+            track = pick(0),
+            normX = 0.045f,
+            normY = 0.125f,
+            rotZ = -7.5f,
+            rotY = 14f,
+            widthFrac = 0.425f,
+            progressFrac = 0.56f
+        ),
+        CollageCardSlot(
+            id = 1,
+            labelId = "Kanan Atas",
+            labelEn = "Top Right",
+            track = pick(1),
+            normX = 0.530f,
+            normY = 0.085f,
+            rotZ = 7.5f,
+            rotY = -14f,
+            widthFrac = 0.425f,
+            progressFrac = 0.62f
+        ),
+        CollageCardSlot(
+            id = 2,
+            labelId = "Kiri Bawah",
+            labelEn = "Bottom Left",
+            track = pick(2),
+            normX = 0.040f,
+            normY = 0.505f,
+            rotZ = -5.5f,
+            rotY = 11f,
+            widthFrac = 0.425f,
+            progressFrac = 0.38f
+        ),
+        CollageCardSlot(
+            id = 3,
+            labelId = "Kanan Bawah",
+            labelEn = "Bottom Right",
+            track = pick(3),
+            normX = 0.535f,
+            normY = 0.545f,
+            rotZ = 6.5f,
+            rotY = -11f,
+            widthFrac = 0.425f,
+            progressFrac = 0.44f
+        )
+    )
+}
 
 private suspend fun <T> Task<T>.awaitResult(): T = suspendCancellableCoroutine { cont ->
     addOnSuccessListener { result ->
@@ -232,12 +306,14 @@ object DepthCollageExporter {
         context: Context,
         backgroundPhoto: Bitmap?,
         foregroundCutout: Bitmap?,
-        albumCover: Bitmap?,
-        track: Track,
+        slots: List<CollageCardSlot>,
+        coverBitmaps: Map<String, Bitmap?>,
         lyrics: List<String>,
         preset: DepthCollagePreset,
         tone: DepthPhotoTone,
         depthEnabled: Boolean,
+        showWatermark: Boolean = true,
+        exportAsJpeg: Boolean = false,
         subjectScale: Float = 1f,
         subjectOffsetX: Float = 0f,
         subjectOffsetY: Float = 0f
@@ -260,14 +336,14 @@ object DepthCollageExporter {
                 height = h.toFloat(),
                 backgroundPhoto = backgroundPhoto,
                 foregroundCutout = foregroundCutout,
-                albumCover = albumCover,
-                track = track,
+                slots = slots,
+                coverBitmaps = coverBitmaps,
                 lyrics = lyrics,
                 preset = preset,
                 tone = tone,
                 depthEnabled = depthEnabled,
-                progressFrac = 0.42f,
-                timeSec = 3f,
+                showWatermark = showWatermark,
+                timeSec = 0f,
                 subjectScale = subjectScale,
                 subjectOffsetX = subjectOffsetX,
                 subjectOffsetY = subjectOffsetY,
@@ -276,10 +352,12 @@ object DepthCollageExporter {
             )
 
             val ts = System.currentTimeMillis()
-            val fileName = "NOCTY_Collage_$ts.png"
+            val ext = if (exportAsJpeg) "jpg" else "png"
+            val mime = if (exportAsJpeg) "image/jpeg" else "image/png"
+            val fileName = "NOCTY_Depth_Poster_$ts.$ext"
             val values = ContentValues().apply {
                 put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
-                put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                put(MediaStore.Images.Media.MIME_TYPE, mime)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/NOCTY")
                     put(MediaStore.Images.Media.IS_PENDING, 1)
@@ -290,7 +368,9 @@ object DepthCollageExporter {
                 ?: error("MediaStore image insert failed")
 
             resolver.openOutputStream(uri)?.use { stream ->
-                outBitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
+                val fmt = if (exportAsJpeg) Bitmap.CompressFormat.JPEG else Bitmap.CompressFormat.PNG
+                val quality = if (exportAsJpeg) 96 else 100
+                outBitmap.compress(fmt, quality, stream)
             } ?: error("Failed to open image output stream")
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -303,7 +383,7 @@ object DepthCollageExporter {
             DepthCollageExportResult(
                 uri = uri,
                 displayPath = "Pictures/NOCTY/$fileName",
-                mimeType = "image/png"
+                mimeType = mime
             )
         }
     }
@@ -312,12 +392,14 @@ object DepthCollageExporter {
         context: Context,
         backgroundPhoto: Bitmap?,
         foregroundCutout: Bitmap?,
-        albumCover: Bitmap?,
-        track: Track,
+        slots: List<CollageCardSlot>,
+        coverBitmaps: Map<String, Bitmap?>,
+        primaryTrack: Track,
         lyrics: List<String>,
         preset: DepthCollagePreset,
         tone: DepthPhotoTone,
         depthEnabled: Boolean,
+        showWatermark: Boolean = true,
         subjectScale: Float = 1f,
         subjectOffsetX: Float = 0f,
         subjectOffsetY: Float = 0f,
@@ -340,8 +422,7 @@ object DepthCollageExporter {
                 ResourcesCompat.getFont(context, R.font.plus_jakarta_sans_bold)
             }.getOrNull() ?: Typeface.DEFAULT_BOLD
 
-            // Prepare optional AAC audio source file if track URL/localUri yields AAC track
-            val tempAudioFile = prepareTempAudioFileIfPossible(context, track)
+            val tempAudioFile = prepareTempAudioFileIfPossible(context, primaryTrack)
             var audioExtractor: MediaExtractor? = null
             var audioTrackIndex = -1
             var audioFormat: MediaFormat? = null
@@ -387,20 +468,19 @@ object DepthCollageExporter {
                     val canvas = inputSurface.lockCanvas(null)
                     try {
                         val timeSec = frameIdx.toFloat() / fps.toFloat()
-                        val progress = frameIdx.toFloat() / totalFrames.toFloat()
                         renderDepthFrame(
                             canvas = canvas,
                             width = width.toFloat(),
                             height = height.toFloat(),
                             backgroundPhoto = backgroundPhoto,
                             foregroundCutout = foregroundCutout,
-                            albumCover = albumCover,
-                            track = track,
+                            slots = slots,
+                            coverBitmaps = coverBitmaps,
                             lyrics = lyrics,
                             preset = preset,
                             tone = tone,
                             depthEnabled = depthEnabled,
-                            progressFrac = (0.15f + progress * 0.7f).coerceIn(0f, 1f),
+                            showWatermark = showWatermark,
                             timeSec = timeSec,
                             subjectScale = subjectScale,
                             subjectOffsetX = subjectOffsetX,
@@ -412,7 +492,6 @@ object DepthCollageExporter {
                         inputSurface.unlockCanvasAndPost(canvas)
                     }
 
-                    // Drain encoder output
                     var outputIndex = encoder.dequeueOutputBuffer(bufferInfo, 2_000L)
                     while (outputIndex >= 0 || outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                         if (outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
@@ -468,7 +547,6 @@ object DepthCollageExporter {
                     }
                 }
 
-                // Mux AAC audio samples up to durationSeconds
                 val extractor = audioExtractor
                 if (muxerStarted && muxerAudioTrack >= 0 && extractor != null) {
                     val maxAudioUs = safeDurationSec * 1_000_000L
@@ -576,143 +654,419 @@ object DepthCollageExporter {
         height: Float,
         backgroundPhoto: Bitmap?,
         foregroundCutout: Bitmap?,
-        albumCover: Bitmap?,
-        track: Track,
+        slots: List<CollageCardSlot>,
+        coverBitmaps: Map<String, Bitmap?>,
         lyrics: List<String>,
         preset: DepthCollagePreset,
         tone: DepthPhotoTone,
         depthEnabled: Boolean,
-        progressFrac: Float,
-        timeSec: Float,
+        showWatermark: Boolean = true,
+        timeSec: Float = 0f,
         subjectScale: Float = 1f,
         subjectOffsetX: Float = 0f,
         subjectOffsetY: Float = 0f,
         typefaceRegular: Typeface = Typeface.SANS_SERIF,
         typefaceBold: Typeface = Typeface.DEFAULT_BOLD
     ) {
-        // 1. BACK LAYER: Photo with warm/cinematic tone
-        canvas.drawColor(0xFF101116.toInt())
+        // LAYER 1 (Background): User full-bleed photo with tone filter & soft vignette
+        canvas.drawColor(0xFF101218.toInt())
         if (backgroundPhoto != null) {
             drawBitmapCenterCrop(canvas, backgroundPhoto, width, height, applyToneFilter(tone))
         } else {
             val bgGrad = Paint().apply {
                 shader = LinearGradient(
                     0f, 0f, width, height,
-                    intArrayOf(0xFF1A1D29.toInt(), 0xFF0E0F14.toInt()),
+                    intArrayOf(0xFF1E2638.toInt(), 0xFF10131C.toInt(), 0xFF0A0B10.toInt()),
                     null, Shader.TileMode.CLAMP
                 )
             }
             canvas.drawRect(0f, 0f, width, height, bgGrad)
         }
 
-        // Subtle atmospheric film vignette
         val vignette = Paint().apply {
             shader = LinearGradient(
                 0f, 0f, 0f, height,
-                intArrayOf(0x28000000, 0x10000000, 0x48000000),
+                intArrayOf(0x22000000, 0x06000000, 0x42000000),
                 floatArrayOf(0f, 0.5f, 1f),
                 Shader.TileMode.CLAMP
             )
         }
         canvas.drawRect(0f, 0f, width, height, vignette)
 
+        // LAYER 2 (Middle): 4 Tilted 3D iOS / Apple Music Player Cards around the subject
         val safeLyrics = lyrics.ifEmpty {
             listOf(
-                "Gotta have to always make sure",
                 "Listening closely through the night",
-                track.title,
-                track.artist
+                "And I can take you with me",
+                "Underneath the liquid glass sky"
             )
         }
+        slots.forEachIndexed { idx, slot ->
+            val bobY = if (timeSec > 0f) sin((timeSec * 1.4f + idx * 1.1f).toDouble()).toFloat() * height * 0.005f else 0f
+            val cardW = width * slot.widthFrac
+            val cardH = cardW * 1.44f
+            val cardX = width * slot.normX
+            val cardY = height * slot.normY + bobY
+            val cover = coverBitmaps[slot.track.coverUrl]
 
-        // 2. MIDDLE LAYER: Floating liquid-glass NOCTY music widgets
-        when (preset) {
-            DepthCollagePreset.URBAN_COLLAGE -> renderUrbanWidgets(
-                canvas, width, height, albumCover, track, safeLyrics, progressFrac, timeSec, typefaceRegular, typefaceBold
-            )
-            DepthCollagePreset.EDITORIAL_MULTI -> renderEditorialWidgets(
-                canvas, width, height, albumCover, track, safeLyrics, progressFrac, timeSec, typefaceRegular, typefaceBold
-            )
-            DepthCollagePreset.AESTHETIC_TILT -> renderTiltWidgets(
-                canvas, width, height, albumCover, track, safeLyrics, progressFrac, timeSec, typefaceRegular, typefaceBold
-            )
+            if (preset == DepthCollagePreset.CAPCUT_LYRIC && idx == 0) {
+                drawTiltedCapCutLyricCard(
+                    canvas = canvas,
+                    x = cardX,
+                    y = cardY,
+                    w = cardW,
+                    h = cardH * 1.06f,
+                    rotZ = slot.rotZ,
+                    rotY = slot.rotY,
+                    cover = cover,
+                    track = slot.track,
+                    lyrics = safeLyrics,
+                    reg = typefaceRegular,
+                    bold = typefaceBold
+                )
+            } else {
+                drawTiltedIosMusicCard(
+                    canvas = canvas,
+                    x = cardX,
+                    y = cardY,
+                    w = cardW,
+                    h = cardH,
+                    rotZ = slot.rotZ,
+                    rotY = slot.rotY,
+                    cover = cover,
+                    track = slot.track,
+                    progress = slot.progressFrac,
+                    preset = preset,
+                    reg = typefaceRegular,
+                    bold = typefaceBold
+                )
+            }
         }
 
-        // 3. FRONT LAYER: Foreground cutout overlapping widgets when depth effect is enabled
+        // LAYER 3 (Foreground): ML Kit Subject Cutout pasted directly ON TOP of Layer 2
         if (depthEnabled && foregroundCutout != null) {
             canvas.save()
             canvas.translate(width * subjectOffsetX, height * subjectOffsetY)
-            canvas.scale(subjectScale, subjectScale, width / 2f, height * 0.6f)
+            canvas.scale(subjectScale, subjectScale, width / 2f, height * 0.58f)
             drawBitmapCenterCrop(canvas, foregroundCutout, width, height, null)
             canvas.restore()
         }
+
+        // Optional small crisp NOCTY watermark badge at bottom center (like Auralys poster)
+        if (showWatermark) {
+            drawNoctyWatermark(canvas, width, height, typefaceBold)
+        }
     }
 
-    private fun renderUrbanWidgets(
-        canvas: Canvas, w: Float, h: Float, cover: Bitmap?, track: Track,
-        lyrics: List<String>, progress: Float, timeSec: Float,
-        reg: Typeface, bold: Typeface
+    private fun apply3dCardTransform(
+        canvas: Canvas,
+        centerX: Float,
+        centerY: Float,
+        rotZ: Float,
+        rotY: Float
     ) {
-        // Top-left square album cover
-        drawFloatingCoverCard(canvas, w * 0.16f, h * 0.25f, w * 0.28f, -2.5f, cover, track, bold)
-        // Mid-left vertical player card
-        drawFullPlayerCard(canvas, w * 0.06f, h * 0.44f, w * 0.34f, h * 0.25f, -3f, cover, track, progress, reg, bold)
-        // Mid-right frosted synced lyric card
-        drawLyricCard(canvas, w * 0.49f, h * 0.26f, w * 0.45f, h * 0.31f, 2.2f, cover, track, lyrics, timeSec, reg, bold, darkBg = false)
-        // Bottom-center wide scrubber card
-        drawWideScrubberBar(canvas, w * 0.36f, h * 0.72f, w * 0.48f, h * 0.11f, -1.5f, cover, track, progress, reg, bold)
+        val matrix = Matrix()
+        val camera = Camera()
+        camera.save()
+        camera.setLocation(0f, 0f, -20f)
+        camera.rotateY(rotY * 0.72f)
+        camera.rotateZ(-rotZ)
+        camera.getMatrix(matrix)
+        camera.restore()
+        matrix.preTranslate(-centerX, -centerY)
+        matrix.postTranslate(centerX, centerY)
+        canvas.concat(matrix)
     }
 
-    private fun renderEditorialWidgets(
-        canvas: Canvas, w: Float, h: Float, cover: Bitmap?, track: Track,
-        lyrics: List<String>, progress: Float, timeSec: Float,
-        reg: Typeface, bold: Typeface
+    private fun drawTiltedIosMusicCard(
+        canvas: Canvas,
+        x: Float,
+        y: Float,
+        w: Float,
+        h: Float,
+        rotZ: Float,
+        rotY: Float,
+        cover: Bitmap?,
+        track: Track,
+        progress: Float,
+        preset: DepthCollagePreset,
+        reg: Typeface,
+        bold: Typeface
     ) {
-        // Top-left bright mini pill
-        drawBrightMiniPill(canvas, w * 0.18f, h * 0.25f, w * 0.33f, h * 0.065f, -2f, cover, track, reg, bold)
-        // Top-right compact square player
-        drawCompactSquarePlayer(canvas, w * 0.57f, h * 0.25f, w * 0.26f, h * 0.145f, 3f, cover, track, reg, bold)
-        // Mid-left scrolling lyric glass panel
-        drawLyricCard(canvas, w * 0.07f, h * 0.33f, w * 0.34f, h * 0.24f, -2.5f, cover, track, lyrics, timeSec, reg, bold, darkBg = false)
-        // Mid-right tall player card
-        drawFullPlayerCard(canvas, w * 0.63f, h * 0.37f, w * 0.31f, h * 0.22f, 2.5f, cover, track, progress, reg, bold)
-        // Bottom-left dark quote card
-        drawDarkQuoteCard(canvas, w * 0.16f, h * 0.56f, w * 0.29f, h * 0.115f, -3f, cover, track, lyrics.firstOrNull().orEmpty(), reg, bold)
-        // Bottom-right floating square cover
-        drawFloatingCoverCard(canvas, w * 0.60f, h * 0.61f, w * 0.17f, 2f, cover, track, bold)
-    }
+        val rect = RectF(x, y, x + w, y + h)
+        val radius = w * 0.095f
+        canvas.save()
+        apply3dCardTransform(canvas, rect.centerX(), rect.centerY(), rotZ, rotY)
 
-    private fun renderTiltWidgets(
-        canvas: Canvas, w: Float, h: Float, cover: Bitmap?, track: Track,
-        lyrics: List<String>, progress: Float, timeSec: Float,
-        reg: Typeface, bold: Typeface
-    ) {
-        // Top-left wide tilted scrubber bar
-        drawWideScrubberBar(canvas, w * 0.05f, h * 0.22f, w * 0.52f, h * 0.12f, -4.5f, cover, track, progress, reg, bold)
-        // Mid-left compact tilted player
-        drawCompactSquarePlayer(canvas, w * 0.05f, h * 0.38f, w * 0.32f, h * 0.16f, -5.5f, cover, track, reg, bold)
-        // Mid-right tall tilted full player
-        drawFullPlayerCard(canvas, w * 0.57f, h * 0.29f, w * 0.37f, h * 0.27f, 5.5f, cover, track, progress, reg, bold)
-        // Bottom-left dark tilted lyric card
-        drawDarkQuoteCard(canvas, w * 0.14f, h * 0.63f, w * 0.39f, h * 0.15f, -2f, cover, track, lyrics.getOrElse((timeSec / 3f).toInt() % lyrics.size) { lyrics.first() }, reg, bold)
-    }
-
-    private fun drawGlassRect(canvas: Canvas, rect: RectF, radius: Float, alphaHex: Int = 0xB8181A20.toInt()) {
+        // Drop shadow
         val shadow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0x55000000
-            setShadowLayer(22f, 0f, 10f, 0x88000000.toInt())
+            color = 0x52000000
+            setShadowLayer(w * 0.08f, 0f, w * 0.04f, 0x99000000.toInt())
         }
         canvas.drawRoundRect(rect, radius, radius, shadow)
 
-        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = alphaHex }
+        // Frosted / tinted card surface
+        val bgColor = when (preset) {
+            DepthCollagePreset.AURALYS_4CARD -> 0xD81B2028.toInt()
+            DepthCollagePreset.APPLE_WARM -> blendColorWithDark(track.accentHex.toInt(), 0xD81E1A16.toInt(), 0.34f)
+            DepthCollagePreset.CAPCUT_LYRIC -> 0xDC1C1917.toInt()
+            DepthCollagePreset.MINIMAL_SILVER -> 0xD8484D56.toInt()
+        }
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bgColor }
         canvas.drawRoundRect(rect, radius, radius, fill)
 
         val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = max(1.5f, rect.width() * 0.004f)
-            color = 0x50FFFFFF
+            strokeWidth = max(1.6f, w * 0.005f)
+            color = if (preset == DepthCollagePreset.MINIMAL_SILVER) 0x7AFFFFFF else 0x48FFFFFF
         }
         canvas.drawRoundRect(rect, radius, radius, border)
+
+        val pad = w * 0.075f
+        val artSize = w - pad * 2f
+        val artRect = RectF(x + pad, y + pad, x + pad + artSize, y + pad + artSize)
+        drawRoundedCover(canvas, artRect, w * 0.055f, cover, track, bold)
+
+        // Micro badge row ("~ NOCTY" or "iPhone") + small heart
+        val badgeY = artRect.bottom + w * 0.068f
+        val badgePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xAAFFFFFF.toInt()
+            typeface = reg
+            textSize = w * 0.042f
+        }
+        val badgeText = if (preset == DepthCollagePreset.APPLE_WARM) "iPhone" else "~ NOCTY"
+        canvas.drawText(badgeText, x + pad, badgeY, badgePaint)
+
+        // Subtle heart outline on right
+        drawMiniHeartOutline(canvas, x + w - pad - w * 0.045f, badgeY - w * 0.025f, w * 0.042f)
+
+        // Title & Artist
+        val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            typeface = bold
+            textSize = w * 0.064f
+        }
+        val artistPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xB8FFFFFF.toInt()
+            typeface = reg
+            textSize = w * 0.050f
+        }
+        val titleY = badgeY + w * 0.068f
+        val truncTitle = TextUtils.ellipsize(track.title, titlePaint, w - pad * 2f, TextUtils.TruncateAt.END).toString()
+        val truncArtist = TextUtils.ellipsize(track.artist, artistPaint, w - pad * 2f, TextUtils.TruncateAt.END).toString()
+        canvas.drawText(truncTitle, x + pad, titleY, titlePaint)
+        canvas.drawText(truncArtist, x + pad, titleY + w * 0.060f, artistPaint)
+
+        // Progress Scrubber Bar + Knob
+        val barY = titleY + w * 0.105f
+        val barH = max(2.2f, w * 0.015f)
+        val barBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x3DFFFFFF }
+        val barFg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+        canvas.drawRoundRect(RectF(x + pad, barY, x + w - pad, barY + barH), barH, barH, barBg)
+        val fillRight = x + pad + (w - pad * 2f) * progress.coerceIn(0.1f, 0.9f)
+        canvas.drawRoundRect(RectF(x + pad, barY, fillRight, barY + barH), barH, barH, barFg)
+        canvas.drawCircle(fillRight, barY + barH * 0.5f, w * 0.018f, barFg)
+
+        // Elapsed & remaining time
+        val timePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0x99FFFFFF.toInt()
+            typeface = reg
+            textSize = w * 0.036f
+        }
+        val totalSec = (track.durationMs / 1000L).toInt().coerceAtLeast(145)
+        val curSec = (totalSec * progress).toInt()
+        val remSec = (totalSec - curSec).coerceAtLeast(12)
+        canvas.drawText(formatSec(curSec), x + pad, barY + w * 0.054f, timePaint)
+        timePaint.textAlign = Paint.Align.RIGHT
+        canvas.drawText("-${formatSec(remSec)}", x + w - pad, barY + w * 0.054f, timePaint)
+
+        // Crisp vector transport icons (<<   ||   >>)
+        val ctrlY = barY + w * 0.125f
+        drawTransportControls(canvas, rect.centerX(), ctrlY, w * 0.072f, w * 0.17f)
+
+        // Bottom mini volume slider
+        val volY = y + h - pad * 0.85f
+        val volPad = pad * 1.45f
+        canvas.drawRoundRect(RectF(x + volPad, volY, x + w - volPad, volY + barH * 0.9f), barH, barH, barBg)
+        canvas.drawRoundRect(
+            RectF(x + volPad, volY, x + volPad + (w - volPad * 2f) * 0.68f, volY + barH * 0.9f),
+            barH, barH, barFg
+        )
+
+        // Subtle corner glints on Auralys 4-Card preset
+        if (preset == DepthCollagePreset.AURALYS_4CARD) {
+            drawCornerSparkle(canvas, x + radius * 0.35f, y + radius * 0.35f, w * 0.055f)
+            drawCornerSparkle(canvas, x + w - radius * 0.35f, y + radius * 0.35f, w * 0.045f)
+        }
+
+        canvas.restore()
+    }
+
+    private fun drawTiltedCapCutLyricCard(
+        canvas: Canvas,
+        x: Float,
+        y: Float,
+        w: Float,
+        h: Float,
+        rotZ: Float,
+        rotY: Float,
+        cover: Bitmap?,
+        track: Track,
+        lyrics: List<String>,
+        reg: Typeface,
+        bold: Typeface
+    ) {
+        val rect = RectF(x, y, x + w, y + h)
+        val radius = w * 0.095f
+        canvas.save()
+        apply3dCardTransform(canvas, rect.centerX(), rect.centerY(), rotZ, rotY)
+
+        val shadow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0x48000000
+            setShadowLayer(w * 0.07f, 0f, w * 0.035f, 0x88000000.toInt())
+        }
+        canvas.drawRoundRect(rect, radius, radius, shadow)
+
+        val cardColor = blendColorWithDark(track.accentHex.toInt(), 0xCC2A221B.toInt(), 0.32f)
+        canvas.drawRoundRect(rect, radius, radius, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = cardColor })
+        canvas.drawRoundRect(
+            rect,
+            radius,
+            radius,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = max(1.5f, w * 0.0045f)
+                color = 0x48FFFFFF
+            }
+        )
+
+        val pad = w * 0.08f
+        val covSize = w * 0.14f
+        val covRect = RectF(x + pad, y + pad, x + pad + covSize, y + pad + covSize)
+        drawRoundedCover(canvas, covRect, covSize * 0.22f, cover, track, bold)
+
+        val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; typeface = bold; textSize = w * 0.050f }
+        val ap = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xAAFFFFFF.toInt(); typeface = reg; textSize = w * 0.040f }
+        canvas.drawText(
+            TextUtils.ellipsize(track.title, tp, w - covSize - pad * 2.6f, TextUtils.TruncateAt.END).toString(),
+            covRect.right + w * 0.03f, covRect.top + covSize * 0.45f, tp
+        )
+        canvas.drawText(
+            TextUtils.ellipsize(track.artist, ap, w - covSize - pad * 2.6f, TextUtils.TruncateAt.END).toString(),
+            covRect.right + w * 0.03f, covRect.top + covSize * 0.90f, ap
+        )
+
+        val lineBright = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; typeface = bold; textSize = w * 0.068f }
+        val lineDim = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x66FFFFFF; typeface = reg; textSize = w * 0.060f }
+        var cy = covRect.bottom + w * 0.08f
+        val availW = (w - pad * 2f).toInt().coerceAtLeast(40)
+        for (i in 0..3) {
+            val text = lyrics[i % lyrics.size]
+            val p = if (i == 1) lineBright else lineDim
+            val layout = StaticLayout.Builder.obtain(text, 0, text.length, p, availW)
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .setMaxLines(2)
+                .build()
+            if (cy + layout.height < y + h - pad) {
+                canvas.save()
+                canvas.translate(x + pad, cy)
+                layout.draw(canvas)
+                canvas.restore()
+                cy += layout.height + w * 0.04f
+            }
+        }
+        canvas.restore()
+    }
+
+    private fun drawTransportControls(canvas: Canvas, cx: Float, cy: Float, iconSize: Float, spacing: Float) {
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+        val half = iconSize * 0.5f
+
+        // Previous (<<)
+        val prevX = cx - spacing
+        for (offset in listOf(0f, half * 0.85f)) {
+            val path = Path().apply {
+                moveTo(prevX - half + offset, cy)
+                lineTo(prevX + half * 0.1f + offset, cy - half * 0.72f)
+                lineTo(prevX + half * 0.1f + offset, cy + half * 0.72f)
+                close()
+            }
+            canvas.drawPath(path, p)
+        }
+
+        // Pause (||)
+        val barW = iconSize * 0.25f
+        val barH = iconSize * 0.98f
+        canvas.drawRoundRect(RectF(cx - barW * 1.45f, cy - barH * 0.5f, cx - barW * 0.45f, cy + barH * 0.5f), 4f, 4f, p)
+        canvas.drawRoundRect(RectF(cx + barW * 0.45f, cy - barH * 0.5f, cx + barW * 1.45f, cy + barH * 0.5f), 4f, 4f, p)
+
+        // Next (>>)
+        val nextX = cx + spacing
+        for (offset in listOf(-half * 0.85f, 0f)) {
+            val path = Path().apply {
+                moveTo(nextX + half + offset, cy)
+                lineTo(nextX - half * 0.1f + offset, cy - half * 0.72f)
+                lineTo(nextX - half * 0.1f + offset, cy + half * 0.72f)
+                close()
+            }
+            canvas.drawPath(path, p)
+        }
+    }
+
+    private fun drawMiniHeartOutline(canvas: Canvas, cx: Float, cy: Float, r: Float) {
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xAAFFFFFF.toInt()
+            style = Paint.Style.STROKE
+            strokeWidth = max(1.5f, r * 0.16f)
+        }
+        val path = Path().apply {
+            moveTo(cx, cy + r * 0.75f)
+            cubicTo(cx - r * 1.15f, cy + r * 0.05f, cx - r * 0.95f, cy - r * 0.85f, cx, cy - r * 0.25f)
+            cubicTo(cx + r * 0.95f, cy - r * 0.85f, cx + r * 1.15f, cy + r * 0.05f, cx, cy + r * 0.75f)
+        }
+        canvas.drawPath(path, p)
+    }
+
+    private fun drawCornerSparkle(canvas: Canvas, cx: Float, cy: Float, r: Float) {
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xE6FFFFFF.toInt()
+        }
+        val thin = r * 0.16f
+        val path = Path().apply {
+            moveTo(cx, cy - r)
+            lineTo(cx + thin, cy - thin)
+            lineTo(cx + r, cy)
+            lineTo(cx + thin, cy + thin)
+            lineTo(cx, cy + r)
+            lineTo(cx - thin, cy + thin)
+            lineTo(cx - r, cy)
+            lineTo(cx - thin, cy - thin)
+            close()
+        }
+        canvas.drawPath(path, p)
+    }
+
+    private fun drawNoctyWatermark(canvas: Canvas, w: Float, h: Float, bold: Typeface) {
+        val labelPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            typeface = bold
+            textSize = w * 0.038f
+            letterSpacing = 0.08f
+            setShadowLayer(10f, 0f, 3f, 0x99000000.toInt())
+        }
+        val label = "NOCTY"
+        val tw = labelPaint.measureText(label)
+        val dotR = w * 0.015f
+        val totalW = dotR * 2f + w * 0.016f + tw
+        val startX = (w - totalW) * 0.5f
+        val baseY = h * 0.955f
+
+        val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF7CE8FF.toInt()
+            setShadowLayer(10f, 0f, 2f, 0x88000000.toInt())
+        }
+        canvas.drawCircle(startX + dotR, baseY - w * 0.012f, dotR, badgePaint)
+        canvas.drawText(label, startX + dotR * 2f + w * 0.016f, baseY, labelPaint)
     }
 
     private fun drawRoundedCover(canvas: Canvas, rect: RectF, radius: Float, cover: Bitmap?, track: Track, bold: Typeface) {
@@ -735,266 +1089,31 @@ object DepthCollageExporter {
             val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.WHITE
                 typeface = bold
-                textSize = rect.width() * 0.3f
+                textSize = rect.width() * 0.34f
                 textAlign = Paint.Align.CENTER
             }
-            canvas.drawText("N", rect.centerX(), rect.centerY() + tp.textSize * 0.35f, tp)
+            canvas.drawText(
+                track.title.take(1).uppercase().ifEmpty { "N" },
+                rect.centerX(),
+                rect.centerY() + tp.textSize * 0.35f,
+                tp
+            )
         }
         canvas.restore()
     }
 
-    private fun drawFloatingCoverCard(
-        canvas: Canvas, x: Float, y: Float, size: Float, rotDeg: Float,
-        cover: Bitmap?, track: Track, bold: Typeface
-    ) {
-        val rect = RectF(x, y, x + size, y + size)
-        canvas.save()
-        canvas.rotate(rotDeg, rect.centerX(), rect.centerY())
-        val shadow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0x44000000
-            setShadowLayer(20f, 0f, 10f, 0x88000000.toInt())
-        }
-        canvas.drawRoundRect(rect, size * 0.1f, size * 0.1f, shadow)
-        drawRoundedCover(canvas, rect, size * 0.1f, cover, track, bold)
-        canvas.restore()
+    private fun blendColorWithDark(accent: Int, darkBase: Int, factor: Float): Int {
+        val a = Color.alpha(darkBase)
+        val r = (Color.red(darkBase) * (1f - factor) + Color.red(accent) * factor).toInt().coerceIn(0, 255)
+        val g = (Color.green(darkBase) * (1f - factor) + Color.green(accent) * factor).toInt().coerceIn(0, 255)
+        val b = (Color.blue(darkBase) * (1f - factor) + Color.blue(accent) * factor).toInt().coerceIn(0, 255)
+        return Color.argb(a, r, g, b)
     }
 
-    private fun drawFullPlayerCard(
-        canvas: Canvas, x: Float, y: Float, w: Float, h: Float, rotDeg: Float,
-        cover: Bitmap?, track: Track, progress: Float, reg: Typeface, bold: Typeface
-    ) {
-        val rect = RectF(x, y, x + w, y + h)
-        canvas.save()
-        canvas.rotate(rotDeg, rect.centerX(), rect.centerY())
-        drawGlassRect(canvas, rect, w * 0.08f, 0xC6201D1B.toInt())
-
-        val pad = w * 0.08f
-        val artSize = minOf(w - pad * 2f, h * 0.56f)
-        val artRect = RectF(x + (w - artSize) / 2f, y + pad, x + (w + artSize) / 2f, y + pad + artSize)
-        drawRoundedCover(canvas, artRect, w * 0.05f, cover, track, bold)
-
-        val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            typeface = bold
-            textSize = w * 0.068f
-        }
-        val artistPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xB8FFFFFF.toInt()
-            typeface = reg
-            textSize = w * 0.052f
-        }
-        val ty = artRect.bottom + w * 0.09f
-        val truncTitle = TextUtils.ellipsize(track.title, titlePaint, w - pad * 2f, TextUtils.TruncateAt.END).toString()
-        val truncArtist = TextUtils.ellipsize(track.artist, artistPaint, w - pad * 2f, TextUtils.TruncateAt.END).toString()
-        canvas.drawText(truncTitle, x + pad, ty, titlePaint)
-        canvas.drawText(truncArtist, x + pad, ty + w * 0.065f, artistPaint)
-
-        // Progress bar
-        val barY = ty + w * 0.115f
-        val barBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x38FFFFFF }
-        val barFg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
-        canvas.drawRoundRect(RectF(x + pad, barY, x + w - pad, barY + w * 0.018f), 6f, 6f, barBg)
-        canvas.drawRoundRect(
-            RectF(x + pad, barY, x + pad + (w - pad * 2f) * progress, barY + w * 0.018f),
-            6f, 6f, barFg
-        )
-
-        // Transport glyphs
-        val ctrlPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            typeface = bold
-            textSize = w * 0.085f
-            textAlign = Paint.Align.CENTER
-        }
-        canvas.drawText("<<   ||   >>", rect.centerX(), y + h - pad * 0.65f, ctrlPaint)
-        canvas.restore()
-    }
-
-    private fun drawLyricCard(
-        canvas: Canvas, x: Float, y: Float, w: Float, h: Float, rotDeg: Float,
-        cover: Bitmap?, track: Track, lyrics: List<String>, timeSec: Float,
-        reg: Typeface, bold: Typeface, darkBg: Boolean
-    ) {
-        val rect = RectF(x, y, x + w, y + h)
-        canvas.save()
-        canvas.rotate(rotDeg, rect.centerX(), rect.centerY())
-        drawGlassRect(canvas, rect, w * 0.08f, if (darkBg) 0xD9141418.toInt() else 0xB82B231D.toInt())
-
-        val pad = w * 0.08f
-        val startIdx = ((timeSec / 3.2f).toInt()).coerceAtLeast(0)
-        val linePaintActive = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            typeface = bold
-            textSize = w * 0.066f
-        }
-        val linePaintDim = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0x6EFFFFFF
-            typeface = reg
-            textSize = w * 0.060f
-        }
-
-        var cy = y + pad * 1.2f
-        val contentW = (w - pad * 2f).toInt().coerceAtLeast(40)
-        for (offset in 0..3) {
-            val lineText = lyrics[(startIdx + offset) % lyrics.size]
-            val paintToUse = if (offset == 1) linePaintActive else linePaintDim
-            val layout = StaticLayout.Builder.obtain(lineText, 0, lineText.length, paintToUse, contentW)
-                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-                .setMaxLines(2)
-                .build()
-            if (cy + layout.height < y + h - w * 0.19f) {
-                canvas.save()
-                canvas.translate(x + pad, cy)
-                layout.draw(canvas)
-                canvas.restore()
-                cy += layout.height + w * 0.035f
-            }
-        }
-
-        // Bottom track micro footer
-        val miniCovSize = w * 0.11f
-        val miniRect = RectF(x + pad, y + h - pad - miniCovSize, x + pad + miniCovSize, y + h - pad)
-        drawRoundedCover(canvas, miniRect, miniCovSize * 0.2f, cover, track, bold)
-        val metaP = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            typeface = bold
-            textSize = w * 0.044f
-        }
-        val metaSub = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0x9EFFFFFF.toInt()
-            typeface = reg
-            textSize = w * 0.036f
-        }
-        val tTrunc = TextUtils.ellipsize(track.title, metaP, w - pad * 3f - miniCovSize, TextUtils.TruncateAt.END).toString()
-        val aTrunc = TextUtils.ellipsize(track.artist, metaSub, w - pad * 3f - miniCovSize, TextUtils.TruncateAt.END).toString()
-        canvas.drawText(tTrunc, miniRect.right + w * 0.03f, miniRect.top + miniCovSize * 0.45f, metaP)
-        canvas.drawText(aTrunc, miniRect.right + w * 0.03f, miniRect.top + miniCovSize * 0.88f, metaSub)
-        canvas.restore()
-    }
-
-    private fun drawWideScrubberBar(
-        canvas: Canvas, x: Float, y: Float, w: Float, h: Float, rotDeg: Float,
-        cover: Bitmap?, track: Track, progress: Float, reg: Typeface, bold: Typeface
-    ) {
-        val rect = RectF(x, y, x + w, y + h)
-        canvas.save()
-        canvas.rotate(rotDeg, rect.centerX(), rect.centerY())
-        drawGlassRect(canvas, rect, h * 0.22f, 0xCC1E1F24.toInt())
-
-        val pad = h * 0.16f
-        val covSize = h * 0.42f
-        val covRect = RectF(x + pad, y + pad, x + pad + covSize, y + pad + covSize)
-        drawRoundedCover(canvas, covRect, covSize * 0.22f, cover, track, bold)
-
-        val titleP = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; typeface = bold; textSize = h * 0.16f }
-        val artistP = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xAAFFFFFF.toInt(); typeface = reg; textSize = h * 0.13f }
-        canvas.drawText(
-            TextUtils.ellipsize(track.title, titleP, w - covSize - pad * 3f, TextUtils.TruncateAt.END).toString(),
-            covRect.right + pad * 0.7f, covRect.top + covSize * 0.45f, titleP
-        )
-        canvas.drawText(
-            TextUtils.ellipsize(track.artist, artistP, w - covSize - pad * 3f, TextUtils.TruncateAt.END).toString(),
-            covRect.right + pad * 0.7f, covRect.top + covSize * 0.88f, artistP
-        )
-
-        val barY = covRect.bottom + pad * 0.45f
-        val barBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x38FFFFFF }
-        val barFg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
-        canvas.drawRoundRect(RectF(x + pad, barY, x + w - pad, barY + h * 0.045f), 4f, 4f, barBg)
-        canvas.drawRoundRect(RectF(x + pad, barY, x + pad + (w - pad * 2f) * progress, barY + h * 0.045f), 4f, 4f, barFg)
-
-        val ctrlP = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE; typeface = bold; textSize = h * 0.19f; textAlign = Paint.Align.CENTER
-        }
-        canvas.drawText("<<   ||   >>", rect.centerX(), y + h - pad * 0.45f, ctrlP)
-        canvas.restore()
-    }
-
-    private fun drawBrightMiniPill(
-        canvas: Canvas, x: Float, y: Float, w: Float, h: Float, rotDeg: Float,
-        cover: Bitmap?, track: Track, reg: Typeface, bold: Typeface
-    ) {
-        val rect = RectF(x, y, x + w, y + h)
-        canvas.save()
-        canvas.rotate(rotDeg, rect.centerX(), rect.centerY())
-        drawGlassRect(canvas, rect, h * 0.28f, 0xEAFAF8F2.toInt())
-        val pad = h * 0.16f
-        val covSize = h - pad * 2f
-        val covRect = RectF(x + pad, y + pad, x + pad + covSize, y + pad + covSize)
-        drawRoundedCover(canvas, covRect, covSize * 0.2f, cover, track, bold)
-
-        val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF14151A.toInt(); typeface = bold; textSize = h * 0.25f }
-        val ap = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF5A5D66.toInt(); typeface = reg; textSize = h * 0.20f }
-        canvas.drawText(
-            TextUtils.ellipsize(track.title, tp, w - covSize - pad * 3f, TextUtils.TruncateAt.END).toString(),
-            covRect.right + pad * 0.6f, y + h * 0.46f, tp
-        )
-        canvas.drawText(
-            TextUtils.ellipsize(track.artist, ap, w - covSize - pad * 3f, TextUtils.TruncateAt.END).toString(),
-            covRect.right + pad * 0.6f, y + h * 0.74f, ap
-        )
-        canvas.restore()
-    }
-
-    private fun drawCompactSquarePlayer(
-        canvas: Canvas, x: Float, y: Float, w: Float, h: Float, rotDeg: Float,
-        cover: Bitmap?, track: Track, reg: Typeface, bold: Typeface
-    ) {
-        val rect = RectF(x, y, x + w, y + h)
-        canvas.save()
-        canvas.rotate(rotDeg, rect.centerX(), rect.centerY())
-        drawGlassRect(canvas, rect, w * 0.14f, 0xCC2A2C32.toInt())
-        val pad = w * 0.10f
-        val covSize = h * 0.34f
-        val covRect = RectF(x + pad, y + pad, x + pad + covSize, y + pad + covSize)
-        drawRoundedCover(canvas, covRect, covSize * 0.22f, cover, track, bold)
-
-        val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; typeface = bold; textSize = w * 0.092f }
-        val ap = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xB8FFFFFF.toInt(); typeface = reg; textSize = w * 0.072f }
-        canvas.drawText(
-            TextUtils.ellipsize(track.title, tp, w - pad * 2f, TextUtils.TruncateAt.END).toString(),
-            x + pad, covRect.bottom + h * 0.17f, tp
-        )
-        canvas.drawText(
-            TextUtils.ellipsize(track.artist, ap, w - pad * 2f, TextUtils.TruncateAt.END).toString(),
-            x + pad, covRect.bottom + h * 0.29f, ap
-        )
-        val cp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE; typeface = bold; textSize = w * 0.11f; textAlign = Paint.Align.CENTER
-        }
-        canvas.drawText("<<   ||   >>", rect.centerX(), y + h - pad * 0.7f, cp)
-        canvas.restore()
-    }
-
-    private fun drawDarkQuoteCard(
-        canvas: Canvas, x: Float, y: Float, w: Float, h: Float, rotDeg: Float,
-        cover: Bitmap?, track: Track, quote: String, reg: Typeface, bold: Typeface
-    ) {
-        val rect = RectF(x, y, x + w, y + h)
-        canvas.save()
-        canvas.rotate(rotDeg, rect.centerX(), rect.centerY())
-        drawGlassRect(canvas, rect, w * 0.09f, 0xDF16161B.toInt())
-        val pad = w * 0.08f
-        val covSize = h * 0.26f
-        val covRect = RectF(x + pad, y + pad, x + pad + covSize, y + pad + covSize)
-        drawRoundedCover(canvas, covRect, covSize * 0.2f, cover, track, bold)
-
-        val metaP = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xD8FFFFFF.toInt(); typeface = reg; textSize = w * 0.048f }
-        canvas.drawText(
-            TextUtils.ellipsize(track.title, metaP, w - covSize - pad * 3f, TextUtils.TruncateAt.END).toString(),
-            covRect.right + pad * 0.5f, covRect.centerY() + metaP.textSize * 0.3f, metaP
-        )
-
-        val qPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; typeface = bold; textSize = w * 0.068f }
-        val layout = StaticLayout.Builder.obtain(quote, 0, quote.length, qPaint, (w - pad * 2f).toInt().coerceAtLeast(30))
-            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-            .setMaxLines(2)
-            .build()
-        canvas.save()
-        canvas.translate(x + pad, covRect.bottom + pad * 0.65f)
-        layout.draw(canvas)
-        canvas.restore()
-        canvas.restore()
+    private fun formatSec(sec: Int): String {
+        val m = sec / 60
+        val s = sec % 60
+        return "%d:%02d".format(m, s)
     }
 
     private fun applyToneFilter(tone: DepthPhotoTone): ColorMatrixColorFilter? {

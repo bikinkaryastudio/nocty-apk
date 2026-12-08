@@ -82,33 +82,33 @@ internal fun SettingsChangelogSubPage(
             ChangelogReleaseNote(
                 version = "v1.5.0",
                 dateLabel = "Desember 2026",
-                headlineId = "Universal APK Ramping, Performa 9-Efek, Split-Satellite Island & Studio Sosial",
-                headlineEn = "Slim Universal APK, 9-Effect Performance, Split-Satellite Island & Social Studio",
+                headlineId = "Katalog Live Otomatis, Tab Cari, Kanvas Depth Collage 9:16 & Roast Spontan",
+                headlineEn = "Live Auto-Updating Catalog, Search Tab, 9:16 Depth Collage & Spontaneous Taste Roast",
                 isLatest = true,
                 entries = listOf(
-                    ChangelogTagType.PERFORMANCE to (
-                        "APK Universal Ramping (~28–34 MB) mendukung HP 64-bit, 32-bit, & emulator via R8 Shrinking" to
-                            "Slim Universal APK (~28–34 MB) supporting 64-bit, 32-bit & emulators via R8 Shrinking"
-                        ),
-                    ChangelogTagType.PERFORMANCE to (
-                        "Sub-pengaturan Performa & Kaca Cair dengan 9 sakelar efek individual & Tes HP real-time FPS" to
-                            "Performance & Liquid Glass sub-page with 9 individual toggles & live FPS device benchmark"
+                    ChangelogTagType.FEATURE to (
+                        "Live Full-Catalog & Auto-Updating Charts Engine (Apple RSS real-time + cache 3 jam + Pull-to-Refresh + multi-sumber iTunes/Piped/Invidious 350ms)" to
+                            "Live Full-Catalog & Auto-Updating Charts Engine (Real-time Apple RSS + 3h cache + Pull-to-Refresh + multi-source 350ms search)"
                         ),
                     ChangelogTagType.UI_MOTION to (
-                        "3 Mode Morphing Navbar & Mini Player iOS 26 (Bubble + Mini Player sejajar saat scroll, Kapsul Profil otomatis, tanpa tombol pojok kanan)" to
-                            "3-Mode iOS 26 Morphing Navbar & Mini Player (scroll compact docking, auto Profile Status Capsule, no extra corner orb)"
+                        "Tab Cari dikembalikan di Navbar 66dp bebas-tumpuk bersama kapsul Bubble Kaca Polos & Docked Mini Player" to
+                            "Restored Search tab in clean 66dp Morphing Navbar with Frosted Bubble & Docked Mini Player"
+                        ),
+                    ChangelogTagType.FEATURE to (
+                        "Kanvas Depth Collage Studio 9:16 autentik dengan 4 kartu pemutar musik miring 3D + potongan subjek AI di lapisan depan" to
+                            "Authentic 9:16 3D Depth Collage Studio with 4 tilted glass player cards & ML Kit foreground cutout layer"
+                        ),
+                    ChangelogTagType.FEATURE to (
+                        "Roast Selera Musik Spontan: Siaran Malam Radio DJ, Dynamic Island Live Reaction 4 detik & Mode Nocty Snitch di DM/Twin (ekspor 9:16)" to
+                            "Spontaneous Taste Roast: Radio DJ Broadcast, 4s Dynamic Island Live Reaction & Nocty Snitch Mode in DM/Twin (9:16 export)"
+                        ),
+                    ChangelogTagType.PERFORMANCE to (
+                        "APK Universal Ramping (~28–34 MB) mendukung HP 64-bit, 32-bit, & emulator via R8 Shrinking & Performa 9-Efek" to
+                            "Slim Universal APK (~28–34 MB) supporting 64-bit, 32-bit & emulators via R8 Shrinking & 9-Effect Performance panel"
                         ),
                     ChangelogTagType.FIX to (
                         "Perbaikan 'Menghubungkan jalur audio' via browser User-Agent standar & timeout 4 detik antar-mirror server media" to
                             "Fixed stalled audio connecting bug via standard browser User-Agent & 4-second rapid mirror fallback"
-                        ),
-                    ChangelogTagType.FEATURE to (
-                        "4 Fitur Baru: Weekly Aura 9:16, Roast My Taste, Uji Kecocokan Musik & Chord Gitar Sinkron" to
-                            "4 New Features: Weekly Aura 9:16, Roast My Taste, Compatibility Test & Synced Guitar Chords"
-                        ),
-                    ChangelogTagType.FEATURE to (
-                        "Upgrade Depth Collage, 4-Tier 2.5s Engine, Karaoke Partikel, Twin 1.2s Sync, Shazam Radar & Slip Struk Klasik" to
-                            "Upgraded Depth Collage, 2.5s Engine, Karaoke Particles, Twin 1.2s Sync, Shazam Radar & Classic Slip"
                         )
                 )
             ),

@@ -212,11 +212,13 @@ fun NoctyStudioScreen(
                     .widthIn(max = 600.dp)
                     .align(Alignment.TopCenter)
             ) {
-                IosCenteredTopBar(
-                    title = topTitle,
-                    backTag = "studio_back_button",
-                    onBack = navigateBackAction
-                )
+                if (activeSection != StudioSection.DEPTH_COLLAGE) {
+                    IosCenteredTopBar(
+                        title = topTitle,
+                        backTag = "studio_back_button",
+                        onBack = navigateBackAction
+                    )
+                }
 
                 AnimatedContent(targetState = activeSection, label = "studioSection") { section ->
                     when (section) {
@@ -266,7 +268,8 @@ fun NoctyStudioScreen(
                             activeTrack = activeTrack,
                             tracksPool = (listOf(activeTrack) + recentTracks + fallbackPool).distinctBy { it.id },
                             lyrics = lyrics,
-                            onPlayTrack = onPlayTrack
+                            onPlayTrack = onPlayTrack,
+                            onBack = navigateBackAction
                         )
 
                         StudioSection.WEEKLY_AURA -> StudioWeeklyAuraTab(

@@ -238,6 +238,117 @@ class MusicCatalogApi {
         }
     }
 
+    suspend fun searchLiveCatalogTracks(query: String): List<Track> = withContext(Dispatchers.IO) {
+        val clean = query.trim()
+        if (clean.isBlank()) return@withContext emptyList()
+        val searchTerm = clean
+            .replace(Regex("\\s+[-–—]\\s+"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        coroutineScope {
+            val idDeferred = async {
+                withTimeoutOrNull(4_000L) { searchItunes(searchTerm, country = "ID", limit = 30) } ?: emptyList()
+            }
+            val usDeferred = async {
+                withTimeoutOrNull(4_000L) { searchItunes(searchTerm, country = "US", limit = 30) } ?: emptyList()
+            }
+            val pipedDeferred = async {
+                withTimeoutOrNull(3_800L) { searchPipedCatalogTracks(searchTerm) } ?: emptyList()
+            }
+            val merged = (idDeferred.await() + usDeferred.await() + pipedDeferred.await())
+                .distinctBy { "${cleanTrackTitle(it.title).lowercase()}|${extractPrimaryArtist(it.artist).lowercase()}" }
+                .sortedByDescending { scoreTrackRelevance(it, searchTerm) }
+                .take(45)
+            merged
+        }
+    }
+
+    private suspend fun searchPipedCatalogTracks(query: String): List<Track> = withContext(Dispatchers.IO) {
+        val encoded = java.net.URLEncoder.encode(query, "UTF-8")
+        val mirrors = listOf(
+            "https://pipedapi.kavin.rocks",
+            "https://pipedapi.adminforge.de",
+            "https://api.piped.private.coffee"
+        )
+        for (base in mirrors) {
+            val body = runCatching {
+                val resp = audioStreamService.getByUrl("$base/search?q=$encoded&filter=music_songs")
+                if (resp.isSuccessful) resp.body()?.string() else null
+            }.getOrNull() ?: continue
+            val root = runCatching { NoctyHttp.json.parseToJsonElement(body).asObj() }.getOrNull() ?: continue
+            val items = root["items"].asArr() ?: continue
+            val parsed = items.mapIndexedNotNull { idx, el ->
+                runCatching {
+                    val obj = el.asObj() ?: return@mapIndexedNotNull null
+                    val urlPath = obj["url"].asStr().orEmpty()
+                    val videoId = urlPath.substringAfter("v=", "").substringBefore("&").ifBlank {
+                        urlPath.substringAfterLast("/").ifBlank { return@mapIndexedNotNull null }
+                    }
+                    val rawTitle = obj["title"].asStr()?.trim() ?: return@mapIndexedNotNull null
+                    val uploader = obj["uploaderName"].asStr()?.trim()?.removeSuffix(" - Topic").orEmpty()
+                    val dur = obj["duration"].asIntOrNull() ?: 0
+                    if (dur in 1..45 || dur > 900) return@mapIndexedNotNull null
+                    if (isNonMusicCategory(null, query, rawTitle, uploader)) return@mapIndexedNotNull null
+                    val thumb = obj["thumbnail"].asStr().forceHttps()
+                        ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+                    val palette = paletteForIndex(idx + rawTitle.length)
+                    Track(
+                        id = "yt_$videoId",
+                        title = rawTitle,
+                        artist = uploader.ifBlank { "Independent Artist" },
+                        album = "",
+                        coverUrl = thumb,
+                        previewUrl = null,
+                        durationMs = if (dur > 0) dur * 1000L else 205_000L,
+                        moodTag = "Live Catalog",
+                        accentHex = palette.first,
+                        secondaryHex = palette.second
+                    )
+                }.getOrNull()
+            }
+            if (parsed.isNotEmpty()) return@withContext parsed.take(18)
+        }
+        val invidiousMirrors = listOf(
+            "https://inv.nadeko.net",
+            "https://invidious.nerdvpn.de",
+            "https://yewtu.be"
+        )
+        for (base in invidiousMirrors) {
+            val body = runCatching {
+                val resp = audioStreamService.getByUrl("$base/api/v1/search?q=$encoded&type=video")
+                if (resp.isSuccessful) resp.body()?.string() else null
+            }.getOrNull() ?: continue
+            val items = runCatching { NoctyHttp.json.parseToJsonElement(body).asArr() }.getOrNull() ?: continue
+            val parsed = items.mapIndexedNotNull { idx, el ->
+                runCatching {
+                    val obj = el.asObj() ?: return@mapIndexedNotNull null
+                    val videoId = obj["videoId"].asStr()?.trim()?.takeIf { it.isNotBlank() } ?: return@mapIndexedNotNull null
+                    val rawTitle = obj["title"].asStr()?.trim() ?: return@mapIndexedNotNull null
+                    val author = obj["author"].asStr()?.trim()?.removeSuffix(" - Topic").orEmpty()
+                    val dur = obj["lengthSeconds"].asIntOrNull() ?: 0
+                    if (dur in 1..45 || dur > 900) return@mapIndexedNotNull null
+                    if (isNonMusicCategory(null, query, rawTitle, author)) return@mapIndexedNotNull null
+                    val thumb = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+                    val palette = paletteForIndex(idx + rawTitle.length)
+                    Track(
+                        id = "yt_$videoId",
+                        title = rawTitle,
+                        artist = author.ifBlank { "Independent Artist" },
+                        album = "",
+                        coverUrl = thumb,
+                        previewUrl = null,
+                        durationMs = if (dur > 0) dur * 1000L else 205_000L,
+                        moodTag = "Live Catalog",
+                        accentHex = palette.first,
+                        secondaryHex = palette.second
+                    )
+                }.getOrNull()
+            }
+            if (parsed.isNotEmpty()) return@withContext parsed.take(18)
+        }
+        emptyList()
+    }
+
     suspend fun fetchPicksForMood(query: String, moodLabel: String): List<Track> = withContext(Dispatchers.IO) {
         val tokens = query.split(" ").filter { it.length > 2 }.take(3)
         if (tokens.size <= 1) {

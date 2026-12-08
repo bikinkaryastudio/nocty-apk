@@ -284,6 +284,30 @@ class TwinWebSocketClient {
         }
     }
 
+    fun postSnitchMessage(text: String, track: Track? = null) {
+        val clean = text.trim()
+        if (clean.isBlank()) return
+        val current = _state.value
+        if (current.roomCode == null) return
+        val msg = TwinChatMessage(
+            id = "snitch_${UUID.randomUUID().toString().take(8)}",
+            senderId = "nocty_snitch_ai",
+            senderName = "Nocty AI • Snitch",
+            text = clean,
+            timestampMs = System.currentTimeMillis(),
+            isSystem = true,
+            isSnitchBot = true,
+            attachedTrack = track
+        )
+        _state.update { it.copy(messages = (it.messages + msg).takeLast(60)) }
+        if (current.connectionStatus == TwinConnectionStatus.CONNECTED) {
+            sendJson(buildJsonObject {
+                put("type", "chat:send")
+                put("text", "[Nocty Snitch] $clean")
+            })
+        }
+    }
+
     fun sendHeartPulse(emoji: String = "❤️") {
         val current = _state.value
         if (current.roomCode == null) return

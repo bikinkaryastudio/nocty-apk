@@ -125,6 +125,7 @@ class PreferencesRepository(private val context: Context) {
         val LAST_BENCHMARK_MODE = stringPreferencesKey("last_benchmark_mode")
         val PROFILE_ACTIVITY_STATUS = stringPreferencesKey("profile_activity_status")
         val SHAZAM_HISTORY_JSON = stringPreferencesKey("shazam_history_json")
+        val SNITCH_MODE_ENABLED = booleanPreferencesKey("snitch_mode_enabled")
     }
 
     private val defaultDynamicIslandEnabled: Boolean by lazy {
@@ -181,7 +182,8 @@ class PreferencesRepository(private val context: Context) {
             perfAutomixVisuals = prefs[Keys.PERF_AUTOMIX_VISUALS] ?: true,
             lastBenchmarkFps = prefs[Keys.LAST_BENCHMARK_FPS] ?: 0,
             lastBenchmarkRecommendedMode = prefs[Keys.LAST_BENCHMARK_MODE]?.let { PerformancePresetMode.fromCode(it) },
-            profileActivityStatus = ProfileActivityStatus.fromCode(prefs[Keys.PROFILE_ACTIVITY_STATUS])
+            profileActivityStatus = ProfileActivityStatus.fromCode(prefs[Keys.PROFILE_ACTIVITY_STATUS]),
+            snitchModeEnabled = prefs[Keys.SNITCH_MODE_ENABLED] ?: true
         )
     }
 
@@ -359,7 +361,8 @@ class PreferencesRepository(private val context: Context) {
                 perfAutomixVisuals = prefs[Keys.PERF_AUTOMIX_VISUALS] ?: true,
                 lastBenchmarkFps = prefs[Keys.LAST_BENCHMARK_FPS] ?: 0,
                 lastBenchmarkRecommendedMode = prefs[Keys.LAST_BENCHMARK_MODE]?.let { PerformancePresetMode.fromCode(it) },
-                profileActivityStatus = ProfileActivityStatus.fromCode(prefs[Keys.PROFILE_ACTIVITY_STATUS])
+                profileActivityStatus = ProfileActivityStatus.fromCode(prefs[Keys.PROFILE_ACTIVITY_STATUS]),
+                snitchModeEnabled = prefs[Keys.SNITCH_MODE_ENABLED] ?: true
             )
             val updated = transform(current)
             prefs[Keys.SHOW_NOW_PLAYING_FRIENDS] = updated.showNowPlayingToFriends
@@ -412,6 +415,7 @@ class PreferencesRepository(private val context: Context) {
                 prefs[Keys.LAST_BENCHMARK_MODE] = updated.lastBenchmarkRecommendedMode.code
             }
             prefs[Keys.PROFILE_ACTIVITY_STATUS] = updated.profileActivityStatus.code
+            prefs[Keys.SNITCH_MODE_ENABLED] = updated.snitchModeEnabled
         }
     }
 
@@ -713,6 +717,42 @@ class PreferencesRepository(private val context: Context) {
     suspend fun saveDmThreads(threads: List<DmFriendThread>) {
         context.noctyDataStore.edit { prefs ->
             prefs[Keys.DM_THREADS_JSON] = json.encodeToString(threads)
+        }
+    }
+
+    suspend fun postSnitchDmMessage(
+        text: String,
+        targetHandle: String,
+        attachedTrack: Track? = null
+    ) {
+        context.noctyDataStore.edit { prefs ->
+            val raw = prefs[Keys.DM_THREADS_JSON]
+            val current = if (raw.isNullOrBlank()) {
+                defaultDmThreads()
+            } else {
+                runCatching { json.decodeFromString<List<DmFriendThread>>(raw) }
+                    .getOrDefault(defaultDmThreads())
+                    .ifEmpty { defaultDmThreads() }
+            }
+            val targetThread = current.firstOrNull() ?: return@edit
+            val snitchMsg = DmMessage(
+                id = "snitch_${UUID.randomUUID().toString().take(8)}",
+                senderIsMe = false,
+                text = text,
+                timestampMs = System.currentTimeMillis(),
+                attachedTrack = attachedTrack,
+                isSnitchBot = true,
+                snitchTargetHandle = targetHandle
+            )
+            val updated = current.map { t ->
+                if (t.friendId == targetThread.friendId) {
+                    t.copy(
+                        messages = (t.messages + snitchMsg).takeLast(50),
+                        unreadCount = t.unreadCount + 1
+                    )
+                } else t
+            }
+            prefs[Keys.DM_THREADS_JSON] = json.encodeToString(updated)
         }
     }
 

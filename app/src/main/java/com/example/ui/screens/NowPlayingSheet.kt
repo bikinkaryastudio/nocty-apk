@@ -249,6 +249,10 @@ fun NowPlayingSheet(
     onOpenIslandSettings: () -> Unit = {},
     onOpenSlipNocty: () -> Unit = {},
     onRetryPlayback: () -> Unit = onTogglePlayPause,
+    radioDjRoast: com.example.data.model.RadioDjRoastCard? = null,
+    onDismissRadioDj: () -> Unit = {},
+    onMakeRadioDjSpicy: () -> Unit = {},
+    onShareRadioDjCard: (com.example.data.model.RadioDjRoastCard) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onDismiss)
@@ -1024,6 +1028,111 @@ fun NowPlayingSheet(
                         style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                         color = colors.textSecondary
                     )
+                }
+
+                if (radioDjRoast != null) {
+                    val djComment = if (isIndonesian) {
+                        if (radioDjRoast.isSpicy) radioDjRoast.spicyCommentaryId else radioDjRoast.commentaryId
+                    } else {
+                        if (radioDjRoast.isSpicy) radioDjRoast.spicyCommentaryEn else radioDjRoast.commentaryEn
+                    }
+                    LiquidGlassSurface(
+                        shape = RoundedCornerShape(18.dp),
+                        accentBorderColor = NoctyPalette.AuroraViolet.copy(alpha = 0.45f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp)
+                            .testTag("now_playing_radio_dj_card")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                IosEmojiText(
+                                    text = "${radioDjRoast.emoji} ${if (isIndonesian) radioDjRoast.headlineId else radioDjRoast.headlineEn}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = NoctyPalette.CyanPrism,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = "${radioDjRoast.repeatCount}x",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textSecondary
+                                )
+                            }
+                            IosEmojiText(
+                                text = djComment,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textPrimary,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = colors.pillBackground,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable(onClick = onDismissRadioDj)
+                                        .testTag("radio_dj_continue_button")
+                                ) {
+                                    Text(
+                                        text = if (isIndonesian) "Lanjut Dengar" else "Keep Listening",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textPrimary,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (radioDjRoast.isSpicy) {
+                                        Color(0xFFFF453A).copy(alpha = 0.25f)
+                                    } else {
+                                        NoctyPalette.AuroraViolet.copy(alpha = 0.22f)
+                                    },
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable(onClick = onMakeRadioDjSpicy)
+                                        .testTag("radio_dj_spicy_button")
+                                ) {
+                                    IosEmojiText(
+                                        text = if (isIndonesian) "Roast Pedas 🔥" else "Spicy Roast 🔥",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textPrimary,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = NoctyPalette.CyanPrism.copy(alpha = 0.22f),
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable { onShareRadioDjCard(radioDjRoast) }
+                                        .testTag("radio_dj_share_button")
+                                ) {
+                                    Text(
+                                        text = if (isIndonesian) "Kartu 9:16" else "9:16 Card",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textPrimary,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(6.dp))

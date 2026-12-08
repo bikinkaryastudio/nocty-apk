@@ -8,6 +8,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
@@ -739,4 +740,180 @@ private fun drawWrappedCanvasText(
     canvas.translate(x, y)
     sl.draw(canvas)
     canvas.restore()
+}
+
+suspend fun renderLiveRoastBitmap9x16(
+    context: Context,
+    emoji: String,
+    badge: String,
+    headline: String,
+    commentary: String,
+    username: String,
+    track: Track?
+): Bitmap = withContext(Dispatchers.IO) {
+    val w = 1080
+    val h = 1920
+    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bmp)
+    val coverBmp = track?.coverUrl?.let { DepthCollageExporter.loadAlbumCoverBitmap(context, it) }
+
+    val jakartaBold = runCatching { ResourcesCompat.getFont(context, R.font.plus_jakarta_sans_bold) }.getOrNull() ?: Typeface.DEFAULT_BOLD
+    val mono = runCatching { ResourcesCompat.getFont(context, R.font.jetbrains_mono) }.getOrNull() ?: Typeface.MONOSPACE
+
+    val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        shader = LinearGradient(
+            0f, 0f, w.toFloat(), h.toFloat(),
+            intArrayOf(0xFF0A0D18.toInt(), 0xFF28123F.toInt(), 0xFF0A2A48.toInt()),
+            null,
+            Shader.TileMode.CLAMP
+        )
+    }
+    canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), bgPaint)
+
+    if (coverBmp != null) {
+        val scaled = Bitmap.createScaledBitmap(coverBmp, w, h, true)
+        val dimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { alpha = 52 }
+        canvas.drawBitmap(scaled, 0f, 0f, dimPaint)
+    }
+    canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), Paint().apply { color = Color.argb(135, 8, 10, 18) })
+
+    val labelPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(215, 220, 234, 255)
+        textSize = 30f
+        typeface = mono
+    }
+    val emojiPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textSize = 112f
+    }
+    val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textSize = 62f
+        typeface = jakartaBold
+    }
+    val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(242, 255, 255, 255)
+        textSize = 42f
+        typeface = jakartaBold
+    }
+    val subPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(195, 225, 232, 245)
+        textSize = 32f
+    }
+
+    canvas.drawText("NOCTY RADIO DJ · @$username", 84f, 150f, labelPaint)
+    canvas.drawText("[ $badge ]", 84f, 215f, labelPaint)
+    canvas.drawText(emoji, 84f, 360f, emojiPaint)
+    drawWrappedCanvasText(canvas, headline, 84f, 410f, w - 168, titlePaint)
+
+    val cardRect = RectF(84f, 700f, w - 84f, 1330f)
+    canvas.drawRoundRect(cardRect, 48f, 48f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(46, 255, 255, 255) })
+    canvas.drawRoundRect(cardRect, 48f, 48f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2.5f
+        color = Color.argb(105, 255, 255, 255)
+    })
+    drawWrappedCanvasText(canvas, "“$commentary”", 132f, 770f, w - 264, bodyPaint)
+
+    if (track != null) {
+        val trackBox = RectF(84f, 1390f, w - 84f, 1610f)
+        canvas.drawRoundRect(trackBox, 38f, 38f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(58, 12, 16, 26) })
+        canvas.drawRoundRect(trackBox, 38f, 38f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2f
+            color = Color.argb(85, 255, 255, 255)
+        })
+        if (coverBmp != null) {
+            val artRect = RectF(112f, 1418f, 276f, 1582f)
+            val path = Path().apply { addRoundRect(artRect, 24f, 24f, Path.Direction.CW) }
+            canvas.save()
+            canvas.clipPath(path)
+            canvas.drawBitmap(coverBmp, null, artRect, Paint(Paint.FILTER_BITMAP_FLAG))
+            canvas.restore()
+        }
+        val textLeft = if (coverBmp != null) 308f else 132f
+        canvas.drawText(track.title.take(26), textLeft, 1485f, bodyPaint.apply { textSize = 38f })
+        canvas.drawText(track.artist.take(30), textLeft, 1545f, subPaint)
+    }
+
+    canvas.drawText("NOCTY AUDIO · SPONTANEOUS ROAST", 84f, 1810f, labelPaint)
+    bmp
+}
+
+suspend fun renderSnitchChatBitmap9x16(
+    context: Context,
+    friendName: String,
+    snitchText: String,
+    track: Track?
+): Bitmap = withContext(Dispatchers.IO) {
+    val w = 1080
+    val h = 1920
+    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bmp)
+    val coverBmp = track?.coverUrl?.let { DepthCollageExporter.loadAlbumCoverBitmap(context, it) }
+
+    val jakartaBold = runCatching { ResourcesCompat.getFont(context, R.font.plus_jakarta_sans_bold) }.getOrNull() ?: Typeface.DEFAULT_BOLD
+    val mono = runCatching { ResourcesCompat.getFont(context, R.font.jetbrains_mono) }.getOrNull() ?: Typeface.MONOSPACE
+
+    canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        shader = LinearGradient(
+            0f, 0f, w.toFloat(), h.toFloat(),
+            intArrayOf(0xFF070912.toInt(), 0xFF1F163D.toInt(), 0xFF0A243F.toInt()),
+            null,
+            Shader.TileMode.CLAMP
+        )
+    })
+
+    val labelPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(215, 200, 224, 255)
+        textSize = 30f
+        typeface = mono
+    }
+    val headPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textSize = 58f
+        typeface = jakartaBold
+    }
+    val msgPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textSize = 40f
+        typeface = jakartaBold
+    }
+    val subPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(200, 220, 230, 248)
+        textSize = 32f
+    }
+
+    canvas.drawText("NOCTY SNITCH DM · CHAT WITH $friendName", 84f, 150f, labelPaint)
+    drawWrappedCanvasText(canvas, "Spontaneous AI Callout", 84f, 220f, w - 168, headPaint)
+
+    val bubbleRect = RectF(84f, 440f, w - 84f, 1140f)
+    canvas.drawRoundRect(bubbleRect, 48f, 48f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(54, 155, 118, 255) })
+    canvas.drawRoundRect(bubbleRect, 48f, 48f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 3f
+        color = Color.argb(130, 198, 175, 255)
+    })
+
+    canvas.drawText("NOCTY AI • SNITCH MODE", 132f, 520f, labelPaint)
+    drawWrappedCanvasText(canvas, snitchText, 132f, 580f, w - 264, msgPaint)
+
+    if (track != null) {
+        val trackBox = RectF(132f, 890f, w - 132f, 1085f)
+        canvas.drawRoundRect(trackBox, 32f, 32f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(90, 12, 16, 26) })
+        if (coverBmp != null) {
+            val artRect = RectF(158f, 916f, 294f, 1052f)
+            val path = Path().apply { addRoundRect(artRect, 20f, 20f, Path.Direction.CW) }
+            canvas.save()
+            canvas.clipPath(path)
+            canvas.drawBitmap(coverBmp, null, artRect, Paint(Paint.FILTER_BITMAP_FLAG))
+            canvas.restore()
+        }
+        val tx = if (coverBmp != null) 326f else 172f
+        canvas.drawText(track.title.take(24), tx, 976f, msgPaint.apply { textSize = 36f })
+        canvas.drawText(track.artist.take(28), tx, 1028f, subPaint)
+    }
+
+    canvas.drawText("NOCTY TWIN & DM · LIQUID GLASS", 84f, 1810f, labelPaint)
+    bmp
 }
