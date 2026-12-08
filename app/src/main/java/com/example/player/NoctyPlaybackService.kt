@@ -209,6 +209,7 @@ class NoctyPlaybackService : MediaLibraryService() {
         const val ACTION_PRECUE_DECK_B = "com.example.nocty.ACTION_PRECUE_DECK_B"
         const val ACTION_START_DECK_TRANSITION = "com.example.nocty.ACTION_START_DECK_TRANSITION"
         const val ACTION_CANCEL_DECK_TRANSITION = "com.example.nocty.ACTION_CANCEL_DECK_TRANSITION"
+        const val ACTION_IMMEDIATE_SWAP_DECK_B = "com.example.nocty.ACTION_IMMEDIATE_SWAP_DECK_B"
         const val EXTRA_DURATION_SEC = "extra_duration_sec"
         const val EXTRA_END_OF_TRACK = "extra_end_of_track"
         const val EXTRA_SLEEP_REMAINING_SEC = "extra_sleep_remaining_sec"
@@ -224,6 +225,7 @@ class NoctyPlaybackService : MediaLibraryService() {
         const val EXTRA_TRANSITION_DURATION_MS = "extra_transition_duration_ms"
         const val EXTRA_MIX_ACTIVE = "extra_mix_active"
         const val EXTRA_MIX_COMPLETED_TRACK_ID = "extra_mix_completed_track_id"
+        const val EXTRA_STANDBY_READY_TRACK_ID = "extra_standby_ready_track_id"
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -239,6 +241,7 @@ class NoctyPlaybackService : MediaLibraryService() {
     private var sleepEndOfTrackArmed = false
     private var deckTransitionJob: Job? = null
     private var precuedTrackId: String? = null
+    private var standbyReadyTrackId: String? = null
     private var lastSleepRemainingSec: Int = -1
     private var lastMixActive: Boolean = false
 
@@ -249,6 +252,7 @@ class NoctyPlaybackService : MediaLibraryService() {
     private val cmdPrecueDeckB = SessionCommand(ACTION_PRECUE_DECK_B, Bundle.EMPTY)
     private val cmdStartDeckTransition = SessionCommand(ACTION_START_DECK_TRANSITION, Bundle.EMPTY)
     private val cmdCancelDeckTransition = SessionCommand(ACTION_CANCEL_DECK_TRANSITION, Bundle.EMPTY)
+    private val cmdImmediateSwapDeckB = SessionCommand(ACTION_IMMEDIATE_SWAP_DECK_B, Bundle.EMPTY)
 
     private val screenOffReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -344,6 +348,7 @@ class NoctyPlaybackService : MediaLibraryService() {
                 .add(cmdPrecueDeckB)
                 .add(cmdStartDeckTransition)
                 .add(cmdCancelDeckTransition)
+                .add(cmdImmediateSwapDeckB)
                 .build()
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                 .setAvailableSessionCommands(sessionCommands)
@@ -383,13 +388,16 @@ class NoctyPlaybackService : MediaLibraryService() {
                     cancelServiceSleepTimer(session)
                 }
                 ACTION_PRECUE_DECK_B -> {
-                    precueStandbyDeck(args)
+                    precueStandbyDeck(session, args)
                 }
                 ACTION_START_DECK_TRANSITION -> {
                     startDeckTransition(session, args)
                 }
                 ACTION_CANCEL_DECK_TRANSITION -> {
                     cancelDeckTransition(session)
+                }
+                ACTION_IMMEDIATE_SWAP_DECK_B -> {
+                    immediateSwapToStandbyDeck(session, args)
                 }
             }
             return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
@@ -484,6 +492,16 @@ class NoctyPlaybackService : MediaLibraryService() {
                 }
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (deck == standbyDeck) {
+                        val readyId = if (playbackState == Player.STATE_READY) precuedTrackId else null
+                        if (standbyReadyTrackId != readyId) {
+                            standbyReadyTrackId = readyId
+                            mediaLibrarySession?.let { s ->
+                                publishMixExtras(s, mixActive = lastMixActive, completedTrackId = null)
+                            }
+                        }
+                        return
+                    }
                     if (deck != activeDeck) return
                     if (playbackState == Player.STATE_READY) {
                         NoctyDspEngine.attachToSession(deck.audioSessionId)
@@ -715,15 +733,25 @@ class NoctyPlaybackService : MediaLibraryService() {
             .build()
     }
 
-    private fun precueStandbyDeck(args: Bundle) {
+    private fun precueStandbyDeck(session: MediaSession, args: Bundle) {
         val trackId = args.getString(EXTRA_NEXT_TRACK_ID)?.takeIf { it.isNotBlank() } ?: return
+        if (precuedTrackId == trackId && standbyDeck.playbackState == Player.STATE_READY) {
+            standbyReadyTrackId = trackId
+            publishMixExtras(session, mixActive = lastMixActive, completedTrackId = null)
+            return
+        }
         val item = buildMediaItemFromBundle(args) ?: return
         runCatching {
+            standbyReadyTrackId = null
+            precuedTrackId = trackId
             standbyDeck.playWhenReady = false
             standbyDeck.volume = 0f
             standbyDeck.setMediaItem(item, 0L)
             standbyDeck.prepare()
-            precuedTrackId = trackId
+            if (standbyDeck.playbackState == Player.STATE_READY) {
+                standbyReadyTrackId = trackId
+            }
+            publishMixExtras(session, mixActive = lastMixActive, completedTrackId = null)
         }
     }
 
@@ -732,7 +760,7 @@ class NoctyPlaybackService : MediaLibraryService() {
         val modeCode = args.getString(EXTRA_TRANSITION_MODE) ?: "automix"
         val durationMs = args.getLong(EXTRA_TRANSITION_DURATION_MS, 8_000L).coerceIn(350L, 12_000L)
         if (precuedTrackId != nextTrackId) {
-            precueStandbyDeck(args)
+            precueStandbyDeck(session, args)
         }
         deckTransitionJob?.cancel()
         deckTransitionJob = serviceScope.launch(Dispatchers.Main) {
@@ -783,6 +811,7 @@ class NoctyPlaybackService : MediaLibraryService() {
             activeDeck = incoming
             standbyDeck = outgoing
             precuedTrackId = null
+            standbyReadyTrackId = null
             if (session.player != activeDeck) {
                 session.player = activeDeck
             }
@@ -793,6 +822,43 @@ class NoctyPlaybackService : MediaLibraryService() {
             lastMixActive = false
             publishMixExtras(session, mixActive = false, completedTrackId = nextTrackId)
         }
+    }
+
+    private fun immediateSwapToStandbyDeck(session: MediaSession, args: Bundle) {
+        val nextTrackId = args.getString(EXTRA_NEXT_TRACK_ID)?.takeIf { it.isNotBlank() } ?: return
+        deckTransitionJob?.cancel()
+        deckTransitionJob = null
+        val outgoing = activeDeck
+        val incoming = standbyDeck
+        val baseBands = NoctyDspEngine.currentBandsDb()
+        val baseReverb = NoctyDspEngine.currentReverbPreset()
+
+        if (precuedTrackId != nextTrackId) {
+            precueStandbyDeck(session, args)
+        }
+
+        incoming.volume = 1.0f
+        incoming.playWhenReady = true
+        incoming.play()
+
+        outgoing.volume = 1.0f
+        outgoing.pause()
+        outgoing.stop()
+        outgoing.clearMediaItems()
+
+        activeDeck = incoming
+        standbyDeck = outgoing
+        precuedTrackId = null
+        standbyReadyTrackId = null
+        if (session.player != activeDeck) {
+            session.player = activeDeck
+        }
+        NoctyDspEngine.attachToSession(activeDeck.audioSessionId)
+        NoctyDspEngine.applyBandsDb(baseBands)
+        NoctyDspEngine.applyReverbPreset(baseReverb)
+
+        lastMixActive = false
+        publishMixExtras(session, mixActive = false, completedTrackId = nextTrackId)
     }
 
     private fun cancelDeckTransition(session: MediaSession) {
@@ -809,6 +875,7 @@ class NoctyPlaybackService : MediaLibraryService() {
             NoctyDspEngine.applyReverbPreset(NoctyDspEngine.currentReverbPreset())
         }
         precuedTrackId = null
+        standbyReadyTrackId = null
         publishMixExtras(session, mixActive = false, completedTrackId = null)
     }
 
@@ -821,6 +888,9 @@ class NoctyPlaybackService : MediaLibraryService() {
             putInt(EXTRA_SLEEP_REMAINING_SEC, lastSleepRemainingSec)
             putBoolean(EXTRA_SLEEP_END_OF_TRACK, sleepEndOfTrackArmed)
             putBoolean(EXTRA_MIX_ACTIVE, mixActive)
+            if (!standbyReadyTrackId.isNullOrBlank()) {
+                putString(EXTRA_STANDBY_READY_TRACK_ID, standbyReadyTrackId)
+            }
             if (!completedTrackId.isNullOrBlank()) {
                 putString(EXTRA_MIX_COMPLETED_TRACK_ID, completedTrackId)
             }

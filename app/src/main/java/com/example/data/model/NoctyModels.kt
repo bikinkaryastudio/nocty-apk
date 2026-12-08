@@ -264,8 +264,8 @@ enum class TransitionMode(
         labelEn = "NOCTY Automix",
         shortValueId = "Automix",
         shortValueEn = "Automix",
-        descId = "Pre-cue Deck B 12 detik sebelum habis dengan bass-swap DJ.",
-        descEn = "Pre-cues Deck B 12s early with DJ bass-swap & artwork dissolve."
+        descId = "Pre-buffering Deck B instan & bass-swap DJ 8 detik sebelum habis.",
+        descEn = "Instant Deck B pre-buffering with 8s DJ bass-swap crossfade."
     ),
     CLUB_ECHO(
         code = "club_echo",

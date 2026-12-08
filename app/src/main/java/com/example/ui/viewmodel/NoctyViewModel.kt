@@ -14,6 +14,7 @@ import com.example.data.local.NoctyEncryptedSessionStore
 import com.example.data.local.NoctyLocalLibraryRepository
 import com.example.data.local.PlayEventEntity
 import com.example.data.local.PreferencesRepository
+import com.example.data.local.VerifiedTrackIndexStore
 import com.example.data.model.ArtistProfileData
 import com.example.data.model.AudioQuality
 import com.example.data.model.AuthState
@@ -68,6 +69,7 @@ import com.example.player.NoctyOverlayStateBridge
 import com.example.player.NoctyPlaybackService
 import com.example.player.NoctyPlayerManager
 import com.example.player.PlaybackUiState
+import com.example.player.PreWarmQueueWorker
 import com.example.system.AppUpdateChecker
 import com.example.system.AppUpdateInfo
 import com.example.system.DeviceCapabilityDetector
@@ -94,6 +96,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
     private val preferencesRepository = PreferencesRepository(application)
     private val localDatabase = NoctyDatabase.getInstance(application)
     private val localLibraryRepository = NoctyLocalLibraryRepository(localDatabase)
+    private val verifiedTrackIndexStore = VerifiedTrackIndexStore(localDatabase.verifiedTrackIndexDao())
     private val playbackHistorySyncRepository = PlaybackHistorySyncRepository(application, localLibraryRepository)
     private val catalogApi = MusicCatalogApi()
     private val liveCatalogRepository = LiveCatalogRepository(application, catalogApi)
@@ -104,7 +107,16 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         musicCatalogApi = catalogApi,
         liveCatalogRepository = liveCatalogRepository
     )
-    private val playerManager = NoctyPlayerManager(application, repository.musicCatalogApi, localLibraryRepository)
+    private val playerManager = NoctyPlayerManager(
+        context = application,
+        musicCatalogApi = repository.musicCatalogApi,
+        localLibraryRepository = localLibraryRepository,
+        verifiedTrackIndexStore = verifiedTrackIndexStore
+    )
+    private val preWarmWorker = PreWarmQueueWorker(
+        strictAudioResolver = playerManager.strictAudioResolver,
+        verifiedTrackIndexStore = verifiedTrackIndexStore
+    )
     private val encryptedSessionStore = NoctyEncryptedSessionStore(application)
     private val playlistImporter = MusicPlaylistImporter(repository.musicCatalogApi)
     private val ambientEngine = AmbientSoundscapeEngine()
@@ -454,6 +466,13 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                 _channelTracks.value = _channelTracks.value.map { it.copy(isFavorite = it.id in favIds) }
                 _searchResults.value = _searchResults.value.map { it.copy(isFavorite = it.id in favIds) }
                 playerManager.syncFavoriteStatus(favIds)
+                if (favs.isNotEmpty()) {
+                    preWarmWorker.preWarmVisibleTopTracks(
+                        tracks = favs,
+                        limit = 3,
+                        qualityProvider = { settings.value.audioQuality }
+                    )
+                }
             }
         }
     }
@@ -512,6 +531,11 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
             _newReleases.value = feed.newReleases
             _homeLoading.value = false
             _homeRefreshing.value = false
+            preWarmWorker.preWarmVisibleTopTracks(
+                tracks = (feed.picksForYou.take(3) + feed.indonesiaHits.take(3) + feed.viralIndonesia.take(3)).distinctBy { it.id },
+                limit = 9,
+                qualityProvider = { settings.value.audioQuality }
+            )
         }
     }
 
@@ -530,6 +554,11 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
             )
             _channelTracks.value = tracks
             _homeLoading.value = false
+            preWarmWorker.preWarmVisibleTopTracks(
+                tracks = tracks,
+                limit = 3,
+                qualityProvider = { settings.value.audioQuality }
+            )
         }
     }
 
@@ -713,6 +742,11 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         val results = repository.searchTracks(query)
         _searchResults.value = results
         _searchLoading.value = false
+        preWarmWorker.preWarmVisibleTopTracks(
+            tracks = results,
+            limit = 3,
+            qualityProvider = { settings.value.audioQuality }
+        )
         if (saveHistory) {
             preferencesRepository.addSearchQuery(query)
         }
@@ -795,6 +829,11 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         _isSearchOpen.value = false
         _isNowPlayingOpen.value = true
         playerManager.playTrack(track, customQueue)
+        preWarmWorker.preWarmPlayQueue(
+            currentTrack = track,
+            queue = customQueue,
+            qualityProvider = { settings.value.audioQuality }
+        )
         if (twinState.value.roomCode != null) {
             twinClient.sendPlaybackSync(track, true, 0.0)
         }
@@ -1705,6 +1744,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         playbackHistorySyncRepository.release()
         ambientEngine.release()
         twinClient.release()
+        preWarmWorker.release()
         playerManager.release()
         super.onCleared()
     }

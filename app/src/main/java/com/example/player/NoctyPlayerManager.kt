@@ -26,6 +26,8 @@ import coil3.request.ImageRequest
 import coil3.request.allowHardware
 import coil3.toBitmap
 import com.example.data.local.NoctyLocalLibraryRepository
+import com.example.data.local.VerifiedTrackIndexStore
+import com.example.data.local.VerifiedTrackLookupResult
 import com.example.data.model.AudioDspState
 import com.example.data.model.AudioQuality
 import com.example.data.model.AudioStreamTier
@@ -90,11 +92,112 @@ data class PlaybackUiState(
     val mixingNextTrack: Track? = null
 )
 
+class UnifiedStrictAudioResolver(
+    private val context: Context,
+    private val musicCatalogApi: MusicCatalogApi,
+    private val localLibraryRepository: NoctyLocalLibraryRepository? = null,
+    private val verifiedTrackIndexStore: VerifiedTrackIndexStore? = null
+) {
+    suspend fun resolve(
+        track: Track,
+        quality: AudioQuality,
+        bypassCachedUrl: Boolean = false
+    ): Pair<String?, ResolvedStream> {
+        val dlEntity = runCatching { localLibraryRepository?.getDownload(track.id) }.getOrNull()
+        val verifiedOfflineUri = withContext(Dispatchers.IO) {
+            NoctyMediaCache.verifyOfflineUri(context, track, dlEntity)
+        }
+
+        // Tier 1 (Local) & Tier 2 (Verified Offline) take highest priority
+        if (track.isLocalAudio || track.localUri?.startsWith("local:") == true || !verifiedOfflineUri.isNullOrBlank()) {
+            val fastLocal = musicCatalogApi.resolvePlayableAudioUrl(
+                track = track,
+                quality = quality,
+                offlineUri = verifiedOfflineUri
+            )
+            return verifiedOfflineUri to fastLocal
+        }
+
+        // Tier 3a: VerifiedTrackIndexStore Instant Hit (< 0.4s) or Tier 3b: 45m Auto-Refresh from Permanent ID
+        val indexStore = verifiedTrackIndexStore
+        if (indexStore != null) {
+            when (val lookup = runCatching { indexStore.lookup(track, bypassCachedUrl = bypassCachedUrl) }.getOrNull()) {
+                is VerifiedTrackLookupResult.FreshHit -> {
+                    NoctyStreamHeaderBridge.rememberForUrl(
+                        url = lookup.resolvedStream.url.orEmpty(),
+                        userAgent = lookup.resolvedStream.resolvedUserAgent,
+                        useBrowserReferer = lookup.resolvedStream.useBrowserReferer
+                    )
+                    return verifiedOfflineUri to lookup.resolvedStream.copy(isInstantIndexHit = true)
+                }
+                is VerifiedTrackLookupResult.NeedsUrlRefresh -> {
+                    val refreshed = runCatching {
+                        musicCatalogApi.resolveStreamFromPermanentId(
+                            track = track,
+                            permanentMediaId = lookup.entry.permanentMediaId,
+                            sourceType = lookup.entry.sourceType,
+                            quality = quality
+                        )
+                    }.getOrNull()
+                    if (refreshed != null && !refreshed.url.isNullOrBlank()) {
+                        runCatching { indexStore.updateRefreshedStream(lookup.entry, track, refreshed) }
+                        NoctyStreamHeaderBridge.rememberForUrl(
+                            url = refreshed.url,
+                            userAgent = refreshed.resolvedUserAgent,
+                            useBrowserReferer = refreshed.useBrowserReferer
+                        )
+                        return verifiedOfflineUri to refreshed.copy(isInstantIndexHit = true)
+                    }
+                }
+                null -> Unit
+            }
+        }
+
+        // Tier 3c: Full Strict Track Matching resolution -> persist verified permanent ID & URL
+        val resolved = runCatching {
+            musicCatalogApi.resolvePlayableAudioUrl(
+                track = track,
+                quality = quality,
+                offlineUri = verifiedOfflineUri
+            )
+        }.getOrElse {
+            ResolvedStream(url = null, isFullStream = false, durationMs = track.durationMs)
+        }
+
+        val resolvedUrl = resolved.url
+        val mediaId = resolved.permanentMediaId
+            ?: track.id.takeIf { it.startsWith("yt_") }?.removePrefix("yt_")
+            ?: resolvedUrl?.takeIf { resolved.permanentSourceType.equals("JIOSAAVN", ignoreCase = true) }
+        if (indexStore != null && !resolvedUrl.isNullOrBlank() && !mediaId.isNullOrBlank()) {
+            runCatching {
+                indexStore.saveVerifiedIndex(
+                    track = track,
+                    permanentMediaId = mediaId,
+                    sourceType = resolved.permanentSourceType,
+                    resolved = resolved
+                )
+            }
+        }
+        return verifiedOfflineUri to resolved
+    }
+
+    suspend fun invalidateCachedStreamUrl(track: Track) {
+        runCatching { verifiedTrackIndexStore?.invalidateCachedStreamUrl(track) }
+    }
+}
+
 class NoctyPlayerManager(
     private val context: Context,
     private val musicCatalogApi: MusicCatalogApi = MusicCatalogApi(),
-    private val localLibraryRepository: NoctyLocalLibraryRepository? = null
+    private val localLibraryRepository: NoctyLocalLibraryRepository? = null,
+    private val verifiedTrackIndexStore: VerifiedTrackIndexStore? = null
 ) {
+    val strictAudioResolver = UnifiedStrictAudioResolver(
+        context = context,
+        musicCatalogApi = musicCatalogApi,
+        localLibraryRepository = localLibraryRepository,
+        verifiedTrackIndexStore = verifiedTrackIndexStore
+    )
     companion object {
         const val BROWSER_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
@@ -159,6 +262,7 @@ class NoctyPlayerManager(
     private var precuedPairKey: String? = null
     private var precuedReadyPairKey: String? = null
     private var precuedNextStreamUrl: String? = null
+    private var standbyReadyTrackId: String? = null
     private var transitionStartedForPairKey: String? = null
 
     private var onPlaybackChangedCallback: ((Track?, Boolean, Long) -> Unit)? = null
@@ -176,6 +280,11 @@ class NoctyPlayerManager(
                         sleepTimerEndOfTrack = endOfTrack
                     )
                 }
+            }
+            if (extras.containsKey(NoctyPlaybackService.EXTRA_STANDBY_READY_TRACK_ID)) {
+                standbyReadyTrackId = extras.getString(NoctyPlaybackService.EXTRA_STANDBY_READY_TRACK_ID)
+            } else if (extras.containsKey(NoctyPlaybackService.EXTRA_MIX_ACTIVE)) {
+                standbyReadyTrackId = null
             }
             val completedId = extras.getString(NoctyPlaybackService.EXTRA_MIX_COMPLETED_TRACK_ID)
             val mixActive = extras.getBoolean(NoctyPlaybackService.EXTRA_MIX_ACTIVE, false)
@@ -203,6 +312,7 @@ class NoctyPlayerManager(
                     extractDynamicColors(resolvedTrack)
                     NoctyOverlayStateBridge.update(resolvedTrack, true, 0L, resolvedTrack.durationMs)
                     onPlaybackChangedCallback?.invoke(resolvedTrack, true, 0L)
+                    ensureNextTrackPrecuedOnDeckB()
                 } else {
                     _state.update { it.copy(isMixing = false, mixingNextTrack = null) }
                 }
@@ -261,6 +371,7 @@ class NoctyPlayerManager(
                 relayRecoveryTrackId = null
                 mirrorWatchdogJob?.cancel()
                 startProgressLoop()
+                ensureNextTrackPrecuedOnDeckB()
             } else {
                 stopProgressLoop()
             }
@@ -303,6 +414,9 @@ class NoctyPlayerManager(
             val cur = _state.value
             val track = cur.currentTrack
             val controller = mediaController
+            if (track != null) {
+                scope.launch { strictAudioResolver.invalidateCachedStreamUrl(track) }
+            }
 
             // Auto-rotate seamlessly through collected fallback candidates
             if (track != null && controller != null && activeCandidateIndex + 1 < activeCandidates.size) {
@@ -510,24 +624,11 @@ class NoctyPlayerManager(
         resolveJob?.cancel()
         resolveJob = scope.launch {
             val resolution = withTimeoutOrNull(20_000L) {
-                val dlEntity = runCatching { localLibraryRepository?.getDownload(track.id) }.getOrNull()
-                val verifiedOfflineUri = withContext(Dispatchers.IO) {
-                    NoctyMediaCache.verifyOfflineUri(context, track, dlEntity)
-                }
-                val resolved = runCatching {
-                    musicCatalogApi.resolvePlayableAudioUrl(
-                        track = track,
-                        quality = _state.value.audioQuality,
-                        offlineUri = verifiedOfflineUri
-                    )
-                }.getOrElse {
-                    ResolvedStream(
-                        url = null,
-                        isFullStream = false,
-                        durationMs = track.durationMs
-                    )
-                }
-                verifiedOfflineUri to resolved
+                strictAudioResolver.resolve(
+                    track = track,
+                    quality = _state.value.audioQuality,
+                    bypassCachedUrl = false
+                )
             }
 
             if (resolution == null) {
@@ -1028,12 +1129,61 @@ class NoctyPlayerManager(
         val queue = current.queue
         if (queue.isEmpty()) return
         val curIdx = queue.indexOfFirst { it.id == current.currentTrack?.id }
-        val nextIdx = if (current.shuffleEnabled && queue.size > 1) {
-            queue.indices.filter { it != curIdx }.random()
-        } else {
-            (curIdx + 1) % queue.size
+        val nextTrack = resolvePlannedNextTrack(current) ?: run {
+            val nextIdx = if (current.shuffleEnabled && queue.size > 1) {
+                queue.indices.filter { it != curIdx }.random()
+            } else {
+                (curIdx + 1) % queue.size
+            }
+            queue[nextIdx]
         }
-        playTrack(queue[nextIdx], queue)
+
+        val controller = mediaController
+        val pairKey = "${current.currentTrack?.id}->${nextTrack.id}"
+        val preStreamUrl = precuedNextStreamUrl
+        if (controller != null &&
+            !preStreamUrl.isNullOrBlank() &&
+            (standbyReadyTrackId == nextTrack.id || precuedReadyPairKey == pairKey)
+        ) {
+            val readyTrack = if (nextTrack.isLocalAudio) nextTrack else nextTrack.copy(streamUrl = preStreamUrl)
+            resetDeckPlanning()
+            _state.update {
+                it.copy(
+                    currentTrack = readyTrack,
+                    isMixing = false,
+                    mixingNextTrack = null,
+                    isPlaying = true,
+                    isBuffering = false,
+                    isResolvingStream = false,
+                    isConnecting = false,
+                    relayStatusMessage = null,
+                    playbackError = null,
+                    positionMs = 0L,
+                    durationMs = readyTrack.durationMs
+                )
+            }
+            extractDynamicColors(readyTrack)
+            val args = Bundle().apply {
+                putString(NoctyPlaybackService.EXTRA_NEXT_TRACK_ID, readyTrack.id)
+                putString(NoctyPlaybackService.EXTRA_NEXT_STREAM_URL, preStreamUrl)
+                putString(NoctyPlaybackService.EXTRA_NEXT_TITLE, readyTrack.title)
+                putString(NoctyPlaybackService.EXTRA_NEXT_ARTIST, readyTrack.artist)
+                putString(NoctyPlaybackService.EXTRA_NEXT_ALBUM, readyTrack.album)
+                normalizePlayableUrl(readyTrack.coverUrl)?.let {
+                    putString(NoctyPlaybackService.EXTRA_NEXT_COVER_URL, it)
+                }
+            }
+            controller.sendCustomCommand(
+                SessionCommand(NoctyPlaybackService.ACTION_IMMEDIATE_SWAP_DECK_B, Bundle.EMPTY),
+                args
+            )
+            NoctyOverlayStateBridge.update(readyTrack, true, 0L, readyTrack.durationMs)
+            onPlaybackChangedCallback?.invoke(readyTrack, true, 0L)
+            ensureNextTrackPrecuedOnDeckB()
+            return
+        }
+
+        playTrack(nextTrack, queue)
     }
 
     fun skipPrevious() {
@@ -1135,6 +1285,7 @@ class NoctyPlayerManager(
         precuedPairKey = null
         precuedReadyPairKey = null
         precuedNextStreamUrl = null
+        standbyReadyTrackId = null
         transitionStartedForPairKey = null
     }
 
@@ -1172,30 +1323,33 @@ class NoctyPlayerManager(
         return nextTrack
     }
 
+    private fun ensureNextTrackPrecuedOnDeckB() {
+        val cur = _state.value
+        val curTrack = cur.currentTrack ?: return
+        if (cur.isMixing) return
+        val nextTrack = resolvePlannedNextTrack(cur) ?: return
+        val pairKey = "${curTrack.id}->${nextTrack.id}"
+        if (precuedPairKey != pairKey) {
+            precueNextTrackOnDeckB(curTrack.id, nextTrack)
+        }
+    }
+
     private fun precueNextTrackOnDeckB(curTrackId: String, nextTrack: Track) {
         val pairKey = "$curTrackId->${nextTrack.id}"
         precuedPairKey = pairKey
         precueJob?.cancel()
         precueJob = scope.launch {
-            val dlEntity = runCatching { localLibraryRepository?.getDownload(nextTrack.id) }.getOrNull()
-            val offlineUri = withContext(Dispatchers.IO) {
-                NoctyMediaCache.verifyOfflineUri(context, nextTrack, dlEntity)
-            }
-            val resolved = withTimeoutOrNull(10_000L) {
-                runCatching {
-                    musicCatalogApi.resolvePlayableAudioUrl(
-                        track = nextTrack,
-                        quality = _state.value.audioQuality,
-                        offlineUri = offlineUri
-                    )
-                }.getOrNull()
-            }
-            val streamUrl = normalizePlayableUrl(resolved?.url)
+            val (_, resolved) = withTimeoutOrNull(12_000L) {
+                strictAudioResolver.resolve(
+                    track = nextTrack,
+                    quality = _state.value.audioQuality,
+                    bypassCachedUrl = false
+                )
+            } ?: (null to ResolvedStream(url = null, durationMs = nextTrack.durationMs))
+            val streamUrl = normalizePlayableUrl(resolved.url)
                 ?: normalizePlayableUrl(nextTrack.streamUrl)
                 ?: return@launch
-            resolved?.let {
-                NoctyStreamHeaderBridge.rememberForUrl(streamUrl, it.resolvedUserAgent, it.useBrowserReferer)
-            }
+            NoctyStreamHeaderBridge.rememberForUrl(streamUrl, resolved.resolvedUserAgent, resolved.useBrowserReferer)
             val controller = mediaController ?: return@launch
             if (_state.value.currentTrack?.id != curTrackId) return@launch
             val args = Bundle().apply {
@@ -1219,7 +1373,7 @@ class NoctyPlayerManager(
 
     private fun maybeAdvanceDualDeck(cur: PlaybackUiState, pos: Long, dur: Long) {
         val curTrack = cur.currentTrack ?: return
-        if (cur.isMixing || dur <= 22_000L || pos <= 2_000L) return
+        if (cur.isMixing || dur <= 22_000L || pos <= 1_000L) return
         val mode = when {
             cur.transitionMode == TransitionMode.OFF && cur.gaplessPlayback -> TransitionMode.GAPLESS
             else -> cur.transitionMode
@@ -1228,22 +1382,21 @@ class NoctyPlayerManager(
             TransitionMode.OFF -> 0L
             TransitionMode.GAPLESS -> 450L
             TransitionMode.CROSSFADE -> cur.crossfadeSeconds.coerceIn(1, 12) * 1_000L
-            TransitionMode.AUTOMIX -> 12_000L
+            TransitionMode.AUTOMIX -> (cur.crossfadeSeconds.takeIf { it > 3 } ?: 8).coerceIn(1, 12) * 1_000L
             TransitionMode.CLUB_ECHO -> 6_000L
         }
-        if (transitionLeadMs <= 0L) return
-        val precueLeadMs = maxOf(25_000L, transitionLeadMs + 5_000L)
-        val remainingMs = (dur - pos).coerceAtLeast(0L)
-        if (remainingMs > precueLeadMs) return
 
         val nextTrack = resolvePlannedNextTrack(cur) ?: return
         val pairKey = "${curTrack.id}->${nextTrack.id}"
 
-        if (precuedPairKey != pairKey) {
+        // Early Deck B preparation (immediately when Deck A plays or at latest 25s before end)
+        val remainingMs = (dur - pos).coerceAtLeast(0L)
+        if (precuedPairKey != pairKey || (remainingMs <= 25_000L && precuedReadyPairKey != pairKey && precueJob?.isActive != true)) {
             precueNextTrackOnDeckB(curTrack.id, nextTrack)
             return
         }
 
+        if (transitionLeadMs <= 0L) return
         if (precuedReadyPairKey == pairKey &&
             remainingMs in 350L..transitionLeadMs &&
             transitionStartedForPairKey != pairKey
