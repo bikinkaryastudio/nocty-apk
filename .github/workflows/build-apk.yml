@@ -59,7 +59,9 @@ jobs:
           STORE_PASSWORD=android \
           KEY_PASSWORD=android \
           ./gradlew assembleRelease --stacktrace
-          cp app/build/outputs/apk/release/app-release.apk "NOCTY-latest.apk"
+          cp app/build/outputs/apk/release/app-release.apk NOCTY-latest.apk
+          rm -f /tmp/ci-release.jks
+          ls -lh NOCTY-latest.apk
 
       - name: Upload APK to GitHub Actions Artifacts
         uses: actions/upload-artifact@v4
@@ -70,8 +72,15 @@ jobs:
 
       - name: Publish APK to GitHub Releases
         uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tag_name: v1.0.${{ github.run_number }}
-          name: NOCTY v1.0 (Build #${{ github.run_number }})
+          tag_name: latest
+          name: "NOCTY Latest Build"
+          prerelease: true
           make_latest: true
+          overwrite: true
           files: NOCTY-latest.apk
+          body: |
+            Universal NOCTY Android APK (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`) — Build #${{ github.run_number }}.
+            Direct APK download (no ZIP): https://github.com/bikinkaryastudio/nocty-apk/releases/download/latest/NOCTY-latest.apk
