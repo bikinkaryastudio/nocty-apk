@@ -68,13 +68,13 @@ object NoctyStreamHeaderBridge {
 }
 
 /**
- * Manages ExoPlayer [SimpleCache] (256 MB LRU) + verified offline track downloads
+ * Manages ExoPlayer [SimpleCache] (150 MB LRU) + verified offline track downloads
  * for Tier 2 playback without re-consuming mobile data.
  */
 @OptIn(UnstableApi::class)
 object NoctyMediaCache {
 
-    private const val MAX_CACHE_BYTES = 256L * 1024L * 1024L
+    private const val MAX_CACHE_BYTES = 150L * 1024L * 1024L
     private const val MIN_VALID_AUDIO_BYTES = 24L * 1024L
 
     @Volatile

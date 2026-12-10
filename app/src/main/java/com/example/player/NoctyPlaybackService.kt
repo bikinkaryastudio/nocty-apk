@@ -20,6 +20,7 @@ import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
@@ -30,9 +31,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
-import androidx.media3.session.LibraryResult
-import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
 import coil3.ImageLoader
@@ -194,12 +194,12 @@ object NoctyDspEngine {
 }
 
 /**
- * Spotify-grade background playback engine powered by Media3 [MediaLibraryService] + [ExoPlayer],
- * [NoctyMediaCache] (SimpleCache), hardware [NoctyDspEngine], AudioFocus handling,
- * custom Lock Screen Media Notification (Love, Prev, Play/Pause, Next, Close) + WakeLock/WifiLock.
+ * Spotify-grade background playback engine powered by Media3 [MediaSessionService] + [ExoPlayer],
+ * [NoctyMediaCache] (SimpleCache 150 MB), hardware [NoctyDspEngine], AudioFocus handling,
+ * Lock Screen Media Notification (Previous, Play/Pause, Next, Love, Close) + WakeLock/WifiLock.
  */
 @OptIn(UnstableApi::class)
-class NoctyPlaybackService : MediaLibraryService() {
+class NoctyPlaybackService : MediaSessionService() {
 
     companion object {
         const val ACTION_TOGGLE_LOVE = "com.example.nocty.ACTION_TOGGLE_LOVE"
@@ -210,6 +210,7 @@ class NoctyPlaybackService : MediaLibraryService() {
         const val ACTION_START_DECK_TRANSITION = "com.example.nocty.ACTION_START_DECK_TRANSITION"
         const val ACTION_CANCEL_DECK_TRANSITION = "com.example.nocty.ACTION_CANCEL_DECK_TRANSITION"
         const val ACTION_IMMEDIATE_SWAP_DECK_B = "com.example.nocty.ACTION_IMMEDIATE_SWAP_DECK_B"
+        const val ACTION_RESET_ACTIVE_DECK = "com.example.nocty.ACTION_RESET_ACTIVE_DECK"
         const val EXTRA_DURATION_SEC = "extra_duration_sec"
         const val EXTRA_END_OF_TRACK = "extra_end_of_track"
         const val EXTRA_SLEEP_REMAINING_SEC = "extra_sleep_remaining_sec"
@@ -229,12 +230,13 @@ class NoctyPlaybackService : MediaLibraryService() {
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var mediaLibrarySession: MediaLibrarySession? = null
+    private var mediaSession: MediaSession? = null
     private lateinit var activeDeck: ExoPlayer
     private lateinit var standbyDeck: ExoPlayer
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var isTaskRemovedInBackground = false
+    private var taskRemovedCleanupJob: Job? = null
     private var screenOffReceiverRegistered = false
     private val imageLoader by lazy { ImageLoader.Builder(this).build() }
     private var sleepTimerJob: Job? = null
@@ -253,12 +255,13 @@ class NoctyPlaybackService : MediaLibraryService() {
     private val cmdStartDeckTransition = SessionCommand(ACTION_START_DECK_TRANSITION, Bundle.EMPTY)
     private val cmdCancelDeckTransition = SessionCommand(ACTION_CANCEL_DECK_TRANSITION, Bundle.EMPTY)
     private val cmdImmediateSwapDeckB = SessionCommand(ACTION_IMMEDIATE_SWAP_DECK_B, Bundle.EMPTY)
+    private val cmdResetActiveDeck = SessionCommand(ACTION_RESET_ACTIVE_DECK, Bundle.EMPTY)
 
     private val screenOffReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action != Intent.ACTION_SCREEN_OFF) return
             val cfg = NoctyOverlayStateBridge.islandConfig.value
-            val player = mediaLibrarySession?.player
+            val player = mediaSession?.player
             val playing = player?.isPlaying == true || NoctyOverlayStateBridge.snapshot.value.isPlaying
             val hasTrack = NoctyOverlayStateBridge.snapshot.value.track != null
             if (cfg.lockScreenWidgetEnabled && playing && hasTrack) {
@@ -299,7 +302,7 @@ class NoctyPlaybackService : MediaLibraryService() {
                     val req = ImageRequest.Builder(this@NoctyPlaybackService)
                         .data(uri.toString())
                         .allowHardware(false)
-                        .size(512)
+                        .size(1024)
                         .build()
                     imageLoader.execute(req).image?.toBitmap()
                 }.getOrNull()
@@ -334,12 +337,93 @@ class NoctyPlaybackService : MediaLibraryService() {
         return ImmutableList.of(loveBtn, closeBtn)
     }
 
-    private val libraryCallback = object : MediaLibrarySession.Callback {
+    private fun wrapDeckForSession(deck: ExoPlayer): ForwardingPlayer {
+        return object : ForwardingPlayer(deck) {
+            override fun getAvailableCommands(): Player.Commands {
+                val hasQueue = NoctyPlayerManager.instanceOrNull()?.hasNavigableQueue() == true ||
+                    deck.mediaItemCount > 0
+                return super.getAvailableCommands().buildUpon()
+                    .add(COMMAND_PLAY_PAUSE)
+                    .add(COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
+                    .apply {
+                        if (hasQueue) {
+                            add(COMMAND_SEEK_TO_PREVIOUS)
+                            add(COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+                            add(COMMAND_SEEK_TO_NEXT)
+                            add(COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                        }
+                    }
+                    .build()
+            }
+
+            override fun isCommandAvailable(command: Int): Boolean {
+                return when (command) {
+                    COMMAND_SEEK_TO_PREVIOUS,
+                    COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+                    COMMAND_SEEK_TO_NEXT,
+                    COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> {
+                        NoctyPlayerManager.instanceOrNull()?.hasNavigableQueue() == true ||
+                            deck.mediaItemCount > 0 ||
+                            super.isCommandAvailable(command)
+                    }
+                    else -> super.isCommandAvailable(command)
+                }
+            }
+
+            override fun hasNextMediaItem(): Boolean =
+                NoctyPlayerManager.instanceOrNull()?.hasNavigableQueue() == true ||
+                    deck.mediaItemCount > 0 ||
+                    super.hasNextMediaItem()
+
+            override fun hasPreviousMediaItem(): Boolean =
+                NoctyPlayerManager.instanceOrNull()?.hasNavigableQueue() == true ||
+                    deck.mediaItemCount > 0 ||
+                    super.hasPreviousMediaItem()
+
+            override fun seekToNext() {
+                val mgr = NoctyPlayerManager.instanceOrNull()
+                if (mgr != null && mgr.hasNavigableQueue()) {
+                    mgr.skipNext()
+                } else {
+                    super.seekToNext()
+                }
+            }
+
+            override fun seekToNextMediaItem() {
+                val mgr = NoctyPlayerManager.instanceOrNull()
+                if (mgr != null && mgr.hasNavigableQueue()) {
+                    mgr.skipNext()
+                } else {
+                    super.seekToNextMediaItem()
+                }
+            }
+
+            override fun seekToPrevious() {
+                val mgr = NoctyPlayerManager.instanceOrNull()
+                if (mgr != null && mgr.hasNavigableQueue()) {
+                    mgr.skipPrevious()
+                } else {
+                    super.seekToPrevious()
+                }
+            }
+
+            override fun seekToPreviousMediaItem() {
+                val mgr = NoctyPlayerManager.instanceOrNull()
+                if (mgr != null && mgr.hasNavigableQueue()) {
+                    mgr.skipPrevious()
+                } else {
+                    super.seekToPreviousMediaItem()
+                }
+            }
+        }
+    }
+
+    private val sessionCallback = object : MediaSession.Callback {
         override fun onConnect(
             session: MediaSession,
             controller: MediaSession.ControllerInfo
         ): MediaSession.ConnectionResult {
-            val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
+            val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS
                 .buildUpon()
                 .add(cmdLove)
                 .add(cmdClose)
@@ -349,6 +433,7 @@ class NoctyPlaybackService : MediaLibraryService() {
                 .add(cmdStartDeckTransition)
                 .add(cmdCancelDeckTransition)
                 .add(cmdImmediateSwapDeckB)
+                .add(cmdResetActiveDeck)
                 .build()
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                 .setAvailableSessionCommands(sessionCommands)
@@ -369,11 +454,13 @@ class NoctyPlaybackService : MediaLibraryService() {
                     session.setCustomLayout(buildNotificationButtons(nextFav))
                 }
                 ACTION_CLOSE_PLAYER -> {
+                    taskRemovedCleanupJob?.cancel()
                     cancelServiceSleepTimer(session)
                     cancelDeckTransition(session)
-                    session.player.pause()
-                    session.player.stop()
-                    session.player.clearMediaItems()
+                    NoctyPlayerManager.instanceOrNull()?.pauseAndStopFromNotificationClose()
+                    activeDeck.pause()
+                    activeDeck.stop()
+                    activeDeck.clearMediaItems()
                     updatePowerAndWifiLocks(false)
                     stopService(Intent(this@NoctyPlaybackService, NoctyFloatingIslandService::class.java))
                     stopForeground(STOP_FOREGROUND_REMOVE)
@@ -399,43 +486,17 @@ class NoctyPlaybackService : MediaLibraryService() {
                 ACTION_IMMEDIATE_SWAP_DECK_B -> {
                     immediateSwapToStandbyDeck(session, args)
                 }
-            }
-            return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
-        }
-
-        override fun onGetLibraryRoot(
-            session: MediaLibrarySession,
-            browser: MediaSession.ControllerInfo,
-            params: LibraryParams?
-        ): ListenableFuture<LibraryResult<MediaItem>> {
-            val rootItem = MediaItem.Builder()
-                .setMediaId("nocty_root")
-                .setMediaMetadata(
-                    MediaMetadata.Builder()
-                        .setTitle("NOCTY Audio")
-                        .setIsBrowsable(true)
-                        .setIsPlayable(false)
-                        .build()
-                )
-                .build()
-            return Futures.immediateFuture(LibraryResult.ofItem(rootItem, params))
-        }
-
-        override fun onGetChildren(
-            session: MediaLibrarySession,
-            browser: MediaSession.ControllerInfo,
-            parentId: String,
-            page: Int,
-            pageSize: Int,
-            params: LibraryParams?
-        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
-            val currentItems = buildList {
-                val player = session.player
-                for (i in 0 until player.mediaItemCount) {
-                    add(player.getMediaItemAt(i))
+                ACTION_RESET_ACTIVE_DECK -> {
+                    taskRemovedCleanupJob?.cancel()
+                    cancelDeckTransition(session)
+                    activeDeck.pause()
+                    activeDeck.stop()
+                    activeDeck.clearMediaItems()
+                    activeDeck.volume = 1.0f
+                    updatePowerAndWifiLocks(false)
                 }
             }
-            return Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.copyOf(currentItems), params))
+            return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
         }
     }
 
@@ -485,10 +546,10 @@ class NoctyPlaybackService : MediaLibraryService() {
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
                     if (deck != activeDeck) return
                     val active = isPlaying || deck.playbackState == Player.STATE_BUFFERING
-                    updatePowerAndWifiLocks(shouldHold = active)
-                    if (isTaskRemovedInBackground && !active && deck.playbackState == Player.STATE_IDLE) {
-                        stopService(Intent(this@NoctyPlaybackService, NoctyFloatingIslandService::class.java))
+                    if (active) {
+                        taskRemovedCleanupJob?.cancel()
                     }
+                    updatePowerAndWifiLocks(shouldHold = active)
                 }
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
@@ -496,26 +557,42 @@ class NoctyPlaybackService : MediaLibraryService() {
                         val readyId = if (playbackState == Player.STATE_READY) precuedTrackId else null
                         if (standbyReadyTrackId != readyId) {
                             standbyReadyTrackId = readyId
-                            mediaLibrarySession?.let { s ->
+                            mediaSession?.let { s ->
                                 publishMixExtras(s, mixActive = lastMixActive, completedTrackId = null)
                             }
                         }
                         return
                     }
                     if (deck != activeDeck) return
+                    if (playbackState == Player.STATE_READY || playbackState == Player.STATE_BUFFERING) {
+                        taskRemovedCleanupJob?.cancel()
+                    }
                     if (playbackState == Player.STATE_READY) {
                         NoctyDspEngine.attachToSession(deck.audioSessionId)
                     }
                     if (playbackState == Player.STATE_ENDED && sleepEndOfTrackArmed) {
-                        mediaLibrarySession?.let { cancelServiceSleepTimer(it) }
+                        mediaSession?.let { cancelServiceSleepTimer(it) }
                         deck.pause()
                         deck.volume = 1.0f
                     }
                     val active = deck.isPlaying || playbackState == Player.STATE_BUFFERING
                     updatePowerAndWifiLocks(shouldHold = active)
-                    if (isTaskRemovedInBackground && (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED)) {
-                        stopService(Intent(this@NoctyPlaybackService, NoctyFloatingIslandService::class.java))
-                        stopSelf()
+                    // Only stop after task removal when queue genuinely ended (wait 2.5s so next-track resolution / Automix isn't aborted)
+                    if (isTaskRemovedInBackground && playbackState == Player.STATE_ENDED) {
+                        taskRemovedCleanupJob?.cancel()
+                        taskRemovedCleanupJob = serviceScope.launch(Dispatchers.Main) {
+                            delay(2_500L)
+                            val mgrActive = NoctyPlayerManager.instanceOrNull()?.isActivelyResolvingOrPlaying() == true
+                            if (isTaskRemovedInBackground &&
+                                !activeDeck.isPlaying &&
+                                !activeDeck.playWhenReady &&
+                                !mgrActive &&
+                                activeDeck.playbackState == Player.STATE_ENDED
+                            ) {
+                                stopService(Intent(this@NoctyPlaybackService, NoctyFloatingIslandService::class.java))
+                                stopSelf()
+                            }
+                        }
                     }
                 }
             })
@@ -538,9 +615,10 @@ class NoctyPlaybackService : MediaLibraryService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        mediaLibrarySession = MediaLibrarySession.Builder(this, activeDeck, libraryCallback)
+        mediaSession = MediaSession.Builder(this, wrapDeckForSession(activeDeck))
             .setSessionActivity(sessionActivityPendingIntent)
             .setBitmapLoader(customBitmapLoader)
+            .setCallback(sessionCallback)
             .setCustomLayout(buildNotificationButtons(NoctyOverlayStateBridge.snapshot.value.isFavorite))
             .build()
 
@@ -549,7 +627,7 @@ class NoctyPlaybackService : MediaLibraryService() {
             NoctyOverlayStateBridge.snapshot.collect { snap ->
                 if (lastFav != snap.isFavorite) {
                     lastFav = snap.isFavorite
-                    mediaLibrarySession?.setCustomLayout(buildNotificationButtons(snap.isFavorite))
+                    mediaSession?.setCustomLayout(buildNotificationButtons(snap.isFavorite))
                 }
             }
         }
@@ -607,23 +685,21 @@ class NoctyPlaybackService : MediaLibraryService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         isTaskRemovedInBackground = false
+        taskRemovedCleanupJob?.cancel()
         return super.onStartCommand(intent, flags, startId)
     }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? {
-        return mediaLibrarySession
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
+        return mediaSession
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         isTaskRemovedInBackground = true
-        val player = mediaLibrarySession?.player
-        // Spotify-grade anti-kill: stay alive if actively playing or buffering; otherwise immediately clean up Dynamic Island & service
-        val activelyPlaying = player != null &&
-            player.playWhenReady &&
-            player.playbackState != Player.STATE_IDLE &&
-            player.playbackState != Player.STATE_ENDED &&
-            player.mediaItemCount > 0
-        if (!activelyPlaying) {
+        val player = mediaSession?.player ?: activeDeck
+        val managerActive = NoctyPlayerManager.instanceOrNull()?.isActivelyResolvingOrPlaying() == true
+        // Never call stopSelf() while player.isPlaying or player.playWhenReady is true (or resolving next track)
+        val keepAlive = player.isPlaying || player.playWhenReady || managerActive
+        if (!keepAlive) {
             runCatching {
                 stopService(Intent(this, NoctyFloatingIslandService::class.java))
             }
@@ -812,9 +888,7 @@ class NoctyPlaybackService : MediaLibraryService() {
             standbyDeck = outgoing
             precuedTrackId = null
             standbyReadyTrackId = null
-            if (session.player != activeDeck) {
-                session.player = activeDeck
-            }
+            session.player = wrapDeckForSession(activeDeck)
             NoctyDspEngine.attachToSession(activeDeck.audioSessionId)
             NoctyDspEngine.applyBandsDb(baseBands)
             NoctyDspEngine.applyReverbPreset(baseReverb)
@@ -850,9 +924,7 @@ class NoctyPlaybackService : MediaLibraryService() {
         standbyDeck = outgoing
         precuedTrackId = null
         standbyReadyTrackId = null
-        if (session.player != activeDeck) {
-            session.player = activeDeck
-        }
+        session.player = wrapDeckForSession(activeDeck)
         NoctyDspEngine.attachToSession(activeDeck.audioSessionId)
         NoctyDspEngine.applyBandsDb(baseBands)
         NoctyDspEngine.applyReverbPreset(baseReverb)
@@ -899,6 +971,7 @@ class NoctyPlaybackService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        taskRemovedCleanupJob?.cancel()
         sleepTimerJob?.cancel()
         deckTransitionJob?.cancel()
         if (screenOffReceiverRegistered) {
@@ -909,10 +982,10 @@ class NoctyPlaybackService : MediaLibraryService() {
         updatePowerAndWifiLocks(false)
         NoctyDspEngine.release()
         runCatching { standbyDeck.release() }
-        mediaLibrarySession?.run {
-            player.release()
+        runCatching { activeDeck.release() }
+        mediaSession?.run {
             release()
-            mediaLibrarySession = null
+            mediaSession = null
         }
         super.onDestroy()
     }

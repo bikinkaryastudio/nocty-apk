@@ -39,6 +39,7 @@ data class SongEntity(
     val secondaryHex: Long,
     val isFavorite: Boolean,
     val isLocalAudio: Boolean,
+    val videoId: String? = null,
     val updatedAtMs: Long = System.currentTimeMillis()
 )
 
@@ -84,26 +85,6 @@ data class LyricsCacheEntity(
     val linesJson: String,
     val offsetMs: Long = 0L,
     val updatedAtMs: Long = System.currentTimeMillis()
-)
-
-@Entity(tableName = "verified_track_index")
-data class VerifiedTrackIndexEntity(
-    @PrimaryKey val indexKey: String,
-    val trackId: String,
-    val title: String,
-    val artist: String,
-    val durationMs: Long,
-    val sourceType: String,
-    val permanentMediaId: String,
-    val cachedStreamUrl: String?,
-    val resolvedUserAgent: String?,
-    val useBrowserReferer: Boolean,
-    val bitrateKbps: Int,
-    val codec: String,
-    val sampleRateHz: Int,
-    val resolvedDurationMs: Long,
-    val urlCachedAtMs: Long,
-    val indexedAtMs: Long = System.currentTimeMillis()
 )
 
 @Dao
@@ -211,55 +192,15 @@ interface NoctyLyricsDao {
     suspend fun clearAllLyrics()
 }
 
-@Dao
-interface NoctyVerifiedTrackIndexDao {
-    @Query("SELECT * FROM verified_track_index WHERE indexKey = :indexKey LIMIT 1")
-    suspend fun getByKey(indexKey: String): VerifiedTrackIndexEntity?
-
-    @Query("SELECT * FROM verified_track_index WHERE trackId = :trackId ORDER BY urlCachedAtMs DESC LIMIT 1")
-    suspend fun getByTrackId(trackId: String): VerifiedTrackIndexEntity?
-
-    @Query("SELECT COUNT(*) FROM verified_track_index")
-    fun observeIndexedCount(): Flow<Int>
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsert(entry: VerifiedTrackIndexEntity)
-
-    @Query(
-        "UPDATE verified_track_index SET cachedStreamUrl = :streamUrl, resolvedUserAgent = :userAgent, " +
-            "useBrowserReferer = :useBrowserReferer, bitrateKbps = :bitrateKbps, codec = :codec, " +
-            "sampleRateHz = :sampleRateHz, resolvedDurationMs = :resolvedDurationMs, urlCachedAtMs = :cachedAtMs " +
-            "WHERE indexKey = :indexKey"
-    )
-    suspend fun updateCachedStream(
-        indexKey: String,
-        streamUrl: String?,
-        userAgent: String?,
-        useBrowserReferer: Boolean,
-        bitrateKbps: Int,
-        codec: String,
-        sampleRateHz: Int,
-        resolvedDurationMs: Long,
-        cachedAtMs: Long
-    )
-
-    @Query("UPDATE verified_track_index SET cachedStreamUrl = NULL, urlCachedAtMs = 0 WHERE indexKey = :indexKey OR trackId = :trackId")
-    suspend fun invalidateStreamUrl(indexKey: String, trackId: String)
-
-    @Query("DELETE FROM verified_track_index")
-    suspend fun clearAll()
-}
-
 @Database(
     entities = [
         SongEntity::class,
         PlaylistEntity::class,
         PlayEventEntity::class,
         DownloadEntity::class,
-        LyricsCacheEntity::class,
-        VerifiedTrackIndexEntity::class
+        LyricsCacheEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class NoctyDatabase : RoomDatabase() {
@@ -268,7 +209,6 @@ abstract class NoctyDatabase : RoomDatabase() {
     abstract fun playEventDao(): NoctyPlayEventDao
     abstract fun downloadDao(): NoctyDownloadDao
     abstract fun lyricsDao(): NoctyLyricsDao
-    abstract fun verifiedTrackIndexDao(): NoctyVerifiedTrackIndexDao
 
     companion object {
         @Volatile
@@ -276,28 +216,14 @@ abstract class NoctyDatabase : RoomDatabase() {
 
         private val MIGRATION_2_3 = object : Migration(2, 3) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                db.execSQL(
-                    """
-                    CREATE TABLE IF NOT EXISTS verified_track_index (
-                        indexKey TEXT NOT NULL PRIMARY KEY,
-                        trackId TEXT NOT NULL,
-                        title TEXT NOT NULL,
-                        artist TEXT NOT NULL,
-                        durationMs INTEGER NOT NULL,
-                        sourceType TEXT NOT NULL,
-                        permanentMediaId TEXT NOT NULL,
-                        cachedStreamUrl TEXT,
-                        resolvedUserAgent TEXT,
-                        useBrowserReferer INTEGER NOT NULL,
-                        bitrateKbps INTEGER NOT NULL,
-                        codec TEXT NOT NULL,
-                        sampleRateHz INTEGER NOT NULL,
-                        resolvedDurationMs INTEGER NOT NULL,
-                        urlCachedAtMs INTEGER NOT NULL,
-                        indexedAtMs INTEGER NOT NULL
-                    )
-                    """.trimIndent()
-                )
+                // Legacy table no longer used; kept empty for clean migration chain
+            }
+        }
+
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DROP TABLE IF EXISTS verified_track_index")
+                db.execSQL("ALTER TABLE songs ADD COLUMN videoId TEXT")
             }
         }
 
@@ -308,7 +234,7 @@ abstract class NoctyDatabase : RoomDatabase() {
                     NoctyDatabase::class.java,
                     "nocty_room_db"
                 )
-                    .addMigrations(MIGRATION_2_3)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
                     .fallbackToDestructiveMigration(true)
                     .build()
                     .also { INSTANCE = it }
@@ -488,7 +414,8 @@ class NoctyLocalLibraryRepository(private val database: NoctyDatabase) {
         accentHex = accentHex,
         secondaryHex = secondaryHex,
         isFavorite = isFavorite,
-        isLocalAudio = isLocalAudio
+        isLocalAudio = isLocalAudio,
+        videoId = videoId
     )
 
     private fun SongEntity.toTrack(): Track = Track(
@@ -500,6 +427,7 @@ class NoctyLocalLibraryRepository(private val database: NoctyDatabase) {
         previewUrl = previewUrl,
         streamUrl = streamUrl,
         localUri = localUri,
+        videoId = videoId,
         durationMs = durationMs,
         moodTag = moodTag,
         genre = genre,

@@ -202,7 +202,7 @@ class LiveCatalogRepository(
                 val rawArt = obj["artworkUrl100"].str()
                 val highResArt = rawArt
                     ?.replace("http://", "https://")
-                    ?.replace(Regex("/\\d+x\\d+bb\\.(jpg|png|webp)"), "/600x600bb.jpg")
+                    ?.replace(Regex("/\\d+x\\d+bb\\.(jpg|png|webp)"), "/1000x1000bb.jpg")
                 val genres = (obj["genres"] as? JsonArray)
                     ?.mapNotNull { (it as? JsonObject)?.get("name")?.str() }
                     ?.firstOrNull()

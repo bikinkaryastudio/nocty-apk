@@ -110,6 +110,7 @@ data class Track(
     val previewUrl: String? = null,
     val streamUrl: String? = null,
     val localUri: String? = null,
+    val videoId: String? = null,
     val durationMs: Long = 210_000L,
     val moodTag: String = "Top Hits",
     val genre: String? = null,
