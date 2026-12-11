@@ -462,7 +462,6 @@ class NoctyPlaybackService : MediaSessionService() {
                     activeDeck.stop()
                     activeDeck.clearMediaItems()
                     updatePowerAndWifiLocks(false)
-                    stopService(Intent(this@NoctyPlaybackService, NoctyFloatingIslandService::class.java))
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
                 }
@@ -589,7 +588,6 @@ class NoctyPlaybackService : MediaSessionService() {
                                 !mgrActive &&
                                 activeDeck.playbackState == Player.STATE_ENDED
                             ) {
-                                stopService(Intent(this@NoctyPlaybackService, NoctyFloatingIslandService::class.java))
                                 stopSelf()
                             }
                         }
@@ -700,9 +698,6 @@ class NoctyPlaybackService : MediaSessionService() {
         // Never call stopSelf() while player.isPlaying or player.playWhenReady is true (or resolving next track)
         val keepAlive = player.isPlaying || player.playWhenReady || managerActive
         if (!keepAlive) {
-            runCatching {
-                stopService(Intent(this, NoctyFloatingIslandService::class.java))
-            }
             stopSelf()
         }
     }

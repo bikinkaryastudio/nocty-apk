@@ -54,14 +54,14 @@ object DeviceCapabilityDetector {
                     osSkinName = skin,
                     hasNativeDynamicIsland = isHyper,
                     badgeId = if (isHyper) {
-                        "Dinonaktifkan otomatis (Perangkat $skin mendukung Island/Live Alerts bawaan)"
+                        "$skin mendukung Dynamic Island / Live Alerts bawaan OS via MediaSession"
                     } else {
-                        "$skin terdeteksi — Overlay Dynamic Island NOCTY tersedia"
+                        "$skin terdeteksi — kontrol audio tampil di panel notifikasi MediaStyle & layar kunci"
                     },
                     badgeEn = if (isHyper) {
-                        "Auto-disabled ($skin natively supports Dynamic Island / Live Alerts)"
+                        "$skin natively supports Dynamic Island / Live Alerts via MediaSession"
                     } else {
-                        "$skin detected — NOCTY Dynamic Island Overlay available"
+                        "$skin detected — audio controls appear in standard MediaStyle notification & lock screen"
                     }
                 )
             }
@@ -80,14 +80,14 @@ object DeviceCapabilityDetector {
                     osSkinName = skin,
                     hasNativeDynamicIsland = hasFluidCloud,
                     badgeId = if (hasFluidCloud) {
-                        "Dinonaktifkan otomatis (Perangkat $skin mendukung Live Alerts bawaan)"
+                        "$skin mendukung Live Capsule / Alerts bawaan OS via MediaSession"
                     } else {
-                        "$skin terdeteksi — Overlay Dynamic Island NOCTY tersedia"
+                        "$skin terdeteksi — kontrol audio tampil di panel notifikasi MediaStyle & layar kunci"
                     },
                     badgeEn = if (hasFluidCloud) {
-                        "Auto-disabled ($skin natively supports Live Alerts)"
+                        "$skin natively supports Live Alerts via MediaSession"
                     } else {
-                        "$skin detected — NOCTY Dynamic Island Overlay available"
+                        "$skin detected — audio controls appear in standard MediaStyle notification & lock screen"
                     }
                 )
             }
@@ -100,14 +100,14 @@ object DeviceCapabilityDetector {
                     osSkinName = "OriginOS / FuntouchOS",
                     hasNativeDynamicIsland = hasOriginIsland,
                     badgeId = if (hasOriginIsland) {
-                        "Dinonaktifkan otomatis (Perangkat mendukung Origin Island bawaan)"
+                        "Perangkat mendukung Origin Island bawaan OS via MediaSession"
                     } else {
-                        "OriginOS terdeteksi — Overlay Dynamic Island NOCTY tersedia"
+                        "OriginOS terdeteksi — kontrol audio tampil di panel notifikasi MediaStyle & layar kunci"
                     },
                     badgeEn = if (hasOriginIsland) {
-                        "Auto-disabled (Device natively supports Origin Island)"
+                        "Device natively supports Origin Island via MediaSession"
                     } else {
-                        "OriginOS detected — NOCTY Dynamic Island Overlay available"
+                        "OriginOS detected — audio controls appear in standard MediaStyle notification & lock screen"
                     }
                 )
             }
@@ -118,8 +118,8 @@ object DeviceCapabilityDetector {
                     model = model,
                     osSkinName = "Samsung One UI 7+",
                     hasNativeDynamicIsland = true,
-                    badgeId = "Dinonaktifkan otomatis (One UI 7+ mendukung Now Bar bawaan)",
-                    badgeEn = "Auto-disabled (One UI 7+ natively supports Now Bar)"
+                    badgeId = "One UI 7+ mendukung Now Bar bawaan OS via MediaSession",
+                    badgeEn = "One UI 7+ natively supports Now Bar via MediaSession"
                 )
             }
 
@@ -129,8 +129,8 @@ object DeviceCapabilityDetector {
                     model = model,
                     osSkinName = "Android 16 Live Updates",
                     hasNativeDynamicIsland = true,
-                    badgeId = "Dinonaktifkan otomatis (Android 16 mendukung Live Updates bawaan)",
-                    badgeEn = "Auto-disabled (Android 16 natively supports Live Updates)"
+                    badgeId = "Android 16 mendukung Live Updates bawaan OS via MediaSession",
+                    badgeEn = "Android 16 natively supports Live Updates via MediaSession"
                 )
             }
 
@@ -140,8 +140,8 @@ object DeviceCapabilityDetector {
                     model = model,
                     osSkinName = "Android ${Build.VERSION.RELEASE}",
                     hasNativeDynamicIsland = false,
-                    badgeId = "Perangkat standar terdeteksi — Dynamic Island NOCTY aktif optimal",
-                    badgeEn = "Standard Android detected — NOCTY Dynamic Island ready"
+                    badgeId = "Android standar — kontrol media resmi melalui notifikasi MediaStyle & layar kunci",
+                    badgeEn = "Standard Android — official media controls via MediaStyle notification & lock screen"
                 )
             }
         }

@@ -146,7 +146,6 @@ fun SettingsScreen(
     onUpdateSettings: ((NoctySettingsState) -> NoctySettingsState) -> Unit,
     onApplyPerformancePreset: (PerformancePresetMode) -> Unit = {},
     onSaveBenchmarkResult: (Int, PerformancePresetMode) -> Unit = { _, _ -> },
-    onSetFloatingDynamicIsland: (Boolean) -> Unit,
     onTestNotificationMorph: () -> Unit,
     onCheckForAppUpdates: () -> Unit,
     onSetLanguage: (NoctyLanguage) -> Unit,
@@ -276,7 +275,6 @@ fun SettingsScreen(
                             onSelectCategory = { activeCategory = it },
                             onOpenDsp = onOpenDsp,
                             onScanLocalAudio = onScanLocalAudio,
-                            onSetFloatingDynamicIsland = onSetFloatingDynamicIsland,
                             onUpdateSettings = onUpdateSettings,
                             onRefreshPermissions = { permRefreshTick++ }
                         )
@@ -341,7 +339,6 @@ fun SettingsScreen(
                             deviceIslandInfo = deviceIslandInfo,
                             permSnapshot = permSnapshot,
                             onRefreshPermissions = { permRefreshTick++ },
-                            onSetFloatingDynamicIsland = onSetFloatingDynamicIsland,
                             onTestNotificationMorph = onTestNotificationMorph,
                             onUpdateSettings = onUpdateSettings
                         )
@@ -379,7 +376,6 @@ private fun SettingsIosInsetHomeList(
     onSelectCategory: (SettingsCategory) -> Unit,
     onOpenDsp: () -> Unit,
     onScanLocalAudio: () -> Unit,
-    onSetFloatingDynamicIsland: (Boolean) -> Unit,
     onUpdateSettings: ((NoctySettingsState) -> NoctySettingsState) -> Unit,
     onRefreshPermissions: () -> Unit
 ) {
@@ -453,14 +449,14 @@ private fun SettingsIosInsetHomeList(
                     }
                     Surface(
                         shape = CircleShape,
-                        color = if (permSnapshot.coreGrantedCount == 4) {
+                        color = if (permSnapshot.coreGrantedCount == 3) {
                             Color(0xFF34C759).copy(alpha = 0.20f)
                         } else {
                             NoctyPalette.WarmAmberGlow.copy(alpha = 0.20f)
                         },
                         border = BorderStroke(
                             0.9.dp,
-                            if (permSnapshot.coreGrantedCount == 4) {
+                            if (permSnapshot.coreGrantedCount == 3) {
                                 Color(0xFF34C759).copy(alpha = 0.55f)
                             } else {
                                 NoctyPalette.WarmAmberGlow.copy(alpha = 0.55f)
@@ -472,10 +468,10 @@ private fun SettingsIosInsetHomeList(
                             .testTag("settings_open_perm_center_btn")
                     ) {
                         Text(
-                            text = "${permSnapshot.coreGrantedCount}/4 Izin Aktif",
+                            text = "${permSnapshot.coreGrantedCount}/3 ${strings.settingsPermissionsActiveSuffix}",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
-                            color = if (permSnapshot.coreGrantedCount == 4) Color(0xFF34C759) else NoctyPalette.WarmAmberGlow,
+                            color = if (permSnapshot.coreGrantedCount == 3) Color(0xFF34C759) else NoctyPalette.WarmAmberGlow,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                         )
                     }
@@ -599,21 +595,21 @@ private fun SettingsIosInsetHomeList(
             }
         }
 
-        // 4. Dynamic Island & Layar Kunci
+        // 4. Layar Kunci & Notifikasi Media
         item {
-            IosSectionHeader("Dynamic Island & Layar Kunci")
+            IosSectionHeader(strings.settingsSectionIslandLock)
             IosInsetGroupedContainer {
                 IosInsetGroupedNavRow(
-                    icon = Icons.Outlined.Smartphone,
-                    title = "Dynamic Island",
-                    valueText = if (settings.floatingDynamicIslandEnabled && permSnapshot.overlayGranted) {
-                        if (isIndo) "Aktif" else "Active"
+                    icon = Icons.Outlined.NotificationsActive,
+                    title = if (isIndo) "Gaya Layar Kunci & Notifikasi" else "Lock Screen & Media Style",
+                    valueText = if (settings.lockScreenStyle == com.example.data.model.LockScreenStyle.GLASS_FROSTED) {
+                        "Glass Card"
                     } else {
-                        if (isIndo) "Nonaktif" else "Off"
+                        "Full-Art"
                     },
                     onClick = { onSelectCategory(SettingsCategory.DYNAMIC_ISLAND_LOCK) },
                     showDivider = true,
-                    testTag = "settings_row_dynamic_island"
+                    testTag = "settings_row_lock_media_style"
                 )
                 IosInsetGroupedToggleRow(
                     icon = Icons.Outlined.PhonelinkLock,
@@ -782,18 +778,6 @@ private fun PermissionCenterSubPage(
         item {
             PermissionStepCard(
                 stepNumber = "2",
-                icon = Icons.Outlined.Smartphone,
-                title = strings.settingsPermOverlayTitle,
-                description = strings.settingsPermOverlayDesc,
-                granted = permSnapshot.overlayGranted,
-                pulseScale = pulseScale,
-                onAction = { PermissionCheckerHelper.openOverlayPermissionSettings(context) }
-            )
-        }
-
-        item {
-            PermissionStepCard(
-                stepNumber = "3",
                 icon = Icons.Outlined.LibraryMusic,
                 title = strings.settingsPermMediaAudioTitle,
                 description = strings.settingsPermMediaAudioDesc,
@@ -812,7 +796,7 @@ private fun PermissionCenterSubPage(
 
         item {
             PermissionStepCard(
-                stepNumber = "4",
+                stepNumber = "3",
                 icon = Icons.Outlined.BatteryChargingFull,
                 title = strings.settingsPermBatteryTitle,
                 description = strings.settingsPermBatteryDesc,

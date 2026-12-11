@@ -67,7 +67,6 @@ import com.example.ui.screens.PlaylistExportHelper
 import com.example.player.AmbientLayerState
 import com.example.player.AmbientLayerType
 import com.example.player.AmbientSoundscapeEngine
-import com.example.player.NoctyFloatingIslandService
 import com.example.player.NoctyIncomingNotification
 import com.example.player.NoctyIslandConfig
 import com.example.player.NoctyOverlayStateBridge
@@ -371,7 +370,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 NoctyOverlayStateBridge.updateConfig(
                     NoctyIslandConfig(
-                        enabled = s.floatingDynamicIslandEnabled,
+                        enabled = false,
                         model = s.dynamicIslandModel,
                         material = s.dynamicIslandMaterial,
                         offsetX = s.dynamicIslandOffsetX,
@@ -381,13 +380,6 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                         lockScreenLyricsEnabled = s.lockScreenLyricsEnabled
                     )
                 )
-            }
-        }
-        viewModelScope.launch {
-            combine(settings, playbackState) { s, pb ->
-                s.floatingDynamicIslandEnabled to (pb.currentTrack != null)
-            }.collect { (enabled, hasTrack) ->
-                NoctyFloatingIslandService.syncServiceState(getApplication(), enabled, hasTrack)
             }
         }
     }
@@ -1426,15 +1418,6 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateSettings(transform: (NoctySettingsState) -> NoctySettingsState) {
         viewModelScope.launch { preferencesRepository.updateSettings(transform) }
-    }
-
-    fun setFloatingDynamicIsland(enabled: Boolean) {
-        updateSettings {
-            it.copy(
-                floatingDynamicIslandEnabled = enabled,
-                hasUserSetDynamicIsland = true
-            )
-        }
     }
 
     fun dismissPermissionPrompt() {

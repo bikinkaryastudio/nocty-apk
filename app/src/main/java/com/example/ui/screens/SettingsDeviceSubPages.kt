@@ -11,7 +11,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,7 +21,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -40,14 +38,12 @@ import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.PhonelinkLock
-import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.Subtitles
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -64,24 +60,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.GraphicEq
-import androidx.compose.material.icons.outlined.Lyrics
-import androidx.compose.material.icons.outlined.RadioButtonUnchecked
-import androidx.compose.material.icons.outlined.Schedule
 import com.example.BuildConfig
 import com.example.data.local.LocalAudioScanner
-import com.example.data.model.DynamicIslandMaterial
-import com.example.data.model.DynamicIslandModel
-import com.example.data.model.DynamicIslandNotifDuration
 import com.example.data.model.LockScreenStyle
 import com.example.data.model.NoctySettingsState
 import com.example.data.model.Track
@@ -92,15 +77,12 @@ import com.example.system.DeviceCapabilityDetector
 import com.example.system.DeviceIslandInfo
 import com.example.system.NoctyPermissionStatus
 import com.example.system.PermissionCheckerHelper
-import com.example.ui.components.ConcaveNotchShape
 import com.example.ui.components.FullArtLiveNotificationCard
 import com.example.ui.components.GlassFrostedLockScreenCard
 import com.example.ui.components.IosInsetGroupedContainer
 import com.example.ui.components.IosInsetGroupedNavRow
 import com.example.ui.components.IosInsetGroupedToggleRow
 import com.example.ui.components.IosSectionHeader
-import com.example.ui.components.LiquidGlassSurface
-import com.example.ui.components.NoctyGlassChip
 import com.example.ui.components.NoctyWaveLogo
 import com.example.ui.theme.NoctyPalette
 import com.example.ui.theme.NoctyTheme
@@ -113,7 +95,6 @@ internal fun DynamicIslandLockSubPage(
     deviceIslandInfo: DeviceIslandInfo,
     permSnapshot: NoctyPermissionStatus,
     onRefreshPermissions: () -> Unit,
-    onSetFloatingDynamicIsland: (Boolean) -> Unit,
     onTestNotificationMorph: () -> Unit,
     onUpdateSettings: ((NoctySettingsState) -> NoctySettingsState) -> Unit
 ) {
@@ -136,7 +117,7 @@ internal fun DynamicIslandLockSubPage(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
-            IosSectionHeader(strings.settingsDeviceDetectedLabel)
+            IosSectionHeader(if (isIndo) "Notifikasi Media Sistem" else "System Media Notification")
             IosInsetGroupedContainer {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -147,7 +128,7 @@ internal fun DynamicIslandLockSubPage(
                         style = MaterialTheme.typography.titleMedium,
                         color = colors.textPrimary
                     )
-                    val badgeTint = if (deviceIslandInfo.hasNativeDynamicIsland) NoctyPalette.WarmAmberGlow else NoctyPalette.SuccessMint
+                    val badgeTint = if (deviceIslandInfo.hasNativeDynamicIsland) NoctyPalette.SuccessMint else colors.textPrimary
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -162,238 +143,14 @@ internal fun DynamicIslandLockSubPage(
                             color = colors.textPrimary
                         )
                     }
-                }
-            }
-        }
-
-        item {
-            val hasOverlayPermission = permSnapshot.overlayGranted
-            IosSectionHeader("Dynamic Island")
-            IosInsetGroupedContainer {
-                IosInsetGroupedToggleRow(
-                    icon = Icons.Outlined.Smartphone,
-                    title = if (isIndo) "Aktifkan Dynamic Island" else "Enable Dynamic Island",
-                    checked = settings.floatingDynamicIslandEnabled && hasOverlayPermission,
-                    badgeText = if (hasOverlayPermission) strings.permStatusAllowedBadge else strings.permStatusNeededBadge,
-                    badgeGranted = hasOverlayPermission,
-                    onCheckedChange = { enabled ->
-                        if (enabled && !hasOverlayPermission) {
-                            onSetFloatingDynamicIsland(true)
-                            PermissionCheckerHelper.openOverlayPermissionSettings(context)
-                        } else {
-                            onSetFloatingDynamicIsland(enabled)
-                        }
-                    },
-                    showDivider = false,
-                    testTag = "settings_island_master_toggle"
-                )
-            }
-        }
-
-        item {
-            IosSectionHeader(if (isIndo) "Pilih Model Tampilan" else "Choose Display Model")
-            IosInsetGroupedContainer {
-                val modelItems = listOf(
-                    Triple(
-                        DynamicIslandModel.SPLIT_SATELLITE,
-                        if (isIndo) "Split-Satellite Elastis" else "Elastic Split-Satellite",
-                        if (isIndo) "2 satelit melayang menyatu saat ada notifikasi" else "Detached floating satellites that stretch & merge"
-                    ),
-                    Triple(
-                        DynamicIslandModel.CAPSULE,
-                        strings.settingsIslandModelCapsule,
-                        if (isIndo) "Timer & judul lagu seimbang" else "Balanced timer & track title"
-                    ),
-                    Triple(
-                        DynamicIslandModel.SPECTRUM_CAPSULE,
-                        strings.settingsIslandModelSpectrum,
-                        if (isIndo) "Spektrum audio & cover menyala" else "Glowing cover & audio spectrum"
-                    ),
-                    Triple(
-                        DynamicIslandModel.COMPACT_MINIMAL,
-                        strings.settingsIslandModelMinimal,
-                        if (isIndo) "Kapsul ramping bebas gangguan" else "Slim distraction-free pill"
-                    ),
-                    Triple(
-                        DynamicIslandModel.MINI_LYRICS,
-                        strings.settingsIslandModelLyrics,
-                        if (isIndo) "Menampilkan lirik aktif di Island" else "Shows active synced lyrics"
-                    )
-                )
-                modelItems.forEachIndexed { idx, (islandModel, label, subtitle) ->
-                    val selected = settings.dynamicIslandModel == islandModel
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                onUpdateSettings { it.copy(dynamicIslandModel = islandModel) }
-                            }
-                            .testTag("settings_island_model_${islandModel.code}")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp)
-                        ) {
-                            Icon(
-                                imageVector = when (islandModel) {
-                                    DynamicIslandModel.SPLIT_SATELLITE -> Icons.Outlined.AutoAwesome
-                                    DynamicIslandModel.CAPSULE -> Icons.Outlined.Smartphone
-                                    DynamicIslandModel.SPECTRUM_CAPSULE -> Icons.Outlined.GraphicEq
-                                    DynamicIslandModel.COMPACT_MINIMAL -> Icons.Outlined.AutoAwesome
-                                    DynamicIslandModel.MINI_LYRICS -> Icons.Outlined.Lyrics
-                                    DynamicIslandModel.CONCAVE_NOTCH -> Icons.Outlined.Smartphone
-                                },
-                                contentDescription = null,
-                                tint = if (selected) Color(0xFF34C759) else colors.textSecondary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = colors.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = subtitle,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.textSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Icon(
-                                imageVector = if (selected) Icons.Outlined.Check else Icons.Outlined.RadioButtonUnchecked,
-                                contentDescription = null,
-                                tint = if (selected) Color(0xFF34C759) else colors.textSecondary.copy(alpha = 0.45f),
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        if (idx != modelItems.lastIndex) {
-                            HorizontalDivider(
-                                thickness = 0.5.dp,
-                                color = colors.glassBorderMid.copy(alpha = 0.50f),
-                                modifier = Modifier.padding(start = 52.dp)
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        item {
-            IosSectionHeader(strings.settingsIslandNotifTitle)
-            IosInsetGroupedContainer {
-                DynamicIslandNotifDuration.entries.forEachIndexed { idx, durationOpt ->
-                    val selected = settings.dynamicIslandNotifDuration == durationOpt
                     IosInsetGroupedNavRow(
-                        icon = if (selected) Icons.Outlined.Check else Icons.Outlined.Schedule,
-                        title = if (isIndo) durationOpt.labelId else durationOpt.labelEn,
-                        valueText = if (selected) (if (isIndo) "Aktif" else "Active") else null,
-                        accentTint = if (selected) Color(0xFF34C759) else null,
-                        showChevron = false,
-                        showDivider = true,
-                        onClick = {
-                            onUpdateSettings { it.copy(dynamicIslandNotifDuration = durationOpt) }
-                        },
-                        testTag = "settings_island_notif_${durationOpt.code}"
+                        icon = Icons.Outlined.NotificationsActive,
+                        title = if (isIndo) "Uji Pil Header Dalam Aplikasi" else "Test In-App Header Alert",
+                        valueText = if (isIndo) "Pratinjau" else "Preview",
+                        onClick = onTestNotificationMorph,
+                        showDivider = false,
+                        testTag = "settings_test_island_morph_btn"
                     )
-                }
-                IosInsetGroupedNavRow(
-                    icon = Icons.Outlined.NotificationsActive,
-                    title = strings.settingsIslandTestNotifBtn,
-                    valueText = if (isIndo) "Pratinjau" else "Preview",
-                    onClick = onTestNotificationMorph,
-                    showDivider = false,
-                    testTag = "settings_test_island_morph_btn"
-                )
-            }
-        }
-
-        item {
-            IosSectionHeader(strings.settingsIslandMaterialTitle)
-            IosInsetGroupedContainer {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        NoctyGlassChip(
-                            selected = settings.dynamicIslandMaterial == DynamicIslandMaterial.OLED_BLACK,
-                            label = strings.settingsIslandMaterialOled,
-                            onClick = { onUpdateSettings { it.copy(dynamicIslandMaterial = DynamicIslandMaterial.OLED_BLACK) } }
-                        )
-                        NoctyGlassChip(
-                            selected = settings.dynamicIslandMaterial == DynamicIslandMaterial.LIQUID_GLASS_BLUR,
-                            label = strings.settingsIslandMaterialGlass,
-                            onClick = { onUpdateSettings { it.copy(dynamicIslandMaterial = DynamicIslandMaterial.LIQUID_GLASS_BLUR) } }
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(strings.settingsIslandCalibrationTitle, style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
-                        Text("${settings.dynamicIslandOffsetX} px", style = MaterialTheme.typography.labelMedium, color = colors.textPrimary)
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(36.dp)
-                            .clip(CircleShape)
-                            .background(colors.pillBackground)
-                            .border(1.dp, colors.glassBorderMid, CircleShape)
-                            .pointerInput(settings.dynamicIslandOffsetX) {
-                                detectHorizontalDragGestures { _, dragAmount ->
-                                    val next = (settings.dynamicIslandOffsetX + dragAmount.roundToInt())
-                                        .coerceIn(-120, 120)
-                                    onUpdateSettings { it.copy(dynamicIslandOffsetX = next) }
-                                }
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .offset { IntOffset((settings.dynamicIslandOffsetX / 2), 0) }
-                                .width(68.dp)
-                                .height(20.dp)
-                                .clip(CircleShape)
-                                .background(Color.Black)
-                                .border(1.dp, colors.glassBorderTop, CircleShape)
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = {
-                                onUpdateSettings { it.copy(dynamicIslandOffsetX = (it.dynamicIslandOffsetX - 4).coerceIn(-120, 120)) }
-                            },
-                            shape = CircleShape,
-                            modifier = Modifier.weight(1f)
-                        ) { Text("-4px") }
-                        OutlinedButton(
-                            onClick = { onUpdateSettings { it.copy(dynamicIslandOffsetX = 0) } },
-                            shape = CircleShape,
-                            modifier = Modifier.weight(1f)
-                        ) { Text(strings.settingsIslandCalibrationReset) }
-                        OutlinedButton(
-                            onClick = {
-                                onUpdateSettings { it.copy(dynamicIslandOffsetX = (it.dynamicIslandOffsetX + 4).coerceIn(-120, 120)) }
-                            },
-                            shape = CircleShape,
-                            modifier = Modifier.weight(1f)
-                        ) { Text("+4px") }
-                    }
                 }
             }
         }

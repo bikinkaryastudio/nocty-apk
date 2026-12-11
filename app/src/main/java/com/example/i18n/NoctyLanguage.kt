@@ -216,8 +216,6 @@ interface NoctyStrings {
     val settingsPermissionCenterSubtitle: String
     val settingsPermNotificationTitle: String
     val settingsPermNotificationDesc: String
-    val settingsPermAccessibilityTitle: String
-    val settingsPermAccessibilityDesc: String
     val settingsPermMediaAudioTitle: String
     val settingsPermMediaAudioDesc: String
     val settingsPermBatteryTitle: String
@@ -232,24 +230,6 @@ interface NoctyStrings {
     val profileBgUploadPhoto: String
     val profileBgUploadVideo: String
     val profileBgAnimatedGradient: String
-    val settingsAccessibilityEnableBtn: String
-    val settingsAccessibilityActiveBadge: String
-    val settingsIslandModelTitle: String
-    val settingsIslandModelCapsule: String
-    val settingsIslandModelSpectrum: String
-    val settingsIslandModelMinimal: String
-    val settingsIslandModelLyrics: String
-    val settingsIslandModelNotch: String
-    val settingsIslandNotifTitle: String
-    val settingsIslandNotif3s: String
-    val settingsIslandNotif5s: String
-    val settingsIslandNotifStay: String
-    val settingsIslandMaterialTitle: String
-    val settingsIslandMaterialOled: String
-    val settingsIslandMaterialGlass: String
-    val settingsIslandCalibrationTitle: String
-    val settingsIslandCalibrationReset: String
-    val settingsIslandTestNotifBtn: String
     val settingsLockStyleTitle: String
     val settingsLockStyleGlass: String
     val settingsLockStyleFullArt: String
@@ -314,8 +294,6 @@ interface NoctyStrings {
     val permLaterButton: String
     val permStatusAllowedBadge: String
     val permStatusNeededBadge: String
-    val settingsPermOverlayTitle: String
-    val settingsPermOverlayDesc: String
     val lockScreenSwipeUnlock: String
 }
 
@@ -489,9 +467,9 @@ object IndonesianStrings : NoctyStrings {
     override val settingsCatAccountSub = "Profil, status dengar & privasi Twin"
     override val settingsCatAppearanceSub = "Dark Liquid Glass, intensitas blur & bahasa"
     override val settingsCatAudioSub = "Equalizer 5-Band, kualitas Hi-Fi & crossfade"
-    override val settingsCatIslandSub = "Deteksi perangkat otomatis, overlay & layar kunci"
+    override val settingsCatIslandSub = "Notifikasi MediaStyle & pemutar layar kunci"
     override val settingsCatStorageSub = "Pemindai MediaStore, cache & cek pembaruan"
-    override val settingsSectionIslandLock = "Dynamic Island & Layar Kunci"
+    override val settingsSectionIslandLock = "Layar Kunci & Notifikasi Media"
     override val settingsSectionStorageUpdates = "Penyimpanan & Pembaruan Aplikasi"
     override val settingsDeviceDetectedLabel = "Perangkat Terdeteksi"
     override val settingsLockScreenPreview = "Buka Kartu Pemutar Layar Kunci Kaca"
@@ -518,11 +496,9 @@ object IndonesianStrings : NoctyStrings {
     override val settingsActivateAllPermissions = "Aktifkan Semua Izin"
     override val settingsPermissionsActiveSuffix = "Izin Aktif"
     override val settingsPermissionCenterTitle = "Pusat Izin Sistem"
-    override val settingsPermissionCenterSubtitle = "Aktifkan 4 izin inti agar Dynamic Island, musik offline, dan pemutaran latar berjalan mulus."
+    override val settingsPermissionCenterSubtitle = "Aktifkan 3 izin inti agar notifikasi media, musik offline, dan pemutaran latar berjalan mulus."
     override val settingsPermNotificationTitle = "Notifikasi & Media"
     override val settingsPermNotificationDesc = "Menampilkan kontrol pemutar di panel notifikasi & layar kunci."
-    override val settingsPermAccessibilityTitle = "Layanan Aksesibilitas (Dynamic Island)"
-    override val settingsPermAccessibilityDesc = "Merender kapsul / notch Dynamic Island & morph notifikasi di atas semua aplikasi."
     override val settingsPermMediaAudioTitle = "Akses Audio Lokal (MediaStore)"
     override val settingsPermMediaAudioDesc = "Memindai file MP3, FLAC, M4A, dan WAV offline di penyimpanan HP."
     override val settingsPermBatteryTitle = "Perlindungan Latar Belakang"
@@ -537,24 +513,6 @@ object IndonesianStrings : NoctyStrings {
     override val profileBgUploadPhoto = "Upload Foto"
     override val profileBgUploadVideo = "Upload Video"
     override val profileBgAnimatedGradient = "Gradiasi Bergerak"
-    override val settingsAccessibilityEnableBtn = "Aktifkan Layanan Aksesibilitas"
-    override val settingsAccessibilityActiveBadge = "Aksesibilitas Aktif"
-    override val settingsIslandModelTitle = "Geometri Dynamic Island"
-    override val settingsIslandModelCapsule = "Pil Klasik"
-    override val settingsIslandModelSpectrum = "Kapsul Spektrum"
-    override val settingsIslandModelMinimal = "Minimalis Compact"
-    override val settingsIslandModelLyrics = "Lirik Mini"
-    override val settingsIslandModelNotch = "Notch Cekung"
-    override val settingsIslandNotifTitle = "Notifikasi & Auto-Revert"
-    override val settingsIslandNotif3s = "3 Detik"
-    override val settingsIslandNotif5s = "5 Detik"
-    override val settingsIslandNotifStay = "Tetap Terlihat"
-    override val settingsIslandMaterialTitle = "Material Kaca Island"
-    override val settingsIslandMaterialOled = "Hitam OLED"
-    override val settingsIslandMaterialGlass = "Liquid Glass Blur"
-    override val settingsIslandCalibrationTitle = "Kalibrasi Posisi Kamera (X)"
-    override val settingsIslandCalibrationReset = "Reset"
-    override val settingsIslandTestNotifBtn = "Uji Morph Notifikasi"
     override val settingsLockStyleTitle = "Gaya Pemutar Layar Kunci"
     override val settingsLockStyleGlass = "Glass Frosted Card"
     override val settingsLockStyleFullArt = "Full-Art Live Notification"
@@ -562,7 +520,7 @@ object IndonesianStrings : NoctyStrings {
     override val settingsShieldDesc = "Buka pengaturan baterai & autostart khusus Xiaomi/HyperOS, Oppo/Realme, Vivo, dan Samsung agar audio tidak putus."
     override val settingsShieldOpenBtn = "Buka Pengaturan Baterai HP"
     override val settingsAboutTitle = "Tentang Nocty"
-    override val settingsAboutDesc = "NOCTY Audio — Pemutar musik kaca cair iOS 26 untuk Android dengan Media3 ExoPlayer, Equalizer DSP, Ambient Soundscape, Dynamic Island Aksesibilitas, dan Nocty Twin."
+    override val settingsAboutDesc = "NOCTY Audio — Pemutar musik kaca cair iOS 26 untuk Android dengan Media3 ExoPlayer, Equalizer DSP, Ambient Soundscape, dan Nocty Twin."
     override val settingsChangelogTitle = "Catatan Pembaruan"
     override val downloadOfflineLabel = "Simpan Offline"
     override val downloadedLabel = "Tersimpan"
@@ -609,7 +567,7 @@ object IndonesianStrings : NoctyStrings {
     override val bgColoredLabel = "Berwarna"
     override val editProfileSectionIdentity = "Identitas & Suasana"
     override val editProfileCropCircleHint = "Otomatis dipotong melingkar untuk avatar NOCTY"
-    override val openIslandSettingsLabel = "Tampilan Notifikasi & Island"
+    override val openIslandSettingsLabel = "Notifikasi & Layar Kunci"
     override val artworkGlassCardLabel = "Kotak Kaca"
     override val artworkFullBleedLabel = "Full Bleed"
     override val loudnessBoostLabel = "Loudness Enhancer"
@@ -619,8 +577,6 @@ object IndonesianStrings : NoctyStrings {
     override val permLaterButton = "Nanti Saja"
     override val permStatusAllowedBadge = "Diizinkan"
     override val permStatusNeededBadge = "Perlu Izin"
-    override val settingsPermOverlayTitle = "Overlay Dynamic Island Melayang"
-    override val settingsPermOverlayDesc = "Menampilkan kapsul Dynamic Island kaca real-time di atas semua aplikasi."
     override val lockScreenSwipeUnlock = "Geser ke atas untuk membuka"
 }
 
@@ -794,9 +750,9 @@ object EnglishStrings : NoctyStrings {
     override val settingsCatAccountSub = "Profile, listening status & Twin privacy"
     override val settingsCatAppearanceSub = "Liquid Glass theme, blur intensity & language"
     override val settingsCatAudioSub = "5-Band Equalizer, Hi-Fi quality & crossfade"
-    override val settingsCatIslandSub = "Auto device detection, overlay & lock screen"
+    override val settingsCatIslandSub = "MediaStyle notification & lock screen player"
     override val settingsCatStorageSub = "MediaStore scanner, cache & app updates"
-    override val settingsSectionIslandLock = "Dynamic Island & Lock Screen"
+    override val settingsSectionIslandLock = "Lock Screen & Media Notification"
     override val settingsSectionStorageUpdates = "Storage & App Updates"
     override val settingsDeviceDetectedLabel = "Detected Device"
     override val settingsLockScreenPreview = "Open Glass Lock Screen Player Card"
@@ -823,11 +779,9 @@ object EnglishStrings : NoctyStrings {
     override val settingsActivateAllPermissions = "Enable All Permissions"
     override val settingsPermissionsActiveSuffix = "Permissions Active"
     override val settingsPermissionCenterTitle = "System Permission Center"
-    override val settingsPermissionCenterSubtitle = "Grant all 4 core permissions for Dynamic Island overlays, offline scanning, and uninterrupted background audio."
+    override val settingsPermissionCenterSubtitle = "Grant all 3 core permissions for media notifications, offline scanning, and uninterrupted background audio."
     override val settingsPermNotificationTitle = "Notifications & Media"
     override val settingsPermNotificationDesc = "Shows playback notification & lock screen media transport."
-    override val settingsPermAccessibilityTitle = "Accessibility Service (Dynamic Island)"
-    override val settingsPermAccessibilityDesc = "Draws Dynamic Island capsule/notch & notification morphing across apps."
     override val settingsPermMediaAudioTitle = "Local Audio Access (MediaStore)"
     override val settingsPermMediaAudioDesc = "Scans offline MP3, FLAC, M4A, and WAV files on your device."
     override val settingsPermBatteryTitle = "Background Battery Protection"
@@ -842,17 +796,6 @@ object EnglishStrings : NoctyStrings {
     override val profileBgUploadPhoto = "Upload Photo"
     override val profileBgUploadVideo = "Upload Video"
     override val profileBgAnimatedGradient = "Animated Gradient"
-    override val settingsAccessibilityEnableBtn = "Enable Accessibility Service"
-    override val settingsAccessibilityActiveBadge = "Accessibility Active"
-    override val settingsIslandModelTitle = "Dynamic Island Geometry"
-    override val settingsIslandModelCapsule = "Classic Pill"
-    override val settingsIslandModelNotch = "Concave Notch"
-    override val settingsIslandMaterialTitle = "Island Surface Material"
-    override val settingsIslandMaterialOled = "OLED Black"
-    override val settingsIslandMaterialGlass = "Liquid Glass Blur"
-    override val settingsIslandCalibrationTitle = "Camera Position Calibration (X)"
-    override val settingsIslandCalibrationReset = "Reset"
-    override val settingsIslandTestNotifBtn = "Test Notification Morph"
     override val settingsLockStyleTitle = "Lock Screen Player Style"
     override val settingsLockStyleGlass = "Glass Frosted Card"
     override val settingsLockStyleFullArt = "Full-Art Live Notification"
@@ -860,7 +803,7 @@ object EnglishStrings : NoctyStrings {
     override val settingsShieldDesc = "Open OEM battery & autostart controls for Xiaomi/HyperOS, Oppo/Realme, Vivo, or Samsung to prevent playback interruption."
     override val settingsShieldOpenBtn = "Open OEM Battery Settings"
     override val settingsAboutTitle = "About Nocty"
-    override val settingsAboutDesc = "NOCTY Audio — iOS 26 Liquid Glass native Android music player with Media3 ExoPlayer, 5-Band DSP, Ambient Mixer, Accessibility Dynamic Island, and Nocty Twin."
+    override val settingsAboutDesc = "NOCTY Audio — iOS 26 Liquid Glass native Android music player with Media3 ExoPlayer, 5-Band DSP, Ambient Mixer, and Nocty Twin."
     override val settingsChangelogTitle = "Release Changelog"
     override val downloadOfflineLabel = "Save Offline"
     override val downloadedLabel = "Offline Ready"
@@ -907,7 +850,7 @@ object EnglishStrings : NoctyStrings {
     override val bgColoredLabel = "Full Color"
     override val editProfileSectionIdentity = "Identity & Mood"
     override val editProfileCropCircleHint = "Automatically circular-cropped for NOCTY avatar"
-    override val openIslandSettingsLabel = "Notification & Island Style"
+    override val openIslandSettingsLabel = "Notification & Lock Style"
     override val artworkGlassCardLabel = "Glass Card"
     override val artworkFullBleedLabel = "Full Bleed"
     override val loudnessBoostLabel = "Loudness Enhancer"
@@ -917,16 +860,7 @@ object EnglishStrings : NoctyStrings {
     override val permLaterButton = "Not Now"
     override val permStatusAllowedBadge = "Allowed"
     override val permStatusNeededBadge = "Needs Permission"
-    override val settingsPermOverlayTitle = "Floating Dynamic Island Overlay"
-    override val settingsPermOverlayDesc = "Shows real-time glass Dynamic Island capsule over other apps."
     override val lockScreenSwipeUnlock = "Swipe up to unlock"
-    override val settingsIslandModelSpectrum = "Spectrum Capsule"
-    override val settingsIslandModelMinimal = "Minimal Compact"
-    override val settingsIslandModelLyrics = "Mini Lyrics"
-    override val settingsIslandNotifTitle = "Notifications & Auto-Revert"
-    override val settingsIslandNotif3s = "3 Seconds"
-    override val settingsIslandNotif5s = "5 Seconds"
-    override val settingsIslandNotifStay = "Stay Visible"
 }
 
 fun stringsFor(language: NoctyLanguage): NoctyStrings =

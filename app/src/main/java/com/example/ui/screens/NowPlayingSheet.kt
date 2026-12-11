@@ -2269,7 +2269,7 @@ fun ControlPanelGlassSheet(
                             Triple(Icons.Rounded.ContentCopy, strings.copyLink, "nocty.app/track") to onCopyTrackLink,
                             Triple(Icons.Rounded.AutoAwesome, strings.vibeShuffle, "Smart queue mix") to onVibeShuffle,
                             Triple(Icons.Rounded.Speed, strings.speedAndPitchLabel, speedStatus) to onCycleSpeedMood,
-                            Triple(Icons.Rounded.NotificationsActive, strings.openIslandSettingsLabel, "Dynamic Island & Lock") to onOpenIslandSettings,
+                            Triple(Icons.Rounded.NotificationsActive, strings.openIslandSettingsLabel, if (isIndo) "Notifikasi & Layar Kunci" else "Media & Lock Screen") to onOpenIslandSettings,
                             Triple(Icons.Rounded.Group, strings.twinTitle, strings.twinSubtitle) to onOpenTwin
                         )
 

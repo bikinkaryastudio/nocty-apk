@@ -31,7 +31,6 @@ import com.example.data.model.Track
 import com.example.data.model.TransitionMode
 import com.example.data.model.UserPlaylist
 import com.example.i18n.NoctyLanguage
-import com.example.system.DeviceCapabilityDetector
 import com.example.ui.theme.NoctyThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -128,10 +127,6 @@ class PreferencesRepository(private val context: Context) {
         val SNITCH_MODE_ENABLED = booleanPreferencesKey("snitch_mode_enabled")
     }
 
-    private val defaultDynamicIslandEnabled: Boolean by lazy {
-        !DeviceCapabilityDetector.detect().hasNativeDynamicIsland
-    }
-
     val settingsFlow: Flow<NoctySettingsState> = context.noctyDataStore.data.map { prefs ->
         val userSetIsland = prefs[Keys.HAS_USER_SET_DYNAMIC_ISLAND] ?: false
         NoctySettingsState(
@@ -155,11 +150,7 @@ class PreferencesRepository(private val context: Context) {
             defaultPitchLock = prefs[Keys.DEFAULT_PITCH_LOCK] ?: true,
             backgroundKeepAlive = prefs[Keys.BACKGROUND_KEEP_ALIVE] ?: true,
             crittersAnimationEnabled = prefs[Keys.CRITTERS_ANIMATION_ENABLED] ?: true,
-            floatingDynamicIslandEnabled = if (userSetIsland) {
-                prefs[Keys.DYNAMIC_ISLAND_OVERLAY] ?: defaultDynamicIslandEnabled
-            } else {
-                defaultDynamicIslandEnabled
-            },
+            floatingDynamicIslandEnabled = false,
             hasUserSetDynamicIsland = userSetIsland,
             dynamicIslandModel = DynamicIslandModel.fromCode(prefs[Keys.DYNAMIC_ISLAND_MODEL]),
             dynamicIslandMaterial = DynamicIslandMaterial.fromCode(prefs[Keys.DYNAMIC_ISLAND_MATERIAL]),
@@ -334,11 +325,7 @@ class PreferencesRepository(private val context: Context) {
                 defaultPitchLock = prefs[Keys.DEFAULT_PITCH_LOCK] ?: true,
                 backgroundKeepAlive = prefs[Keys.BACKGROUND_KEEP_ALIVE] ?: true,
                 crittersAnimationEnabled = prefs[Keys.CRITTERS_ANIMATION_ENABLED] ?: true,
-                floatingDynamicIslandEnabled = if (userSetIsland) {
-                    prefs[Keys.DYNAMIC_ISLAND_OVERLAY] ?: defaultDynamicIslandEnabled
-                } else {
-                    defaultDynamicIslandEnabled
-                },
+                floatingDynamicIslandEnabled = false,
                 hasUserSetDynamicIsland = userSetIsland,
                 dynamicIslandModel = DynamicIslandModel.fromCode(prefs[Keys.DYNAMIC_ISLAND_MODEL]),
                 dynamicIslandMaterial = DynamicIslandMaterial.fromCode(prefs[Keys.DYNAMIC_ISLAND_MATERIAL]),
@@ -389,7 +376,7 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.DEFAULT_PITCH_LOCK] = updated.defaultPitchLock
             prefs[Keys.BACKGROUND_KEEP_ALIVE] = updated.backgroundKeepAlive
             prefs[Keys.CRITTERS_ANIMATION_ENABLED] = updated.crittersAnimationEnabled
-            prefs[Keys.DYNAMIC_ISLAND_OVERLAY] = updated.floatingDynamicIslandEnabled
+            prefs[Keys.DYNAMIC_ISLAND_OVERLAY] = false
             prefs[Keys.HAS_USER_SET_DYNAMIC_ISLAND] = updated.hasUserSetDynamicIsland
             prefs[Keys.DYNAMIC_ISLAND_MODEL] = updated.dynamicIslandModel.code
             prefs[Keys.DYNAMIC_ISLAND_MATERIAL] = updated.dynamicIslandMaterial.code

@@ -838,7 +838,6 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                         onUpdateSettings = viewModel::updateSettings,
                         onApplyPerformancePreset = viewModel::applyPerformancePreset,
                         onSaveBenchmarkResult = viewModel::saveBenchmarkResult,
-                        onSetFloatingDynamicIsland = viewModel::setFloatingDynamicIsland,
                         onTestNotificationMorph = viewModel::triggerNotificationMorphPreview,
                         onCheckForAppUpdates = viewModel::checkForAppUpdates,
                         onSetLanguage = viewModel::setLanguage,

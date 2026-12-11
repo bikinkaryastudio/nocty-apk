@@ -12,20 +12,16 @@ import android.provider.Settings
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.example.data.local.LocalAudioScanner
-import com.example.player.NoctyAccessibilityHelper
 
 data class NoctyPermissionStatus(
     val notificationGranted: Boolean,
     val batteryUnrestricted: Boolean,
-    val overlayGranted: Boolean,
-    val accessibilityGranted: Boolean,
     val audioScanGranted: Boolean,
     val recordAudioGranted: Boolean
 ) {
     val coreGrantedCount: Int
         get() = listOf(
             notificationGranted,
-            overlayGranted,
             audioScanGranted,
             batteryUnrestricted
         ).count { it }
@@ -40,8 +36,6 @@ object PermissionCheckerHelper {
         return NoctyPermissionStatus(
             notificationGranted = isNotificationGranted(context),
             batteryUnrestricted = isBatteryOptimizationIgnored(context),
-            overlayGranted = canDrawOverlays(context),
-            accessibilityGranted = NoctyAccessibilityHelper.isServiceEnabled(context),
             audioScanGranted = LocalAudioScanner.hasAudioScanPermission(context),
             recordAudioGranted = isRecordAudioGranted(context)
         )
@@ -69,12 +63,6 @@ object PermissionCheckerHelper {
         }.getOrDefault(true)
     }
 
-    fun canDrawOverlays(context: Context): Boolean {
-        return runCatching {
-            Settings.canDrawOverlays(context)
-        }.getOrDefault(false)
-    }
-
     fun isRecordAudioGranted(context: Context): Boolean {
         return ContextCompat.checkSelfPermission(
             context,
@@ -97,25 +85,11 @@ object PermissionCheckerHelper {
         }
     }
 
-    fun openOverlayPermissionSettings(context: Context) {
-        val intent = Intent(
-            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-            Uri.parse("package:${context.packageName}")
-        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        runCatching { context.startActivity(intent) }
-    }
-
     fun openAppNotificationSettings(context: Context) {
         val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
             putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        runCatching { context.startActivity(intent) }
-    }
-
-    fun openAccessibilitySettings(context: Context) {
-        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         runCatching { context.startActivity(intent) }
     }
 }

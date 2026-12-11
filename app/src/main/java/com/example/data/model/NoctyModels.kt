@@ -509,7 +509,7 @@ data class NoctySettingsState(
     val defaultPitchLock: Boolean = true,
     val backgroundKeepAlive: Boolean = true,
     val crittersAnimationEnabled: Boolean = true,
-    val floatingDynamicIslandEnabled: Boolean = true,
+    val floatingDynamicIslandEnabled: Boolean = false,
     val hasUserSetDynamicIsland: Boolean = false,
     val dynamicIslandModel: DynamicIslandModel = DynamicIslandModel.CAPSULE,
     val dynamicIslandMaterial: DynamicIslandMaterial = DynamicIslandMaterial.OLED_BLACK,
