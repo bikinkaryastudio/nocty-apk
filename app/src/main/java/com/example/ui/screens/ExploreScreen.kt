@@ -109,6 +109,7 @@ fun ExploreScreen(
     autoFocusTick: Int = 0,
     isRefreshing: Boolean = false,
     onPullToRefresh: () -> Unit = {},
+    hasIntegratedTopHeader: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalNoctyStrings.current
@@ -149,7 +150,7 @@ fun ExploreScreen(
                         "Matched: ${matched.title} — ${matched.artist}"
                     }
                     onRecordShazamMatch(matched)
-                    onPlayTrack(matched, pool)
+                    onPlayTrack(matched, listOf(matched))
                 } else {
                     shazamStatus = if (isIndonesian) "Belum menemukan kecocokan." else "No acoustic match found."
                 }
@@ -191,8 +192,8 @@ fun ExploreScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                    .then(if (hasIntegratedTopHeader) Modifier else Modifier.statusBarsPadding())
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
@@ -398,7 +399,7 @@ fun ExploreScreen(
                             rank = null,
                             isCurrent = track.id == currentTrackId,
                             isPlaying = track.id == currentTrackId && isPlaying,
-                            onPlay = { onPlayTrack(track, searchResults) },
+                            onPlay = { onPlayTrack(track, listOf(track)) },
                             onToggleFavorite = { onToggleFavorite(track) },
                             onOpenArtist = { onOpenArtist(track.artist) }
                         )

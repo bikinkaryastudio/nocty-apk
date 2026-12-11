@@ -20,6 +20,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -36,6 +37,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -297,7 +299,15 @@ fun ProfileScreen(
 
     val profileBgHaze = remember { HazeState() }
 
-    Box(modifier = modifier.fillMaxSize().background(Color.Black)) {
+    BoxWithConstraints(modifier = modifier.fillMaxSize().background(Color.Black)) {
+        val isCompactScreen = maxWidth < 360.dp
+        val isLargeScreen = maxWidth >= 600.dp
+        val outerHorizPad = if (isCompactScreen) 10.dp else 14.dp
+        val sheetHorizPad = if (isCompactScreen) 14.dp else 18.dp
+        val avatarSize = if (isCompactScreen) 74.dp else if (isLargeScreen) 92.dp else 88.dp
+        val sheetTopOffset = if (isCompactScreen) 34.dp else 42.dp
+        val effectiveBottomClearance = maxOf(bottomContentPadding, 128.dp)
+
         // 1. Dynamic Editorial Background (Track Cover, Artist MV, Photo, Video Frame, or Animated Gradient)
         Box(
             modifier = Modifier
@@ -412,16 +422,19 @@ fun ProfileScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .widthIn(max = 640.dp)
+                .align(Alignment.TopCenter)
                 .statusBarsPadding()
                 .padding(top = topOverlayPadding)
                 .verticalScroll(rememberScrollState())
-                .padding(bottom = bottomContentPadding)
+                .navigationBarsPadding()
+                .padding(bottom = effectiveBottomClearance)
         ) {
             // Top Floating Bar: (<) Back | @username | [Edit Profil] + (Gear)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(horizontal = if (isCompactScreen) 12.dp else 16.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -440,19 +453,22 @@ fun ProfileScreen(
 
                 Text(
                     text = "@${profile.username}",
-                    style = MaterialTheme.typography.titleMedium,
+                    style = if (isCompactScreen) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = Color(0xFF0E1118),
                     maxLines = 1,
+                    softWrap = false,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
+                        .weight(1f, fill = false)
+                        .padding(horizontal = 6.dp)
                         .clip(CircleShape)
                         .background(Color.White.copy(alpha = 0.55f))
-                        .padding(horizontal = 12.dp, vertical = 5.dp)
+                        .padding(horizontal = if (isCompactScreen) 10.dp else 12.dp, vertical = 5.dp)
                 )
 
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (isCompactScreen) 6.dp else 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Surface(
@@ -469,7 +485,9 @@ fun ProfileScreen(
                             text = strings.editProfile,
                             style = MaterialTheme.typography.labelLarge,
                             color = Color.White,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = if (isCompactScreen) 10.dp else 14.dp, vertical = 10.dp)
                         )
                     }
 
@@ -494,7 +512,7 @@ fun ProfileScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp)
+                    .padding(horizontal = outerHorizPad)
             ) {
                 val sheetShape = RoundedCornerShape(
                     topStart = 32.dp,
@@ -503,11 +521,11 @@ fun ProfileScreen(
                     bottomEnd = 20.dp
                 )
 
-                // Main Frosted Dark Glass Sheet starting 42.dp below avatar top
+                // Main Frosted Dark Glass Sheet starting below avatar top
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 42.dp)
+                        .padding(top = sheetTopOffset)
                         .clip(sheetShape)
                         .hazeEffect(
                             state = profileBgHaze,
@@ -531,7 +549,7 @@ fun ProfileScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 18.dp, vertical = 12.dp)
+                            .padding(horizontal = sheetHorizPad, vertical = 12.dp)
                     ) {
                         // Centered Sheet Drag Handle
                         Box(
@@ -543,30 +561,43 @@ fun ProfileScreen(
                                 .background(Color.White.copy(alpha = 0.38f))
                         )
 
-                        Spacer(modifier = Modifier.height(44.dp))
+                        Spacer(modifier = Modifier.height(if (isCompactScreen) 38.dp else 44.dp))
 
-                        // Display Name + @username on left | Star & Chat Circle Buttons on right
+                        // Display Name + @username + Listener/Aura pills on left | Star & Chat Circle Buttons on right
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.Top
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
                                 IosEmojiText(
                                     text = profile.displayName.replace("\n", " "),
-                                    style = MaterialTheme.typography.displayMedium,
+                                    style = if (isCompactScreen) {
+                                        MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold)
+                                    } else {
+                                        MaterialTheme.typography.displayMedium
+                                    },
                                     color = Color.White,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                FlowRow(
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    itemVerticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
                                         text = "@${profile.username}",
                                         style = MaterialTheme.typography.bodyMedium,
-                                        color = Color.White.copy(alpha = 0.62f)
+                                        color = Color.White.copy(alpha = 0.62f),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     Surface(
                                         shape = CircleShape,
@@ -594,7 +625,10 @@ fun ProfileScreen(
                                                     fontSize = TextUnit(10.5f, TextUnitType.Sp),
                                                     fontWeight = FontWeight.Bold
                                                 ),
-                                                color = Color.White
+                                                color = Color.White,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         }
                                     }
@@ -615,6 +649,7 @@ fun ProfileScreen(
                                             ),
                                             color = Color.White,
                                             maxLines = 1,
+                                            softWrap = false,
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                         )
@@ -840,12 +875,12 @@ fun ProfileScreen(
                 // Overlapping Circular Avatar with Sonic Tier Progress Ring
                 SonicTierAvatarRing(
                     tier = currentTier,
-                    size = 88.dp,
+                    size = avatarSize,
                     ringWidth = 3.5.dp,
                     onClick = onOpenEditProfile,
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(start = 16.dp)
+                        .padding(start = if (isCompactScreen) 12.dp else 16.dp)
                         .shadow(16.dp, CircleShape)
                         .testTag("profile_avatar_overlapping")
                 ) {
@@ -876,7 +911,7 @@ fun ProfileScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
+                    .padding(horizontal = if (isCompactScreen) 10.dp else 16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 ServiceConnectionPairCards(

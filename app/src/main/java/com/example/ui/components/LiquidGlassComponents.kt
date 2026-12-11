@@ -47,6 +47,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.FastForward
@@ -56,6 +57,7 @@ import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -113,9 +115,12 @@ import coil3.compose.AsyncImage
 import com.example.R
 import com.example.data.model.DynamicIslandMaterial
 import com.example.data.model.DynamicIslandModel
+import com.example.data.model.DynamicIslandRoastReaction
 import com.example.data.model.NoctyTab
+import com.example.data.model.SmartMoodContextState
 import com.example.data.model.Track
 import com.example.i18n.LocalNoctyStrings
+import com.example.i18n.NoctyLanguage
 import com.example.player.NoctyIncomingNotification
 import com.example.ui.theme.NoctyPalette
 import com.example.ui.theme.NoctyTheme
@@ -439,6 +444,309 @@ class ConcaveNotchShape(
             close()
         }
         return Outline.Generic(path)
+    }
+}
+
+/**
+ * Integrated Apple Liquid Glass Top Header Bar:
+ * - Left: Bold "NOCTY" wordmark (18.sp ExtraBold White)
+ * - Center: Thin frosted glass live status pill (green dot, 24.dp album art, audio bars, "1:10 • title — artist" or Roast)
+ * - Right: Quick Search & Notifications actions
+ */
+@Composable
+fun NoctyInAppTopHeaderBar(
+    activeTrack: Track?,
+    fallbackTrack: Track?,
+    isPlaying: Boolean,
+    positionMs: Long,
+    moodState: SmartMoodContextState = SmartMoodContextState(),
+    roastReaction: DynamicIslandRoastReaction? = null,
+    incomingNotification: NoctyIncomingNotification? = null,
+    unreadNotificationsCount: Int = 0,
+    onTapStatusPill: () -> Unit,
+    onTapMoodPill: () -> Unit = {},
+    onTapRoast: (DynamicIslandRoastReaction) -> Unit,
+    onSearchClick: () -> Unit,
+    onNotificationsClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isIndo = LocalNoctyStrings.current.language == NoctyLanguage.INDONESIAN
+    val hazeState = LocalBackgroundHazeState.current
+    val perfFlags = NoctyTheme.performanceFlags
+    val haptics = LocalHapticFeedback.current
+    val hapticsEnabled = NoctyTheme.hapticsEnabled
+
+    val displayTrack = activeTrack ?: fallbackTrack
+    val totalSec = (positionMs / 1000L).coerceAtLeast(0L)
+    val timeLabel = remember(totalSec, activeTrack?.id) {
+        if (activeTrack == null) "" else "${totalSec / 60L}:${(totalSec % 60L).toString().padStart(2, '0')}"
+    }
+
+    val statusDotColor by animateColorAsState(
+        targetValue = when {
+            roastReaction != null -> Color(0xFFFF5E7E)
+            incomingNotification != null -> Color(0xFF40C8FF)
+            isPlaying -> Color(0xFF34C759)
+            displayTrack != null -> Color(0xFFFFB84D)
+            else -> Color.White.copy(alpha = 0.45f)
+        },
+        label = "headerStatusDot"
+    )
+
+    val pillText = remember(
+        roastReaction?.id,
+        incomingNotification?.id,
+        displayTrack?.id,
+        timeLabel,
+        isIndo
+    ) {
+        when {
+            roastReaction != null ->
+                "${roastReaction.emoji} ${if (isIndo) roastReaction.shortLineId else roastReaction.shortLineEn}"
+            incomingNotification != null ->
+                "${incomingNotification.sender}: ${incomingNotification.message}"
+            displayTrack != null && timeLabel.isNotBlank() ->
+                "$timeLabel • ${displayTrack.title} — ${displayTrack.artist}"
+            displayTrack != null ->
+                "${displayTrack.title} — ${displayTrack.artist}"
+            else -> "NOCTY • Hi-Fi"
+        }
+    }
+
+    val headerBackdropModifier = if (hazeState != null && perfFlags.hazeGlass) {
+        Modifier.hazeEffect(
+            state = hazeState,
+            style = HazeStyle(
+                backgroundColor = Color(0x88101218),
+                tint = HazeTint(Color(0x88101218)),
+                blurRadius = 22.dp,
+                noiseFactor = 0.02f
+            )
+        )
+    } else {
+        Modifier.background(Color(0xB8101218))
+    }
+
+    val pillShape = RoundedCornerShape(50.dp)
+    val pillGlassModifier = if (hazeState != null && perfFlags.hazeGlass) {
+        Modifier.hazeEffect(
+            state = hazeState,
+            style = HazeStyle(
+                backgroundColor = Color(0x52FFFFFF),
+                tint = HazeTint(Color(0x281B1E28)),
+                blurRadius = 18.dp,
+                noiseFactor = 0.02f
+            )
+        )
+    } else {
+        Modifier.background(Color.White.copy(alpha = 0.09f))
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .then(headerBackdropModifier)
+            .statusBarsPadding()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Left: Bold NOCTY Wordmark
+            Text(
+                text = "NOCTY",
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = (-0.5).sp
+                ),
+                color = Color.White,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.testTag("top_header_wordmark")
+            )
+
+            // Center: Apple Liquid Glass Live Status Pill
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 2.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(38.dp)
+                        .clip(pillShape)
+                        .then(pillGlassModifier)
+                        .border(
+                            width = 0.5.dp,
+                            color = if (roastReaction != null) {
+                                Color(0xFFFF5E7E).copy(alpha = 0.55f)
+                            } else {
+                                Color.White.copy(alpha = 0.25f)
+                            },
+                            shape = pillShape
+                        )
+                        .clickable {
+                            if (hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            if (roastReaction != null) {
+                                onTapRoast(roastReaction)
+                            } else {
+                                onTapStatusPill()
+                            }
+                        }
+                        .padding(horizontal = 9.dp)
+                        .testTag("top_header_live_status_pill"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(statusDotColor)
+                    )
+
+                    NoctyCoverArt(
+                        coverUrl = displayTrack?.coverUrl,
+                        contentDescription = displayTrack?.title ?: "NOCTY",
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                    )
+
+                    if (displayTrack != null) {
+                        AnimatedAudioWaveform(
+                            isPlaying = isPlaying,
+                            barColor = if (isPlaying) Color(0xFF34C759) else Color.White.copy(alpha = 0.55f),
+                            modifier = Modifier
+                                .width(13.dp)
+                                .height(13.dp)
+                        )
+                    }
+
+                    Text(
+                        text = pillText,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    val compactMoodLabel = if (isIndo) moodState.shortLabelId else moodState.shortLabelEn
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(
+                                if (moodState.isLockedManually) {
+                                    NoctyPalette.CyanPrism.copy(alpha = 0.24f)
+                                } else {
+                                    Color.White.copy(alpha = 0.14f)
+                                }
+                            )
+                            .border(
+                                width = 0.5.dp,
+                                color = if (moodState.isLockedManually) {
+                                    NoctyPalette.CyanPrism.copy(alpha = 0.65f)
+                                } else {
+                                    Color.White.copy(alpha = 0.24f)
+                                },
+                                shape = CircleShape
+                            )
+                            .clickable {
+                                if (hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onTapMoodPill()
+                            }
+                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                            .testTag("top_header_mood_chip"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = compactMoodLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = Color.White,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+
+            // Right: Two crisp white quick action buttons (Search & Notifications)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .minimumInteractiveComponentSize()
+                        .clip(CircleShape)
+                        .clickable {
+                            if (hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSearchClick()
+                        }
+                        .testTag("top_header_search_btn"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = if (isIndo) "Cari" else "Search",
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .minimumInteractiveComponentSize()
+                        .clip(CircleShape)
+                        .clickable {
+                            if (hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onNotificationsClick()
+                        }
+                        .testTag("top_header_notifications_btn"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.NotificationsNone,
+                        contentDescription = if (isIndo) "Notifikasi" else "Notifications",
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    if (unreadNotificationsCount > 0 || roastReaction != null) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 7.dp, end = 7.dp)
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFFF3B5C))
+                        )
+                    }
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(0.5.dp)
+                .background(Color.White.copy(alpha = 0.08f))
+        )
     }
 }
 

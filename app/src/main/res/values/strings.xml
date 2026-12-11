@@ -9,4 +9,8 @@
     <string name="shortcut_recap_long">Buka Nocty Recap</string>
     <string name="shortcut_latest_playlist_short">Latest Playlist</string>
     <string name="shortcut_latest_playlist_long">Putar Latest Playlist</string>
+    <string name="spotify_connect_title">Sambungkan Spotify</string>
+    <string name="spotify_web_sync_subtitle">Masuk ke akun Spotify untuk menyinkronkan profil, Lagu yang Disukai, dan seluruh playlist ke NOCTY secara otomatis.</string>
+    <string name="export_playlist_title">Ekspor Playlist</string>
+    <string name="import_nocty_backup_json">Impor Backup NOCTY (.json)</string>
 </resources>

@@ -315,7 +315,9 @@ data class ImportedTrackStub(
     val artist: String,
     val album: String = "",
     val coverUrl: String? = null,
-    val durationMs: Long = 200_000L
+    val durationMs: Long = 200_000L,
+    val spotifyId: String? = null,
+    val videoId: String? = null
 )
 
 @Serializable
@@ -327,7 +329,9 @@ data class ServicePlaylist(
     val coverUrl: String? = null,
     val trackStubs: List<ImportedTrackStub> = emptyList(),
     val matchedTracks: List<Track> = emptyList(),
-    val isLikedCollection: Boolean = false
+    val isLikedCollection: Boolean = false,
+    val totalTrackCount: Int = 0,
+    val sourceUrl: String? = null
 )
 
 data class ServiceConnectionState(
@@ -345,7 +349,8 @@ data class PlaylistImportProgress(
     val totalCount: Int = 0,
     val previewTracks: List<Track> = emptyList(),
     val errorMessage: String? = null,
-    val sourceService: ConnectedMusicService? = null
+    val sourceService: ConnectedMusicService? = null,
+    val statusMessage: String = ""
 )
 
 @Serializable
@@ -792,3 +797,53 @@ data class SupabasePlaybackHistoryDto(
     @SerialName("duration_listened_ms") val durationListenedMs: Long = 0L,
     @SerialName("played_at_ms") val playedAtMs: Long
 )
+
+enum class ManualMoodOverride(
+    val code: String,
+    val labelId: String,
+    val labelEn: String,
+    val emoji: String
+) {
+    AUTO("auto", "Otomatis", "Auto", "✨"),
+    FOCUS("focus", "Fokus", "Focus", "💼"),
+    MELANCHOLIC("galau", "Galau", "Melancholic", "🌧️"),
+    ENERGETIC("semangat", "Semangat", "Energetic", "⚡"),
+    CHILL("santai", "Santai", "Chill", "🎧");
+
+    companion object {
+        fun fromCode(code: String?): ManualMoodOverride =
+            entries.firstOrNull { it.code == code } ?: AUTO
+    }
+}
+
+enum class DetectedActivityType {
+    OFFICE_FOCUS,
+    COMMUTE_WORKOUT,
+    LATE_NIGHT_REST,
+    DAILY_CHILL
+}
+
+enum class DetectedEmotionType {
+    FOCUSED,
+    MELANCHOLIC,
+    RESTLESS_NEED_REFRESH,
+    ENERGETIC_HAPPY,
+    CALM
+}
+
+data class SmartMoodContextState(
+    val overrideMode: ManualMoodOverride = ManualMoodOverride.AUTO,
+    val activityType: DetectedActivityType = DetectedActivityType.DAILY_CHILL,
+    val emotionType: DetectedEmotionType = DetectedEmotionType.CALM,
+    val emoji: String = "🎧",
+    val displayBadgeId: String = "🎧 Santai Harian",
+    val displayBadgeEn: String = "🎧 Daily Chill",
+    val shortLabelId: String = "🎧 Santai",
+    val shortLabelEn: String = "🎧 Chill",
+    val reasonId: String = "Menyesuaikan vibe musik secara otomatis",
+    val reasonEn: String = "Automatically adapting to your listening vibe",
+    val subgenreHints: List<String> = listOf("indie pop", "chill groove", "acoustic pop"),
+    val isLockedManually: Boolean = false,
+    val isRefreshingQueue: Boolean = false
+)
+

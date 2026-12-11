@@ -42,68 +42,11 @@ class MusicPlaylistImporter(
     }
 
     private fun fetchSpotifySessionPlaylists(cookieHeader: String): List<ServicePlaylist> {
-        val playlists = mutableListOf<ServicePlaylist>()
-        runCatching {
-            val tokenReq = Request.Builder()
-                .url("https://open.spotify.com/get_access_token?reason=transport&productType=web_player")
-                .header("Cookie", cookieHeader)
-                .header("User-Agent", DESKTOP_UA)
-                .build()
-            NoctyHttp.client.newCall(tokenReq).execute().use { resp ->
-                if (!resp.isSuccessful) return@use
-                val body = resp.body?.string().orEmpty()
-                val obj = NoctyHttp.json.parseToJsonElement(body).jsonObject
-                val token = obj["accessToken"]?.jsonPrimitive?.content.orEmpty()
-                if (token.isNotBlank()) {
-                    // 1. Lagu yang disukai (/v1/me/tracks)
-                    val likedStubs = fetchSpotifyTracksPage("https://api.spotify.com/v1/me/tracks?limit=35", token)
-                    playlists.add(
-                        ServicePlaylist(
-                            id = "spotify_liked_songs",
-                            serviceCode = ConnectedMusicService.SPOTIFY.code,
-                            name = "Lagu yang disukai",
-                            subtitle = "${likedStubs.size} lagu tersimpan",
-                            coverUrl = likedStubs.firstOrNull()?.coverUrl,
-                            trackStubs = likedStubs,
-                            isLikedCollection = true
-                        )
-                    )
-                    // 2. User playlists (/v1/me/playlists)
-                    val plReq = Request.Builder()
-                        .url("https://api.spotify.com/v1/me/playlists?limit=20")
-                        .header("Authorization", "Bearer $token")
-                        .header("User-Agent", DESKTOP_UA)
-                        .build()
-                    NoctyHttp.client.newCall(plReq).execute().use { plResp ->
-                        if (!plResp.isSuccessful) return@use
-                        val plRoot = NoctyHttp.json.parseToJsonElement(plResp.body?.string().orEmpty()).jsonObject
-                        val items = plRoot["items"]?.jsonArray.orEmpty()
-                        items.forEach { el ->
-                            val plObj = el.jsonObject
-                            val id = plObj["id"]?.jsonPrimitive?.content ?: return@forEach
-                            val name = plObj["name"]?.jsonPrimitive?.content ?: "Playlist Spotify"
-                            val total = plObj["tracks"]?.jsonObject?.get("total")?.jsonPrimitive?.content?.toIntOrNull() ?: 0
-                            val cover = plObj["images"]?.jsonArray?.firstOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.content
-                            val href = plObj["tracks"]?.jsonObject?.get("href")?.jsonPrimitive?.content
-                            val stubs = if (!href.isNullOrBlank()) {
-                                fetchSpotifyTracksPage("$href?limit=30", token)
-                            } else emptyList()
-                            playlists.add(
-                                ServicePlaylist(
-                                    id = "spotify_$id",
-                                    serviceCode = ConnectedMusicService.SPOTIFY.code,
-                                    name = name,
-                                    subtitle = "${stubs.size.takeIf { it > 0 } ?: total} lagu • Spotify",
-                                    coverUrl = cover ?: stubs.firstOrNull()?.coverUrl,
-                                    trackStubs = stubs
-                                )
-                            )
-                        }
-                    }
-                }
-            }
-        }
-        return playlists.ifEmpty { defaultConnectedPlaylists(ConnectedMusicService.SPOTIFY) }
+        val manager = SpotifyImportManager()
+        val fetched = kotlinx.coroutines.runBlocking {
+            manager.fetchConnectedAccountLibrary(cookieHeader)
+        }.getOrNull()?.playlists.orEmpty()
+        return fetched.ifEmpty { defaultConnectedPlaylists(ConnectedMusicService.SPOTIFY) }
     }
 
     private fun fetchSpotifyTracksPage(url: String, bearerToken: String): List<ImportedTrackStub> {
@@ -414,7 +357,7 @@ class MusicPlaylistImporter(
         return ParsedExternalPlaylist(
             title = title.removeSuffix(" - YouTube Music").removeSuffix(" - YouTube").trim().ifBlank { "Playlist YouTube Music" },
             sourceService = ConnectedMusicService.YOUTUBE_MUSIC,
-            stubs = stubs.take(60)
+            stubs = stubs
         )
     }
 
@@ -467,6 +410,7 @@ class MusicPlaylistImporter(
                     val rawChannel = extractText(videoRenderer["shortBylineText"])
                         ?: extractText(videoRenderer["longBylineText"])
                         ?: ""
+                    val vid = videoRenderer["videoId"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
                     val cleaned = cleanMusicTitleAndArtist(rawTitle, rawChannel)
                     if (cleaned.first.isNotBlank()) {
                         val thumb = videoRenderer["thumbnail"]?.jsonObject
@@ -476,7 +420,8 @@ class MusicPlaylistImporter(
                             ImportedTrackStub(
                                 title = cleaned.first,
                                 artist = cleaned.second,
-                                coverUrl = thumb
+                                coverUrl = thumb,
+                                videoId = vid
                             )
                         )
                     }
@@ -491,6 +436,8 @@ class MusicPlaylistImporter(
                     val col1 = (flexCols?.getOrNull(1) as? JsonObject)
                         ?.get("musicResponsiveListItemFlexColumnRenderer")?.jsonObject
                         ?.get("text")
+                    val vid = ytmRow["playlistItemData"]?.jsonObject
+                        ?.get("videoId")?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
                     val songTitle = extractText(col0).orEmpty().trim()
                     val rawMeta = extractText(col1).orEmpty()
                     val artistGuess = rawMeta.split("•").firstOrNull()?.trim().orEmpty()
@@ -504,7 +451,8 @@ class MusicPlaylistImporter(
                             ImportedTrackStub(
                                 title = songTitle,
                                 artist = artistGuess.ifBlank { "YouTube Music" },
-                                coverUrl = thumb
+                                coverUrl = thumb,
+                                videoId = vid
                             )
                         )
                     }
@@ -626,12 +574,34 @@ class MusicPlaylistImporter(
         return runCatching { URLDecoder.decode(cleaned, "UTF-8") }.getOrDefault(cleaned)
     }
 
+    fun stubsToDirectTracks(stubs: List<ImportedTrackStub>, moodTag: String = "Imported"): List<Track> {
+        return stubs.mapIndexed { idx, stub ->
+            Track(
+                id = stub.spotifyId?.let { "sp_$it" }
+                    ?: stub.videoId?.let { "yt_$it" }
+                    ?: "imp_${idx}_${(stub.title + stub.artist).hashCode().toUInt()}",
+                title = stub.title,
+                artist = stub.artist,
+                album = stub.album.ifBlank { stub.artist },
+                coverUrl = stub.coverUrl,
+                videoId = stub.videoId,
+                durationMs = stub.durationMs,
+                moodTag = moodTag
+            )
+        }
+    }
+
     suspend fun matchStubsInCatalog(
         stubs: List<ImportedTrackStub>,
         onProgress: (matchedCount: Int, totalCount: Int, accumulated: List<Track>) -> Unit
     ): List<Track> = withContext(Dispatchers.IO) {
         val total = stubs.size
         if (total == 0) return@withContext emptyList()
+        if (total > 35 || stubs.count { !it.videoId.isNullOrBlank() || !it.spotifyId.isNullOrBlank() } > total / 2) {
+            val direct = stubsToDirectTracks(stubs)
+            onProgress(direct.size, total, direct)
+            return@withContext direct
+        }
         val semaphore = Semaphore(4)
         val results = MutableList<Track?>(total) { null }
         var completed = 0
@@ -640,6 +610,18 @@ class MusicPlaylistImporter(
             stubs.mapIndexed { idx, stub ->
                 async {
                     val matched = semaphore.withPermit {
+                        if (!stub.videoId.isNullOrBlank()) {
+                            return@withPermit Track(
+                                id = "yt_${stub.videoId}",
+                                title = stub.title,
+                                artist = stub.artist,
+                                album = stub.album.ifBlank { stub.artist },
+                                coverUrl = stub.coverUrl,
+                                videoId = stub.videoId,
+                                durationMs = stub.durationMs,
+                                moodTag = "YouTube Music"
+                            )
+                        }
                         val query = "${stub.title} ${stub.artist}".trim()
                         val candidates = runCatching {
                             musicCatalogApi.searchDualMarket(query, limitPerMarket = 4)

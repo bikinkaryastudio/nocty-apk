@@ -146,6 +146,7 @@ fun NoctyTwinScreen(
     snitchModeEnabled: Boolean = true,
     onToggleSnitchMode: (Boolean) -> Unit = {},
     onPlayTrack: (Track, List<Track>) -> Unit = { _, _ -> },
+    hasIntegratedTopHeader: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalNoctyStrings.current
@@ -163,7 +164,8 @@ fun NoctyTwinScreen(
                 onCreateRoom = onCreateRoom,
                 onJoinRoom = onJoinRoom,
                 onRefreshPublicRooms = onRefreshPublicRooms,
-                onUpdateServerUrl = onUpdateServerUrl
+                onUpdateServerUrl = onUpdateServerUrl,
+                hasIntegratedTopHeader = hasIntegratedTopHeader
             )
         } else {
             TwinActiveRoomContent(
@@ -184,7 +186,8 @@ fun NoctyTwinScreen(
                 onApproveQueue = onApproveQueue,
                 onRejectQueue = onRejectQueue,
                 onUpdatePresence = onUpdatePresence,
-                onPlayTrack = onPlayTrack
+                onPlayTrack = onPlayTrack,
+                hasIntegratedTopHeader = hasIntegratedTopHeader
             )
         }
 
@@ -211,7 +214,8 @@ private fun TwinLobbyContent(
     onCreateRoom: (String, String, Boolean) -> Unit,
     onJoinRoom: (String, String) -> Unit,
     onRefreshPublicRooms: () -> Unit,
-    onUpdateServerUrl: (String) -> Unit
+    onUpdateServerUrl: (String) -> Unit,
+    hasIntegratedTopHeader: Boolean = false
 ) {
     val strings = LocalNoctyStrings.current
     val colors = NoctyTheme.colors
@@ -225,7 +229,7 @@ private fun TwinLobbyContent(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .statusBarsPadding(),
+            .then(if (hasIntegratedTopHeader) Modifier else Modifier.statusBarsPadding()),
         contentPadding = PaddingValues(
             start = 20.dp,
             end = 20.dp,
@@ -453,7 +457,8 @@ private fun TwinActiveRoomContent(
     onApproveQueue: (String) -> Unit,
     onRejectQueue: (String) -> Unit,
     onUpdatePresence: (TwinPresenceStatus) -> Unit,
-    onPlayTrack: (Track, List<Track>) -> Unit
+    onPlayTrack: (Track, List<Track>) -> Unit,
+    hasIntegratedTopHeader: Boolean = false
 ) {
     val strings = LocalNoctyStrings.current
     val colors = NoctyTheme.colors
@@ -466,7 +471,7 @@ private fun TwinActiveRoomContent(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .statusBarsPadding(),
+            .then(if (hasIntegratedTopHeader) Modifier else Modifier.statusBarsPadding()),
         contentPadding = PaddingValues(
             start = 20.dp,
             end = 20.dp,

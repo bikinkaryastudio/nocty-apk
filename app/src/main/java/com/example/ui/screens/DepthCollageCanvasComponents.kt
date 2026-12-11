@@ -31,11 +31,13 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeDown
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
-import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.MovieCreation
 import androidx.compose.material.icons.rounded.MusicNote
@@ -91,24 +93,67 @@ internal fun InteractiveTiltedMusicCard(
     onDragDelta: (deltaNormX: Float, deltaNormY: Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    IosControlMusicCard(
+        slot = slot,
+        index = index,
+        preset = preset,
+        coverBitmap = coverBitmap,
+        lyrics = lyrics,
+        cardWidth = cardWidth,
+        canvasWidthPx = canvasWidthPx,
+        canvasHeightPx = canvasHeightPx,
+        isSelected = isSelected,
+        onTap = onTap,
+        onDragDelta = onDragDelta,
+        modifier = modifier
+    )
+}
+
+@Composable
+internal fun IosControlMusicCard(
+    slot: CollageCardSlot,
+    index: Int,
+    preset: DepthCollagePreset,
+    coverBitmap: Bitmap?,
+    lyrics: List<String>,
+    cardWidth: Dp,
+    canvasWidthPx: Float,
+    canvasHeightPx: Float,
+    isSelected: Boolean,
+    onTap: () -> Unit,
+    onDragDelta: (deltaNormX: Float, deltaNormY: Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
     val density = LocalDensity.current
     val cardHeight = if (preset == DepthCollagePreset.CAPCUT_LYRIC && index == 0) {
-        cardWidth * 1.52f
+        cardWidth * 1.54f
     } else {
-        cardWidth * 1.44f
+        cardWidth * 1.48f
     }
-    val cornerRadius = cardWidth * 0.095f
-    val pad = cardWidth * 0.075f
+    val cornerRadius = (cardWidth * 0.145f).coerceIn(18.dp, 28.dp)
+    val artCornerRadius = (cardWidth * 0.10f).coerceIn(11.dp, 18.dp)
+    val pad = cardWidth * 0.082f
     val cardBg = when (preset) {
-        DepthCollagePreset.AURALYS_4CARD -> Color(0xD81B2028)
-        DepthCollagePreset.APPLE_WARM -> blendCardTint(slot.track.accentColor, Color(0xD81E1A16), 0.34f)
-        DepthCollagePreset.CAPCUT_LYRIC -> Color(0xDC1C1917)
-        DepthCollagePreset.MINIMAL_SILVER -> Color(0xD8484D56)
+        DepthCollagePreset.AURALYS_4CARD -> blendCardTint(slot.track.accentColor, Color(0xE31E1E22), 0.18f)
+        DepthCollagePreset.APPLE_WARM -> blendCardTint(slot.track.accentColor, Color(0xE61E1E22), 0.34f)
+        DepthCollagePreset.CAPCUT_LYRIC -> Color(0xE31E1E22)
+        DepthCollagePreset.MINIMAL_SILVER -> Color(0xDC3E424B)
     }
     val borderColor = when {
         isSelected -> NoctyPalette.CyanPrism
-        preset == DepthCollagePreset.MINIMAL_SILVER -> Color.White.copy(alpha = 0.48f)
-        else -> Color.White.copy(alpha = 0.28f)
+        preset == DepthCollagePreset.MINIMAL_SILVER -> Color.White.copy(alpha = 0.45f)
+        else -> Color.White.copy(alpha = 0.26f)
+    }
+    val sourceLabel = when (preset) {
+        DepthCollagePreset.APPLE_WARM -> if (index % 2 == 0) "iPhone" else "Pro3"
+        DepthCollagePreset.AURALYS_4CARD -> when (index) {
+            0 -> "iPhone"
+            1 -> "Pro3"
+            2 -> "iPhone"
+            else -> "Nocty Audio"
+        }
+        DepthCollagePreset.CAPCUT_LYRIC -> if (index % 2 == 0) "iPhone" else "Nocty Audio"
+        DepthCollagePreset.MINIMAL_SILVER -> "Nocty Audio"
     }
 
     Box(
@@ -117,18 +162,18 @@ internal fun InteractiveTiltedMusicCard(
             .height(cardHeight)
             .graphicsLayer {
                 rotationZ = slot.rotZ
-                rotationY = slot.rotY * 0.72f
-                cameraDistance = 14f * density.density
+                rotationY = slot.rotY
+                cameraDistance = 12f * density.density
             }
             .shadow(
-                elevation = 10.dp,
+                elevation = 16.dp,
                 shape = RoundedCornerShape(cornerRadius),
-                ambientColor = Color.Black.copy(alpha = 0.55f),
-                spotColor = Color.Black.copy(alpha = 0.55f)
+                ambientColor = Color.Black.copy(alpha = 0.62f),
+                spotColor = Color.Black.copy(alpha = 0.62f)
             )
             .clip(RoundedCornerShape(cornerRadius))
             .background(cardBg)
-            .border(if (isSelected) 1.5.dp else 0.8.dp, borderColor, RoundedCornerShape(cornerRadius))
+            .border(if (isSelected) 1.5.dp else 1.dp, borderColor, RoundedCornerShape(cornerRadius))
             .pointerInput(slot.id, canvasWidthPx, canvasHeightPx) {
                 detectDragGestures { change, dragAmount ->
                     change.consume()
@@ -155,13 +200,13 @@ internal fun InteractiveTiltedMusicCard(
                         coverBitmap = coverBitmap,
                         track = slot.track,
                         modifier = Modifier
-                            .size(cardWidth * 0.16f)
-                            .clip(RoundedCornerShape(4.dp))
+                            .size(cardWidth * 0.18f)
+                            .clip(RoundedCornerShape((cardWidth * 0.04f).coerceIn(4.dp, 8.dp)))
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = slot.track.title,
-                            fontSize = (cardWidth.value * 0.056f).coerceIn(7f, 11f).sp,
+                            fontSize = (cardWidth.value * 0.068f).coerceIn(7.5f, 12.5f).sp,
                             fontWeight = FontWeight.Bold,
                             color = Color.White,
                             maxLines = 1,
@@ -169,8 +214,8 @@ internal fun InteractiveTiltedMusicCard(
                         )
                         Text(
                             text = slot.track.artist,
-                            fontSize = (cardWidth.value * 0.044f).coerceIn(6f, 9f).sp,
-                            color = Color.White.copy(alpha = 0.72f),
+                            fontSize = (cardWidth.value * 0.054f).coerceIn(6.5f, 10f).sp,
+                            color = Color.White.copy(alpha = 0.68f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -180,9 +225,9 @@ internal fun InteractiveTiltedMusicCard(
                 lyrics.take(4).forEachIndexed { lineIdx, line ->
                     Text(
                         text = line,
-                        fontSize = (cardWidth.value * 0.064f).coerceIn(8f, 12f).sp,
+                        fontSize = (cardWidth.value * 0.068f).coerceIn(8f, 12.5f).sp,
                         fontWeight = if (lineIdx == 1) FontWeight.Bold else FontWeight.Medium,
-                        lineHeight = (cardWidth.value * 0.078f).coerceIn(10f, 14f).sp,
+                        lineHeight = (cardWidth.value * 0.082f).coerceIn(10f, 14.5f).sp,
                         color = if (lineIdx == 1) Color.White else Color.White.copy(alpha = 0.45f),
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
@@ -196,114 +241,152 @@ internal fun InteractiveTiltedMusicCard(
                     .padding(pad),
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
+                // Top: Sharp album artwork (18.dp-proportioned rounded corners)
                 CardAlbumArtwork(
                     coverBitmap = coverBitmap,
                     track = slot.track,
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(1f)
-                        .clip(RoundedCornerShape(cardWidth * 0.055f))
+                        .clip(RoundedCornerShape(artCornerRadius))
                 )
 
+                // Middle: Source/Device label + Bold Title + Dimmed Artist + Waveform/AirPlay icon
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = if (preset == DepthCollagePreset.APPLE_WARM) "iPhone" else "~ NOCTY",
-                        fontSize = (cardWidth.value * 0.042f).coerceIn(5.5f, 8.5f).sp,
-                        color = Color.White.copy(alpha = 0.68f),
-                        maxLines = 1
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.FavoriteBorder,
-                        contentDescription = null,
-                        tint = Color.White.copy(alpha = 0.72f),
-                        modifier = Modifier.size((cardWidth.value * 0.075f).coerceIn(7f, 12f).dp)
-                    )
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 4.dp)
+                    ) {
+                        Text(
+                            text = sourceLabel,
+                            fontSize = (cardWidth.value * 0.050f).coerceIn(6f, 9.5f).sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Color.White.copy(alpha = 0.56f),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = slot.track.title,
+                            fontSize = (cardWidth.value * 0.072f).coerceIn(8f, 13.5f).sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = slot.track.artist,
+                            fontSize = (cardWidth.value * 0.058f).coerceIn(6.5f, 11f).sp,
+                            color = Color.White.copy(alpha = 0.65f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size((cardWidth.value * 0.14f).coerceIn(14f, 22f).dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.GraphicEq,
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.90f),
+                            modifier = Modifier.size((cardWidth.value * 0.09f).coerceIn(9f, 14f).dp)
+                        )
+                    }
                 }
 
-                Column {
-                    Text(
-                        text = slot.track.title,
-                        fontSize = (cardWidth.value * 0.062f).coerceIn(7.5f, 11.5f).sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = slot.track.artist,
-                        fontSize = (cardWidth.value * 0.048f).coerceIn(6f, 9.5f).sp,
-                        color = Color.White.copy(alpha = 0.72f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                // Scrubber bar + timestamps
+                // Scrubber bar + elapsed / remaining timestamps
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(2.dp)
+                            .height((cardWidth * 0.020f).coerceIn(2.2.dp, 3.5.dp))
                             .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.25f))
+                            .background(Color.White.copy(alpha = 0.24f))
                     ) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth(slot.progressFrac.coerceIn(0.15f, 0.85f))
                                 .fillMaxHeight()
-                                .background(Color.White)
+                                .background(Color.White.copy(alpha = 0.94f))
                         )
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        val totalSec = (slot.track.durationMs / 1000L).toInt().coerceAtLeast(150)
+                        val totalSec = (slot.track.durationMs / 1000L).toInt().coerceAtLeast(164)
                         val cur = (totalSec * slot.progressFrac).roundToInt()
-                        val rem = (totalSec - cur).coerceAtLeast(15)
+                        val rem = (totalSec - cur).coerceAtLeast(18)
                         Text(
-                            text = "%d:%02d".format(cur / 60, cur % 60),
-                            fontSize = (cardWidth.value * 0.036f).coerceIn(5f, 7.5f).sp,
-                            color = Color.White.copy(alpha = 0.62f)
+                            text = "%d.%02d".format(cur / 60, cur % 60),
+                            fontSize = (cardWidth.value * 0.042f).coerceIn(5.2f, 8f).sp,
+                            color = Color.White.copy(alpha = 0.58f),
+                            maxLines = 1
                         )
                         Text(
-                            text = "-%d:%02d".format(rem / 60, rem % 60),
-                            fontSize = (cardWidth.value * 0.036f).coerceIn(5f, 7.5f).sp,
-                            color = Color.White.copy(alpha = 0.62f)
+                            text = "-%d.%02d".format(rem / 60, rem % 60),
+                            fontSize = (cardWidth.value * 0.042f).coerceIn(5.2f, 8f).sp,
+                            color = Color.White.copy(alpha = 0.58f),
+                            maxLines = 1
                         )
                     }
                 }
 
-                // Transport Controls << || >>
+                // Centered Transport Controls <<   ||   >>
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val iconDp = (cardWidth.value * 0.11f).coerceIn(10f, 16f).dp
-                    Icon(Icons.Rounded.FastRewind, contentDescription = null, tint = Color.White, modifier = Modifier.size(iconDp))
-                    Icon(Icons.Rounded.Pause, contentDescription = null, tint = Color.White, modifier = Modifier.size(iconDp))
-                    Icon(Icons.Rounded.FastForward, contentDescription = null, tint = Color.White, modifier = Modifier.size(iconDp))
+                    val sideIconDp = (cardWidth.value * 0.115f).coerceIn(10f, 17f).dp
+                    val pauseIconDp = (cardWidth.value * 0.135f).coerceIn(12f, 20f).dp
+                    Icon(Icons.Rounded.FastRewind, contentDescription = null, tint = Color.White, modifier = Modifier.size(sideIconDp))
+                    Icon(Icons.Rounded.Pause, contentDescription = null, tint = Color.White, modifier = Modifier.size(pauseIconDp))
+                    Icon(Icons.Rounded.FastForward, contentDescription = null, tint = Color.White, modifier = Modifier.size(sideIconDp))
                 }
 
-                // Mini Volume Slider Bar
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = pad * 0.6f)
-                        .height(2.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.22f))
+                // Bottom iOS Volume Slider Row with Quiet & Full Speaker Icons
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
+                    val spkDp = (cardWidth.value * 0.068f).coerceIn(7f, 11f).dp
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.VolumeDown,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.62f),
+                        modifier = Modifier.size(spkDp)
+                    )
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(0.68f)
-                            .fillMaxHeight()
-                            .background(Color.White.copy(alpha = 0.90f))
+                            .weight(1f)
+                            .height((cardWidth * 0.018f).coerceIn(2.dp, 3.2.dp))
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.22f))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(0.72f)
+                                .fillMaxHeight()
+                                .background(Color.White.copy(alpha = 0.92f))
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.78f),
+                        modifier = Modifier.size(spkDp)
                     )
                 }
             }
@@ -312,9 +395,9 @@ internal fun InteractiveTiltedMusicCard(
         // Subtle corner glints in Auralys 4-Card preset
         if (preset == DepthCollagePreset.AURALYS_4CARD) {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val r = size.width * 0.05f
-                drawSparkle(Offset(cornerRadius.toPx() * 0.35f, cornerRadius.toPx() * 0.35f), r)
-                drawSparkle(Offset(size.width - cornerRadius.toPx() * 0.35f, cornerRadius.toPx() * 0.35f), r * 0.85f)
+                val r = size.width * 0.048f
+                drawSparkle(Offset(cornerRadius.toPx() * 0.34f, cornerRadius.toPx() * 0.34f), r)
+                drawSparkle(Offset(size.width - cornerRadius.toPx() * 0.34f, cornerRadius.toPx() * 0.34f), r * 0.85f)
             }
         }
     }

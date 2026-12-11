@@ -89,7 +89,9 @@ data class PlaybackUiState(
     val crossfadeSeconds: Int = 3,
     val gaplessPlayback: Boolean = true,
     val isMixing: Boolean = false,
-    val mixingNextTrack: Track? = null
+    val mixingNextTrack: Track? = null,
+    val isMoodRadioActive: Boolean = false,
+    val isRadioRefreshing: Boolean = false
 )
 
 class NoctyPlayerManager(
@@ -259,6 +261,8 @@ class NoctyPlayerManager(
     private var transitionStartedForPairKey: String? = null
 
     private var onPlaybackChangedCallback: ((Track?, Boolean, Long) -> Unit)? = null
+    private var onTrackCompletedNaturallyCallback: ((Track) -> Unit)? = null
+    private var onQueueExhaustedCallback: ((Track) -> Unit)? = null
 
     private val controllerListener = object : MediaController.Listener {
         override fun onExtrasChanged(controller: MediaController, extras: Bundle) {
@@ -345,6 +349,74 @@ class NoctyPlayerManager(
 
     fun setPlaybackChangedCallback(callback: ((Track?, Boolean, Long) -> Unit)?) {
         onPlaybackChangedCallback = callback
+    }
+
+    fun setTrackCompletedNaturallyCallback(callback: ((Track) -> Unit)?) {
+        onTrackCompletedNaturallyCallback = callback
+    }
+
+    fun setQueueExhaustedCallback(callback: ((Track) -> Unit)?) {
+        onQueueExhaustedCallback = callback
+    }
+
+    fun setMoodRadioStatus(active: Boolean, refreshing: Boolean = _state.value.isRadioRefreshing) {
+        _state.update { it.copy(isMoodRadioActive = active, isRadioRefreshing = refreshing) }
+    }
+
+    fun replaceUpcomingQueueAfterCurrent(anchorTrackId: String, newUpcoming: List<Track>) {
+        val current = _state.value
+        val curTrack = current.currentTrack ?: return
+        if (curTrack.id != anchorTrackId) return
+
+        val curIdx = current.queue.indexOfFirst { it.id == anchorTrackId }
+        val keptPrefix = if (curIdx >= 0) current.queue.take(curIdx + 1) else listOf(curTrack)
+        val prefixIds = keptPrefix.map { it.id }.toSet()
+        val prefixVids = keptPrefix.mapNotNull { it.videoId?.takeIf(String::isNotBlank) }.toSet()
+
+        val filteredUpcoming = newUpcoming.filter { cand ->
+            cand.id !in prefixIds &&
+                (cand.videoId.isNullOrBlank() || cand.videoId !in prefixVids)
+        }
+        val nextImmediate = filteredUpcoming.firstOrNull()
+        val prevPlannedNext = plannedNextTrack
+        val updatedQueue = keptPrefix + filteredUpcoming
+
+        if (prevPlannedNext != null && nextImmediate?.id != prevPlannedNext.id) {
+            if (current.isMixing) cancelActiveTransition()
+            resetDeckPlanning()
+        }
+
+        _state.update {
+            it.copy(
+                queue = updatedQueue,
+                isMoodRadioActive = true,
+                isRadioRefreshing = false
+            )
+        }
+    }
+
+    fun appendTracksToQueue(newTracks: List<Track>) {
+        if (newTracks.isEmpty()) {
+            _state.update { it.copy(isRadioRefreshing = false) }
+            return
+        }
+        _state.update { current ->
+            val existingIds = current.queue.map { it.id }.toSet()
+            val existingVids = current.queue.mapNotNull { it.videoId?.takeIf(String::isNotBlank) }.toSet()
+            val additions = newTracks.filter { cand ->
+                cand.id !in existingIds &&
+                    (cand.videoId.isNullOrBlank() || cand.videoId !in existingVids)
+            }
+            if (additions.isEmpty()) {
+                current.copy(isRadioRefreshing = false)
+            } else {
+                current.copy(
+                    queue = current.queue + additions,
+                    isMoodRadioActive = true,
+                    isRadioRefreshing = false
+                )
+            }
+        }
     }
 
     fun hasNavigableQueue(): Boolean {
@@ -1024,6 +1096,7 @@ class NoctyPlayerManager(
     private fun handleTrackEnded() {
         val current = _state.value
         val curTrack = current.currentTrack ?: return
+        onTrackCompletedNaturallyCallback?.invoke(curTrack)
         when (current.repeatMode) {
             NoctyRepeatMode.ONE -> {
                 seekTo(0L)
@@ -1031,7 +1104,12 @@ class NoctyPlayerManager(
             }
             NoctyRepeatMode.ALL, NoctyRepeatMode.OFF -> {
                 val queue = current.queue
-                if (queue.isEmpty()) return
+                if (queue.isEmpty()) {
+                    if (current.repeatMode == NoctyRepeatMode.OFF) {
+                        onQueueExhaustedCallback?.invoke(curTrack)
+                    }
+                    return
+                }
                 val curIdx = queue.indexOfFirst { it.id == curTrack.id }
                 val nextIdx = if (current.shuffleEnabled && queue.size > 1) {
                     queue.indices.filter { it != curIdx }.random()
@@ -1042,6 +1120,8 @@ class NoctyPlayerManager(
                     playTrack(queue[nextIdx], queue)
                 } else if (current.repeatMode == NoctyRepeatMode.ALL) {
                     playTrack(queue.first(), queue)
+                } else {
+                    onQueueExhaustedCallback?.invoke(curTrack)
                 }
             }
         }
@@ -1208,15 +1288,24 @@ class NoctyPlayerManager(
     fun skipNext() {
         val current = _state.value
         val queue = current.queue
-        if (queue.isEmpty()) return
+        if (queue.isEmpty()) {
+            current.currentTrack?.let { onQueueExhaustedCallback?.invoke(it) }
+            return
+        }
         val curIdx = queue.indexOfFirst { it.id == current.currentTrack?.id }
         val nextTrack = resolvePlannedNextTrack(current) ?: run {
-            val nextIdx = if (current.shuffleEnabled && queue.size > 1) {
-                queue.indices.filter { it != curIdx }.random()
+            if (current.shuffleEnabled && queue.size > 1) {
+                val nextIdx = queue.indices.filter { it != curIdx }.random()
+                queue[nextIdx]
+            } else if (curIdx + 1 in queue.indices) {
+                queue[curIdx + 1]
+            } else if (current.repeatMode == NoctyRepeatMode.ALL) {
+                queue.first()
             } else {
-                (curIdx + 1) % queue.size
+                // RepeatMode.OFF at queue tail: never loop back to track 0 / Beranda; trigger infinite extension
+                current.currentTrack?.let { onQueueExhaustedCallback?.invoke(it) }
+                return
             }
-            queue[nextIdx]
         }
 
         val controller = mediaController

@@ -30,6 +30,8 @@ import android.app.ActivityManager
 import android.content.Context
 import android.media.AudioManager
 import com.example.data.model.DynamicIslandRoastReaction
+import com.example.data.model.ManualMoodOverride
+import com.example.data.model.NoctyRepeatMode
 import com.example.data.model.NoctySettingsState
 import com.example.data.model.NoctyTab
 import com.example.data.model.PerformancePresetMode
@@ -42,6 +44,7 @@ import com.example.data.model.RoastTriggerType
 import com.example.data.model.ServiceConnectionState
 import com.example.data.model.ServicePlaylist
 import com.example.data.model.ShazamHistoryItem
+import com.example.data.model.SmartMoodContextState
 import com.example.data.model.SpaceCardItem
 import com.example.data.model.SpaceCardType
 import com.example.data.model.Track
@@ -52,12 +55,15 @@ import com.example.data.model.TwinRoomUiState
 import com.example.data.model.UserPlaylist
 import com.example.data.model.UserProfile
 import com.example.data.remote.LiveCatalogRepository
+import com.example.data.remote.MoodRadioEngine
 import com.example.data.remote.MusicCatalogApi
 import com.example.data.remote.MusicPlaylistImporter
 import com.example.data.remote.NoctyRepository
 import com.example.data.remote.PlaybackHistorySyncRepository
+import com.example.data.remote.SpotifyImportManager
 import com.example.data.remote.TwinWebSocketClient
 import com.example.i18n.NoctyLanguage
+import com.example.ui.screens.PlaylistExportHelper
 import com.example.player.AmbientLayerState
 import com.example.player.AmbientLayerType
 import com.example.player.AmbientSoundscapeEngine
@@ -68,6 +74,7 @@ import com.example.player.NoctyOverlayStateBridge
 import com.example.player.NoctyPlaybackService
 import com.example.player.NoctyPlayerManager
 import com.example.player.PlaybackUiState
+import com.example.player.SmartContextMoodDetector
 import com.example.system.AppUpdateChecker
 import com.example.system.AppUpdateInfo
 import com.example.system.DeviceCapabilityDetector
@@ -110,7 +117,10 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         localLibraryRepository = localLibraryRepository
     )
     private val encryptedSessionStore = NoctyEncryptedSessionStore(application)
+    private val spotifyImportManager = SpotifyImportManager(encryptedSessionStore)
     private val playlistImporter = MusicPlaylistImporter(repository.musicCatalogApi)
+    private val moodRadioEngine = MoodRadioEngine(repository.musicCatalogApi)
+    private val smartMoodDetector = SmartContextMoodDetector(application)
     private val ambientEngine = AmbientSoundscapeEngine()
     private val twinClient = TwinWebSocketClient()
 
@@ -230,6 +240,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val playbackState: StateFlow<PlaybackUiState> = playerManager.state
+    val moodContextState: StateFlow<SmartMoodContextState> = smartMoodDetector.state
     val ambientLayers: StateFlow<List<AmbientLayerState>> = ambientEngine.layers
     val incomingIslandNotification: StateFlow<NoctyIncomingNotification?> =
         NoctyOverlayStateBridge.incomingNotification
@@ -288,6 +299,13 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
     private val _playlistImportProgress = MutableStateFlow(PlaylistImportProgress())
     val playlistImportProgress: StateFlow<PlaylistImportProgress> = _playlistImportProgress.asStateFlow()
 
+    private val _spotifyAuthToast = MutableStateFlow<String?>(null)
+    val spotifyAuthToast: StateFlow<String?> = _spotifyAuthToast.asStateFlow()
+
+    fun clearSpotifyAuthToast() {
+        _spotifyAuthToast.value = null
+    }
+
     // Nocty DM Mutual Friends Threads
     val dmThreads: StateFlow<List<DmFriendThread>> = preferencesRepository.dmThreadsFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -300,6 +318,8 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
     private var lyricsJob: Job? = null
     private var importJob: Job? = null
     private var islandRoastDismissJob: Job? = null
+    private var radioBuildJob: Job? = null
+    private var radioExtendJob: Job? = null
     private var lastLyricsTrackId: String? = null
     private var applyingRemoteTwinSync = false
 
@@ -313,6 +333,14 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
     private var lastSkipRoastAtMs: Long = 0L
     private var lastSnitchPostedAtMs: Long = 0L
 
+    // Infinite Mood Radio & Early-Skip Pivot tracking
+    private var consecutiveEarlySkips: Int = 0
+    private val recentSkippedTracks = ArrayDeque<Track>()
+    private val completedFullListenTracks = ArrayDeque<Track>()
+    private val sessionPlayedHistory = ArrayDeque<Track>()
+    private var fullListenRecordedForTrackId: String? = null
+    private var lastAutoExtendAnchorKey: String? = null
+
     init {
         bootstrapApp()
         observeSupabaseSession()
@@ -320,6 +348,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         observeFavorites()
         observeCurrentTrackForLyrics()
         observePlaybackVolumeForRoast()
+        observeMoodAndRadioQueueLifecycle()
         setupTwinCallbacks()
         NoctyOverlayStateBridge.setOnToggleFavoriteHandler {
             playbackState.value.currentTrack?.let { toggleFavorite(it) }
@@ -558,6 +587,9 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                 _pendingShortcutRoute.value = route
             }
         }
+        if (uri != null && uri.scheme == "nocty" && uri.host == "spotify-callback") {
+            completeSpotifyOAuthCallback(uri)
+        }
         if (intent?.getBooleanExtra(NoctyPlaybackService.EXTRA_OPEN_NOW_PLAYING, false) == true &&
             playbackState.value.currentTrack != null
         ) {
@@ -795,10 +827,24 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun playTrack(track: Track, customQueue: List<Track> = defaultQueue()) {
+    fun playTrack(track: Track, customQueue: List<Track> = emptyList()) {
         _isSearchOpen.value = false
         _isNowPlayingOpen.value = true
-        playerManager.playTrack(track, customQueue)
+
+        smartMoodDetector.recordTrackStart(track)
+        recordTrackIntoSessionHistory(track)
+        consecutiveEarlySkips = 0
+        fullListenRecordedForTrackId = null
+        lastAutoExtendAnchorKey = null
+
+        val isSeedRadioLaunch = customQueue.size <= 1
+        val initialQueue = if (customQueue.isEmpty()) listOf(track) else customQueue
+        playerManager.playTrack(track, initialQueue)
+        playerManager.setMoodRadioStatus(active = isSeedRadioLaunch, refreshing = isSeedRadioLaunch)
+        if (isSeedRadioLaunch) {
+            buildAndAttachSeedRadio(track)
+        }
+
         if (twinState.value.roomCode != null) {
             twinClient.sendPlaybackSync(track, true, 0.0)
         }
@@ -838,6 +884,165 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
             .ifEmpty { recentEntries.value.map { it.track } }
     }
 
+    fun setManualMoodOverride(mode: ManualMoodOverride) {
+        smartMoodDetector.setManualOverride(mode)
+        if (playbackState.value.currentTrack != null) {
+            refreshRemainingQueueForContextOrSkip(isSkipPivot = false)
+        }
+    }
+
+    fun refreshMoodContextSignals() {
+        smartMoodDetector.refreshSignalsNow()
+    }
+
+    private fun recordTrackIntoSessionHistory(track: Track) {
+        if (sessionPlayedHistory.lastOrNull()?.id != track.id) {
+            sessionPlayedHistory.addLast(track)
+            while (sessionPlayedHistory.size > 50) {
+                sessionPlayedHistory.removeFirst()
+            }
+        }
+    }
+
+    private fun recordCompletedFullTrack(track: Track) {
+        if (fullListenRecordedForTrackId == track.id) return
+        fullListenRecordedForTrackId = track.id
+        smartMoodDetector.recordFullListen(track)
+        completedFullListenTracks.removeAll { it.id == track.id }
+        completedFullListenTracks.addLast(track)
+        while (completedFullListenTracks.size > 12) {
+            completedFullListenTracks.removeFirst()
+        }
+    }
+
+    private fun observeMoodAndRadioQueueLifecycle() {
+        playerManager.setTrackCompletedNaturallyCallback { completedTrack ->
+            recordCompletedFullTrack(completedTrack)
+        }
+        playerManager.setQueueExhaustedCallback { exhaustedTrack ->
+            autoExtendInfiniteQueue(seedTrack = exhaustedTrack, playImmediatelyIfAtEnd = true)
+        }
+
+        viewModelScope.launch {
+            playbackState.collect { pb ->
+                val curTrack = pb.currentTrack ?: return@collect
+                recordTrackIntoSessionHistory(curTrack)
+
+                if (pb.positionMs >= 20_000L && consecutiveEarlySkips > 0) {
+                    consecutiveEarlySkips = 0
+                }
+
+                val durMs = pb.durationMs.takeIf { it > 30_000L } ?: curTrack.durationMs
+                val fullThresholdMs = (durMs * 0.65f).toLong().coerceAtLeast(35_000L)
+                if (pb.positionMs >= fullThresholdMs) {
+                    recordCompletedFullTrack(curTrack)
+                }
+
+                if (pb.repeatMode == NoctyRepeatMode.OFF && pb.queue.isNotEmpty() && !pb.isRadioRefreshing) {
+                    val curIdx = pb.queue.indexOfFirst { it.id == curTrack.id }
+                    val remainingAfterCurrent = if (curIdx >= 0) (pb.queue.size - 1 - curIdx).coerceAtLeast(0) else 0
+                    if (remainingAfterCurrent <= 3) {
+                        val anchorKey = "${curTrack.id}_${pb.queue.size}"
+                        if (lastAutoExtendAnchorKey != anchorKey) {
+                            lastAutoExtendAnchorKey = anchorKey
+                            autoExtendInfiniteQueue(seedTrack = curTrack, playImmediatelyIfAtEnd = false)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun buildAndAttachSeedRadio(seedSong: Track) {
+        radioBuildJob?.cancel()
+        radioExtendJob?.cancel()
+        radioBuildJob = viewModelScope.launch {
+            smartMoodDetector.setQueueRefreshing(true)
+            playerManager.setMoodRadioStatus(active = true, refreshing = true)
+            val mood = smartMoodDetector.state.value
+            val generated = runCatching {
+                moodRadioEngine.buildQueueFromSeed(
+                    seedSong = seedSong,
+                    mood = mood,
+                    excludeTracks = sessionPlayedHistory.toList(),
+                    targetCount = 15
+                )
+            }.getOrElse { emptyList() }
+            if (playbackState.value.currentTrack?.id == seedSong.id && generated.isNotEmpty()) {
+                playerManager.replaceUpcomingQueueAfterCurrent(seedSong.id, generated)
+            } else {
+                playerManager.setMoodRadioStatus(active = true, refreshing = false)
+            }
+            smartMoodDetector.setQueueRefreshing(false)
+        }
+    }
+
+    private fun autoExtendInfiniteQueue(seedTrack: Track, playImmediatelyIfAtEnd: Boolean) {
+        if (radioExtendJob?.isActive == true && !playImmediatelyIfAtEnd) return
+        if (playImmediatelyIfAtEnd) radioExtendJob?.cancel()
+        radioExtendJob = viewModelScope.launch {
+            smartMoodDetector.setQueueRefreshing(true)
+            playerManager.setMoodRadioStatus(
+                active = playbackState.value.isMoodRadioActive || playImmediatelyIfAtEnd,
+                refreshing = true
+            )
+            val mood = smartMoodDetector.state.value
+            val exclusions = (playbackState.value.queue + sessionPlayedHistory.toList()).distinctBy { it.id }
+            val additions = runCatching {
+                moodRadioEngine.extendQueueFromCompletedSeeds(
+                    completedSeeds = completedFullListenTracks.toList(),
+                    fallbackSeed = seedTrack,
+                    mood = mood,
+                    excludeTracks = exclusions,
+                    targetCount = 10
+                )
+            }.getOrElse { emptyList() }
+
+            if (additions.isNotEmpty()) {
+                playerManager.appendTracksToQueue(additions)
+                if (playImmediatelyIfAtEnd) {
+                    val updatedQueue = playbackState.value.queue
+                    val nextPlay = additions.firstOrNull()
+                    if (nextPlay != null) {
+                        playerManager.playTrack(nextPlay, updatedQueue)
+                        playerManager.setMoodRadioStatus(active = true, refreshing = false)
+                    }
+                }
+            } else {
+                playerManager.setMoodRadioStatus(active = playbackState.value.isMoodRadioActive, refreshing = false)
+            }
+            smartMoodDetector.setQueueRefreshing(false)
+        }
+    }
+
+    private fun refreshRemainingQueueForContextOrSkip(isSkipPivot: Boolean) {
+        val anchorTrack = playbackState.value.currentTrack ?: return
+        radioBuildJob?.cancel()
+        radioExtendJob?.cancel()
+        radioBuildJob = viewModelScope.launch {
+            smartMoodDetector.setQueueRefreshing(true)
+            playerManager.setMoodRadioStatus(active = true, refreshing = true)
+            val mood = smartMoodDetector.state.value
+            val refreshed = runCatching {
+                moodRadioEngine.refreshQueueForContextOrSkipPivot(
+                    currentTrack = anchorTrack,
+                    skippedTracks = recentSkippedTracks.toList(),
+                    mood = mood,
+                    excludeTracks = (sessionPlayedHistory.toList() + recentSkippedTracks.toList()).distinctBy { it.id },
+                    isSkipPivot = isSkipPivot,
+                    targetCount = 15
+                )
+            }.getOrElse { emptyList() }
+
+            if (playbackState.value.currentTrack?.id == anchorTrack.id && refreshed.isNotEmpty()) {
+                playerManager.replaceUpcomingQueueAfterCurrent(anchorTrack.id, refreshed)
+            } else {
+                playerManager.setMoodRadioStatus(active = playbackState.value.isMoodRadioActive, refreshing = false)
+            }
+            smartMoodDetector.setQueueRefreshing(false)
+        }
+    }
+
     fun togglePlayPause() = playerManager.togglePlayPause()
 
     fun retryCurrentTrack() = playerManager.retryCurrentTrack()
@@ -845,11 +1050,33 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
     fun seekTo(positionMs: Long) = playerManager.seekTo(positionMs)
 
     fun skipNext() {
+        val snapshot = playbackState.value
+        val skippedTrack = snapshot.currentTrack
+        val playedPosMs = snapshot.positionMs
+
         playerManager.skipNext()
         recordSkipAndCheckRoast()
+
+        if (skippedTrack != null && playedPosMs < 20_000L) {
+            smartMoodDetector.recordEarlySkip(playedPosMs)
+            recentSkippedTracks.addLast(skippedTrack)
+            while (recentSkippedTracks.size > 6) {
+                recentSkippedTracks.removeFirst()
+            }
+            consecutiveEarlySkips += 1
+            if (consecutiveEarlySkips >= 2) {
+                consecutiveEarlySkips = 0
+                refreshRemainingQueueForContextOrSkip(isSkipPivot = true)
+            }
+        } else {
+            consecutiveEarlySkips = 0
+        }
+        fullListenRecordedForTrackId = null
     }
 
     fun skipPrevious() {
+        consecutiveEarlySkips = 0
+        fullListenRecordedForTrackId = null
         playerManager.skipPrevious()
         recordSkipAndCheckRoast()
     }
@@ -1506,14 +1733,108 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                 playlists = emptyList()
             )
             setServiceState(service, initialState)
-            val playlists = playlistImporter.fetchSessionPlaylists(service, cookieOrToken)
-            encryptedSessionStore.saveSession(
-                service = service,
-                accountLabel = initialState.accountLabel,
-                cookieOrToken = cookieOrToken,
-                playlists = playlists
+            if (service == ConnectedMusicService.SPOTIFY) {
+                val res = spotifyImportManager.fetchConnectedAccountLibrary(
+                    tokenOrCookie = cookieOrToken,
+                    preferredAccountLabel = accountLabel,
+                    authMode = "web_session"
+                )
+                res.onSuccess { lib ->
+                    encryptedSessionStore.saveSession(
+                        service = ConnectedMusicService.SPOTIFY,
+                        accountLabel = lib.accountLabel,
+                        cookieOrToken = lib.tokenResult.accessToken,
+                        playlists = lib.playlists,
+                        refreshToken = lib.tokenResult.refreshToken,
+                        expiresAtMs = lib.tokenResult.expiresAtMs,
+                        authMode = lib.tokenResult.authMode
+                    )
+                    setServiceState(
+                        ConnectedMusicService.SPOTIFY,
+                        encryptedSessionStore.loadSessionState(ConnectedMusicService.SPOTIFY)
+                    )
+                    _spotifyAuthToast.value = "Spotify tersambung! ${lib.playlists.size} playlist disinkronkan."
+                }.onFailure { err ->
+                    val fallback = playlistImporter.fetchSessionPlaylists(service, cookieOrToken)
+                    encryptedSessionStore.saveSession(
+                        service = service,
+                        accountLabel = initialState.accountLabel,
+                        cookieOrToken = cookieOrToken,
+                        playlists = fallback
+                    )
+                    setServiceState(service, encryptedSessionStore.loadSessionState(service))
+                    _spotifyAuthToast.value = err.message ?: "Sesi Spotify tersambung."
+                }
+            } else {
+                val playlists = playlistImporter.fetchSessionPlaylists(service, cookieOrToken)
+                encryptedSessionStore.saveSession(
+                    service = service,
+                    accountLabel = initialState.accountLabel,
+                    cookieOrToken = cookieOrToken,
+                    playlists = playlists
+                )
+                setServiceState(service, encryptedSessionStore.loadSessionState(service))
+                _spotifyAuthToast.value = "${service.title} tersambung! ${playlists.size} playlist disinkronkan."
+            }
+        }
+    }
+
+    fun completeSpotifyOAuthCallback(uri: Uri) {
+        val error = uri.getQueryParameter("error")
+        if (!error.isNullOrBlank()) {
+            _spotifyAuthToast.value = "Login Spotify dibatalkan: $error"
+            return
+        }
+        val code = uri.getQueryParameter("code") ?: return
+        val state = uri.getQueryParameter("state")
+        viewModelScope.launch {
+            val tokenRes = spotifyImportManager.exchangePkceCodeForToken(
+                context = getApplication(),
+                code = code,
+                returnedState = state
             )
-            setServiceState(service, encryptedSessionStore.loadSessionState(service))
+            tokenRes.onFailure { err ->
+                _spotifyAuthToast.value = err.message ?: "Gagal menukar kode OAuth Spotify."
+            }.onSuccess { tok ->
+                val libRes = spotifyImportManager.fetchConnectedAccountLibrary(
+                    tokenOrCookie = tok.accessToken,
+                    preferredAccountLabel = "Spotify",
+                    refreshToken = tok.refreshToken,
+                    expiresAtMs = tok.expiresAtMs,
+                    authMode = tok.authMode
+                )
+                libRes.onSuccess { lib ->
+                    encryptedSessionStore.saveSession(
+                        service = ConnectedMusicService.SPOTIFY,
+                        accountLabel = lib.accountLabel,
+                        cookieOrToken = tok.accessToken,
+                        playlists = lib.playlists,
+                        refreshToken = tok.refreshToken,
+                        expiresAtMs = tok.expiresAtMs,
+                        authMode = "oauth_pkce"
+                    )
+                    setServiceState(
+                        ConnectedMusicService.SPOTIFY,
+                        encryptedSessionStore.loadSessionState(ConnectedMusicService.SPOTIFY)
+                    )
+                    _spotifyAuthToast.value = "Spotify tersambung (${lib.accountLabel}) • ${lib.playlists.size} playlist."
+                }.onFailure { err ->
+                    encryptedSessionStore.saveSession(
+                        service = ConnectedMusicService.SPOTIFY,
+                        accountLabel = "Spotify User",
+                        cookieOrToken = tok.accessToken,
+                        playlists = emptyList(),
+                        refreshToken = tok.refreshToken,
+                        expiresAtMs = tok.expiresAtMs,
+                        authMode = "oauth_pkce"
+                    )
+                    setServiceState(
+                        ConnectedMusicService.SPOTIFY,
+                        encryptedSessionStore.loadSessionState(ConnectedMusicService.SPOTIFY)
+                    )
+                    _spotifyAuthToast.value = err.message ?: "Spotify tersambung."
+                }
+            }
         }
     }
 
@@ -1532,16 +1853,77 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
     fun startImportServicePlaylist(playlist: ServicePlaylist) {
         importJob?.cancel()
         importJob = viewModelScope.launch {
-            val stubs = playlist.trackStubs
             val service = ConnectedMusicService.fromCode(playlist.serviceCode)
+            val expectedTotal = playlist.totalTrackCount.takeIf { it > 0 } ?: playlist.trackStubs.size
             _playlistImportProgress.value = PlaylistImportProgress(
                 isImporting = true,
                 title = playlist.name,
                 matchedCount = 0,
-                totalCount = stubs.size,
+                totalCount = expectedTotal,
                 previewTracks = playlist.matchedTracks,
-                sourceService = service
+                sourceService = service,
+                statusMessage = "Menarik daftar lagu ${service.title}..."
             )
+
+            if (service == ConnectedMusicService.SPOTIFY) {
+                val res = spotifyImportManager.fetchConnectedPlaylistAllTracks(playlist) { fetched, total, title, status ->
+                    _playlistImportProgress.value = PlaylistImportProgress(
+                        isImporting = true,
+                        title = title,
+                        matchedCount = fetched,
+                        totalCount = total.coerceAtLeast(fetched),
+                        sourceService = ConnectedMusicService.SPOTIFY,
+                        statusMessage = status
+                    )
+                }
+                res.onFailure { err ->
+                    if (playlist.matchedTracks.isNotEmpty()) {
+                        _playlistImportProgress.value = PlaylistImportProgress(
+                            isImporting = false,
+                            title = playlist.name,
+                            matchedCount = playlist.matchedTracks.size,
+                            totalCount = playlist.matchedTracks.size,
+                            previewTracks = playlist.matchedTracks,
+                            sourceService = ConnectedMusicService.SPOTIFY,
+                            statusMessage = "Siap disimpan (${playlist.matchedTracks.size} lagu)"
+                        )
+                    } else {
+                        _playlistImportProgress.value = PlaylistImportProgress(
+                            isImporting = false,
+                            title = playlist.name,
+                            errorMessage = err.message ?: "Gagal memuat playlist Spotify.",
+                            sourceService = ConnectedMusicService.SPOTIFY
+                        )
+                    }
+                }.onSuccess { tracks ->
+                    val currentPlaylists = _spotifyConnection.value.playlists.map {
+                        if (it.id == playlist.id) {
+                            it.copy(
+                                matchedTracks = tracks,
+                                totalTrackCount = tracks.size,
+                                subtitle = "${tracks.size} lagu • Spotify"
+                            )
+                        } else it
+                    }
+                    encryptedSessionStore.updatePlaylists(ConnectedMusicService.SPOTIFY, currentPlaylists)
+                    setServiceState(
+                        ConnectedMusicService.SPOTIFY,
+                        encryptedSessionStore.loadSessionState(ConnectedMusicService.SPOTIFY)
+                    )
+                    _playlistImportProgress.value = PlaylistImportProgress(
+                        isImporting = false,
+                        title = playlist.name,
+                        matchedCount = tracks.size,
+                        totalCount = tracks.size,
+                        previewTracks = tracks,
+                        sourceService = ConnectedMusicService.SPOTIFY,
+                        statusMessage = "Berhasil menarik ${tracks.size} lagu dari Spotify"
+                    )
+                }
+                return@launch
+            }
+
+            val stubs = playlist.trackStubs
             val matched = if (playlist.matchedTracks.isNotEmpty()) {
                 playlist.matchedTracks
             } else {
@@ -1552,14 +1934,12 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                         matchedCount = count,
                         totalCount = total,
                         previewTracks = acc,
-                        sourceService = service
+                        sourceService = service,
+                        statusMessage = "Menarik daftar lagu: $count / $total lagu..."
                     )
                 }
             }
-            val currentPlaylists = when (service) {
-                ConnectedMusicService.SPOTIFY -> _spotifyConnection.value.playlists
-                ConnectedMusicService.YOUTUBE_MUSIC -> _ytMusicConnection.value.playlists
-            }.map {
+            val currentPlaylists = _ytMusicConnection.value.playlists.map {
                 if (it.id == playlist.id) it.copy(matchedTracks = matched) else it
             }
             encryptedSessionStore.updatePlaylists(service, currentPlaylists)
@@ -1570,7 +1950,8 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                 matchedCount = matched.size,
                 totalCount = stubs.size.coerceAtLeast(matched.size),
                 previewTracks = matched,
-                sourceService = service
+                sourceService = service,
+                statusMessage = "Berhasil memuat ${matched.size} lagu"
             )
         }
     }
@@ -1578,11 +1959,76 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
     fun importPlaylistFromUrl(rawUrl: String) {
         importJob?.cancel()
         importJob = viewModelScope.launch {
+            val trimmed = rawUrl.trim()
+            if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+                val backupRes = PlaylistExportHelper.parseNoctyBackupJson(trimmed)
+                backupRes.onSuccess { pl ->
+                    _playlistImportProgress.value = PlaylistImportProgress(
+                        isImporting = false,
+                        title = pl.name,
+                        matchedCount = pl.tracks.size,
+                        totalCount = pl.tracks.size,
+                        previewTracks = pl.tracks,
+                        statusMessage = "Backup NOCTY siap disimpan (${pl.tracks.size} lagu)"
+                    )
+                }.onFailure { err ->
+                    _playlistImportProgress.value = PlaylistImportProgress(
+                        isImporting = false,
+                        errorMessage = err.message ?: "Format backup JSON NOCTY tidak valid."
+                    )
+                }
+                return@launch
+            }
+
+            val isSpotify = trimmed.contains("spotify.com", ignoreCase = true) ||
+                trimmed.contains("spotify.link", ignoreCase = true) ||
+                trimmed.startsWith("spotify:", ignoreCase = true)
+
+            if (isSpotify) {
+                _playlistImportProgress.value = PlaylistImportProgress(
+                    isImporting = true,
+                    title = "Menghubungkan ke Spotify...",
+                    matchedCount = 0,
+                    totalCount = 0,
+                    sourceService = ConnectedMusicService.SPOTIFY,
+                    statusMessage = "Membuka daftar lagu Spotify..."
+                )
+                val res = spotifyImportManager.importSpotifyPlaylistByUrl(trimmed) { fetched, total, title, status ->
+                    _playlistImportProgress.value = PlaylistImportProgress(
+                        isImporting = true,
+                        title = title,
+                        matchedCount = fetched,
+                        totalCount = total.coerceAtLeast(fetched),
+                        sourceService = ConnectedMusicService.SPOTIFY,
+                        statusMessage = status
+                    )
+                }
+                res.onFailure { err ->
+                    _playlistImportProgress.value = PlaylistImportProgress(
+                        isImporting = false,
+                        errorMessage = err.message ?: "Gagal membaca playlist Spotify.",
+                        sourceService = ConnectedMusicService.SPOTIFY
+                    )
+                }.onSuccess { imported ->
+                    _playlistImportProgress.value = PlaylistImportProgress(
+                        isImporting = false,
+                        title = imported.title,
+                        matchedCount = imported.tracks.size,
+                        totalCount = imported.totalReported.coerceAtLeast(imported.tracks.size),
+                        previewTracks = imported.tracks,
+                        sourceService = ConnectedMusicService.SPOTIFY,
+                        statusMessage = "Berhasil menarik ${imported.tracks.size} lagu dari Spotify"
+                    )
+                }
+                return@launch
+            }
+
             _playlistImportProgress.value = PlaylistImportProgress(
                 isImporting = true,
                 title = "Memindai tautan playlist...",
                 matchedCount = 0,
-                totalCount = 0
+                totalCount = 0,
+                statusMessage = "Memindai tautan playlist..."
             )
             val parsed = playlistImporter.parseExternalPlaylistUrl(rawUrl)
             parsed.onFailure { err ->
@@ -1596,7 +2042,8 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                     title = ext.title,
                     matchedCount = 0,
                     totalCount = ext.stubs.size,
-                    sourceService = ext.sourceService
+                    sourceService = ext.sourceService,
+                    statusMessage = "Menarik daftar lagu: 0 / ${ext.stubs.size} lagu..."
                 )
                 val matched = playlistImporter.matchStubsInCatalog(ext.stubs) { count, total, acc ->
                     _playlistImportProgress.value = PlaylistImportProgress(
@@ -1605,7 +2052,8 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                         matchedCount = count,
                         totalCount = total,
                         previewTracks = acc,
-                        sourceService = ext.sourceService
+                        sourceService = ext.sourceService,
+                        statusMessage = "Menarik daftar lagu: $count / $total lagu..."
                     )
                 }
                 _playlistImportProgress.value = PlaylistImportProgress(
@@ -1614,8 +2062,27 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                     matchedCount = matched.size,
                     totalCount = ext.stubs.size,
                     previewTracks = matched,
-                    sourceService = ext.sourceService
+                    sourceService = ext.sourceService,
+                    statusMessage = "Berhasil menarik ${matched.size} lagu"
                 )
+            }
+        }
+    }
+
+    fun importNoctyBackupJson(
+        rawJson: String,
+        onComplete: (Result<UserPlaylist>) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val parsed = PlaylistExportHelper.parseNoctyBackupJson(rawJson)
+            parsed.onSuccess { pl ->
+                val saved = preferencesRepository.createPlaylistWithTracks(pl.name, pl.tracks)
+                repository.syncPlaylistToRoom(saved)
+                _spotifyAuthToast.value = "Backup '${saved.name}' (${saved.tracks.size} lagu) berhasil diimpor!"
+                onComplete(Result.success(saved))
+            }.onFailure { err ->
+                _spotifyAuthToast.value = err.message ?: "Gagal mengimpor file backup JSON."
+                onComplete(Result.failure(err))
             }
         }
     }
@@ -1625,6 +2092,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val saved = preferencesRepository.createPlaylistWithTracks(name, tracks)
             repository.syncPlaylistToRoom(saved)
+            _spotifyAuthToast.value = "Playlist '${saved.name}' (${saved.tracks.size} lagu) disimpan ke Koleksi!"
         }
     }
 
@@ -1702,11 +2170,16 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         playerManager.setPlaybackChangedCallback(null)
+        playerManager.setTrackCompletedNaturallyCallback(null)
+        playerManager.setQueueExhaustedCallback(null)
         playerManager.installBackgroundFavoriteHandler()
         searchDebounceJob?.cancel()
         lyricsJob?.cancel()
         importJob?.cancel()
         islandRoastDismissJob?.cancel()
+        radioBuildJob?.cancel()
+        radioExtendJob?.cancel()
+        smartMoodDetector.release()
         playbackHistorySyncRepository.release()
         ambientEngine.release()
         twinClient.release()

@@ -396,6 +396,148 @@ class MusicCatalogApi {
         }.getOrElse { emptyList() }
     }
 
+    /**
+     * Fetches authentic YouTube Music Up Next / Related Radio tracks for [seedTrack]
+     * via InnerTube `youtubei/v1/next` (`playlistId = RDAMVM<videoId>`), keeping every
+     * returned item strictly locked to its verified [Track.videoId].
+     */
+    suspend fun fetchYouTubeMusicRelatedRadioTracks(
+        seedTrack: Track,
+        limit: Int = 22
+    ): List<Track> = withContext(Dispatchers.IO) {
+        val seedVideoId = resolveOrLockVideoId(seedTrack) ?: return@withContext emptyList()
+        val visitorData = withTimeoutOrNull(1_500L) { fetchYouTubeVisitorData() }
+
+        runCatching {
+            val payload = buildJsonObject {
+                put("context", buildJsonObject {
+                    put("client", buildJsonObject {
+                        put("clientName", "WEB_REMIX")
+                        put("clientVersion", "1.20260707.12.00")
+                        put("gl", "ID")
+                        put("hl", "id")
+                    })
+                })
+                put("videoId", seedVideoId)
+                put("playlistId", "RDAMVM$seedVideoId")
+                put("isAudioOnly", true)
+            }.toString()
+
+            val reqBuilder = Request.Builder()
+                .url("https://music.youtube.com/youtubei/v1/next?prettyPrint=false")
+                .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .header("X-YouTube-Client-Name", "67")
+                .header("X-YouTube-Client-Version", "1.20260707.12.00")
+                .header("Origin", "https://music.youtube.com")
+                .header("Referer", "https://music.youtube.com/")
+                .header(
+                    "User-Agent",
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+                )
+            if (!visitorData.isNullOrBlank()) {
+                reqBuilder.header("X-Goog-Visitor-Id", visitorData)
+            }
+
+            val body = NoctyHttp.client.newCall(reqBuilder.build()).execute().use { resp ->
+                if (resp.isSuccessful) resp.body?.string() else null
+            } ?: return@runCatching emptyList()
+
+            val root = NoctyHttp.json.parseToJsonElement(body).asObj() ?: return@runCatching emptyList()
+            val panelRenderers = mutableListOf<JsonObject>()
+            fun walkPanel(el: JsonElement) {
+                when (el) {
+                    is JsonObject -> {
+                        el["playlistPanelVideoRenderer"].asObj()?.let { panelRenderers += it }
+                        el["musicResponsiveListItemRenderer"].asObj()?.let { panelRenderers += it }
+                        el.values.forEach(::walkPanel)
+                    }
+                    is JsonArray -> el.forEach(::walkPanel)
+                    else -> Unit
+                }
+            }
+            walkPanel(root)
+
+            val parsed = mutableListOf<Track>()
+            for ((idx, renderer) in panelRenderers.withIndex()) {
+                if (renderer.containsKey("playlistPanelVideoRenderer") || renderer.containsKey("videoId")) {
+                    val vid = renderer["videoId"].asStr()?.takeIf { it.isNotBlank() }
+                        ?: extractVideoIdFromRenderer(renderer)
+                        ?: continue
+                    if (vid == seedVideoId) continue
+
+                    val title = renderer["title"].asObj()?.get("runs").asArr()
+                        ?.joinToString("") { it.asObj()?.get("text").asStr().orEmpty() }
+                        ?.trim()
+                        ?: renderer["title"].asObj()?.get("simpleText").asStr()?.trim()
+                    if (title.isNullOrBlank()) continue
+
+                    val bylineRuns = renderer["longBylineText"].asObj()?.get("runs").asArr()
+                        ?: renderer["shortBylineText"].asObj()?.get("runs").asArr()
+                        .orEmpty()
+                    val bylineTokens = bylineRuns
+                        .mapNotNull { it.asObj()?.get("text").asStr()?.trim() }
+                        .filter { it.isNotBlank() && it != "•" && it != "·" && it != "-" }
+                    val artist = bylineTokens.firstOrNull()?.takeIf { it.isNotBlank() } ?: "Unknown Artist"
+                    val album = bylineTokens.getOrNull(1)
+                        ?.takeIf { !it.matches(Regex("^\\d{4}$")) && !it.contains("views", ignoreCase = true) }
+                        .orEmpty()
+                    val durText = renderer["lengthText"].asObj()?.get("runs").asArr()
+                        ?.joinToString("") { it.asObj()?.get("text").asStr().orEmpty() }
+                        ?: renderer["lengthText"].asObj()?.get("simpleText").asStr()
+                        .orEmpty()
+                    val durMs = parseDurationMsFromText(durText) ?: 205_000L
+                    if (durMs in 1L..60_000L || durMs > 900_000L) continue
+                    if (isNonMusicCategory(null, seedTrack.artist, title, artist)) continue
+                    if (isDisallowedUnofficialVersion("$title $artist", title, artist)) continue
+
+                    val thumbs = renderer["thumbnail"].asObj()?.get("thumbnails").asArr()
+                    val rawCover = thumbs?.lastOrNull()?.asObj()?.get("url").asStr().forceHttps()
+                        ?.replace(Regex("=w\\d+-h\\d+[^&]*"), "=w600-h600-l90-rj")
+                        ?: "https://i.ytimg.com/vi/$vid/hqdefault.jpg"
+                    val palette = paletteForIndex(idx + title.length)
+                    parsed += Track(
+                        id = "yt_$vid",
+                        title = title,
+                        artist = artist,
+                        album = album,
+                        coverUrl = rawCover,
+                        previewUrl = null,
+                        videoId = vid,
+                        durationMs = durMs,
+                        moodTag = "Mood Radio",
+                        genre = seedTrack.genre,
+                        accentHex = palette.first,
+                        secondaryHex = palette.second
+                    )
+                } else {
+                    val vid = extractVideoIdFromRenderer(renderer)?.takeIf { it.isNotBlank() } ?: continue
+                    if (vid == seedVideoId) continue
+                    val meta = parseInnerTubeRendererMeta(renderer, vid) ?: continue
+                    if (meta.durationMs in 1L..60_000L || meta.durationMs > 900_000L) continue
+                    if (isNonMusicCategory(null, seedTrack.artist, meta.title, meta.artist)) continue
+                    if (isDisallowedUnofficialVersion("${meta.title} ${meta.artist}", meta.title, meta.artist)) continue
+                    val thumb = extractInnerTubeThumbnail(renderer) ?: "https://i.ytimg.com/vi/$vid/hqdefault.jpg"
+                    val palette = paletteForIndex(idx + meta.title.length)
+                    parsed += Track(
+                        id = "yt_$vid",
+                        title = meta.title,
+                        artist = meta.artist,
+                        album = meta.album,
+                        coverUrl = thumb,
+                        previewUrl = null,
+                        videoId = vid,
+                        durationMs = meta.durationMs,
+                        moodTag = "Mood Radio",
+                        genre = seedTrack.genre,
+                        accentHex = palette.first,
+                        secondaryHex = palette.second
+                    )
+                }
+            }
+            parsed.distinctBy { it.videoId }.take(limit)
+        }.getOrElse { emptyList() }
+    }
+
     private data class InnerTubeParsedMeta(
         val title: String,
         val artist: String,

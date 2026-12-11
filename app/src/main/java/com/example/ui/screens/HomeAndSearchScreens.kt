@@ -18,16 +18,20 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -106,7 +110,7 @@ import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import java.util.Calendar
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(
     profile: UserProfile,
@@ -139,6 +143,7 @@ fun HomeScreen(
     onDismissRadioDj: () -> Unit = {},
     onMakeRadioDjSpicy: () -> Unit = {},
     onShareRadioDjCard: (RadioDjRoastCard) -> Unit = {},
+    hasIntegratedTopHeader: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalNoctyStrings.current
@@ -163,35 +168,59 @@ fun HomeScreen(
         curatedChannels.firstOrNull { it.id == selectedChannelId }
     }
 
-    PullToRefreshBox(
-        isRefreshing = isRefreshing,
-        onRefresh = onPullToRefresh,
-        modifier = modifier.fillMaxSize()
-    ) {
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = topOverlayPadding, bottom = bottomContentPadding)
-    ) {
-        item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val isCompactScreen = maxWidth < 360.dp
+        val isLargeScreen = maxWidth >= 600.dp
+        val horizPad = if (isCompactScreen) 14.dp else 20.dp
+        val carouselCardWidth = when {
+            isCompactScreen -> 142.dp
+            isLargeScreen -> 174.dp
+            else -> 158.dp
+        }
+        val carouselArtHeight = when {
+            isCompactScreen -> 122.dp
+            isLargeScreen -> 152.dp
+            else -> 138.dp
+        }
+
+        PullToRefreshBox(
+            isRefreshing = isRefreshing,
+            onRefresh = onPullToRefresh,
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 720.dp)
+                .align(Alignment.TopCenter)
+        ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .navigationBarsPadding(),
+            contentPadding = PaddingValues(top = topOverlayPadding, bottom = maxOf(bottomContentPadding, 120.dp))
+        ) {
+            item {
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .padding(end = 12.dp)
+                        .fillMaxWidth()
+                        .then(if (hasIntegratedTopHeader) Modifier else Modifier.statusBarsPadding())
+                        .padding(horizontal = horizPad, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = greetingText,
-                        style = MaterialTheme.typography.displayMedium,
-                        color = colors.textPrimary,
-                        maxLines = 2
-                    )
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 12.dp)
+                    ) {
+                        Text(
+                            text = greetingText,
+                            style = if (isCompactScreen) {
+                                MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold)
+                            } else {
+                                MaterialTheme.typography.displayMedium
+                            },
+                            color = colors.textPrimary,
+                            maxLines = 2
+                        )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = "@${profile.username} • ${profile.dailyStreak}d ${strings.streakLabel.lowercase()}",
@@ -260,7 +289,7 @@ fun HomeScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
+                    .padding(horizontal = horizPad)
                     .padding(bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -502,9 +531,10 @@ fun HomeScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.textPrimary
                             )
-                            Row(
+                            FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Surface(
                                     shape = CircleShape,
@@ -517,6 +547,8 @@ fun HomeScreen(
                                         text = if (isIndonesian) "Lanjut Dengar" else "Keep Listening",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = colors.textPrimary,
+                                        maxLines = 1,
+                                        softWrap = false,
                                         modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
                                     )
                                 }
@@ -531,6 +563,7 @@ fun HomeScreen(
                                         text = if (isIndonesian) "Roast Pedas 🔥" else "Spicy Roast 🔥",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = colors.textPrimary,
+                                        maxLines = 1,
                                         modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
                                     )
                                 }
@@ -545,6 +578,8 @@ fun HomeScreen(
                                         text = if (isIndonesian) "Bagikan Kartu 9:16" else "Share Card 9:16",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = colors.textPrimary,
+                                        maxLines = 1,
+                                        softWrap = false,
                                         modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
                                     )
                                 }
@@ -557,12 +592,15 @@ fun HomeScreen(
 
         if (recentTracks.isNotEmpty()) {
             item {
-                SectionHeader(title = strings.continueListening)
+                SectionHeader(title = strings.continueListening, horizPad = horizPad)
                 HorizontalTrackCarousel(
                     tracks = recentTracks.take(10),
                     currentTrackId = currentTrackId,
                     isPlaying = isPlaying,
                     showRank = false,
+                    cardWidth = carouselCardWidth,
+                    artHeight = carouselArtHeight,
+                    horizPad = horizPad,
                     onPlayTrack = { track -> onPlayTrack(track, recentTracks) },
                     onOpenArtist = onOpenArtist
                 )
@@ -575,7 +613,7 @@ fun HomeScreen(
                 LiquidGlassSurface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 12.dp)
+                        .padding(horizontal = horizPad, vertical = 12.dp)
                 ) {
                     Row(
                         modifier = Modifier
@@ -602,7 +640,7 @@ fun HomeScreen(
                 LiquidGlassSurface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 12.dp)
+                        .padding(horizontal = horizPad, vertical = 12.dp)
                 ) {
                     Row(
                         modifier = Modifier
@@ -629,9 +667,9 @@ fun HomeScreen(
         // Putar Cepat (Quick Play 2x3 translucent liquid glass grid)
         if (quickPlayPool.isNotEmpty()) {
             item {
-                SectionHeader(title = strings.quickPlayTitle)
+                SectionHeader(title = strings.quickPlayTitle, horizPad = horizPad)
                 Column(
-                    modifier = Modifier.padding(horizontal = 20.dp),
+                    modifier = Modifier.padding(horizontal = horizPad),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     quickPlayPool.chunked(2).forEach { rowPair ->
@@ -658,9 +696,9 @@ fun HomeScreen(
 
         // Mood Channel Pills
         item {
-            SectionHeader(title = strings.moodFilterTitle)
+            SectionHeader(title = strings.moodFilterTitle, horizPad = horizPad)
             LazyRow(
-                contentPadding = PaddingValues(horizontal = 20.dp),
+                contentPadding = PaddingValues(horizontal = horizPad),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 item {
@@ -686,12 +724,15 @@ fun HomeScreen(
         if (activeChannel != null && channelTracks.isNotEmpty()) {
             item {
                 val title = if (isIndonesian) activeChannel.titleId else activeChannel.titleEn
-                SectionHeader(title = title)
+                SectionHeader(title = title, horizPad = horizPad)
                 HorizontalTrackCarousel(
                     tracks = channelTracks,
                     currentTrackId = currentTrackId,
                     isPlaying = isPlaying,
                     showRank = false,
+                    cardWidth = carouselCardWidth,
+                    artHeight = carouselArtHeight,
+                    horizPad = horizPad,
                     onPlayTrack = { track -> onPlayTrack(track, channelTracks) },
                     onOpenArtist = onOpenArtist
                 )
@@ -701,12 +742,15 @@ fun HomeScreen(
 
         if (picksForYou.isNotEmpty()) {
             item {
-                SectionHeader(title = strings.picksForYou)
+                SectionHeader(title = strings.picksForYou, horizPad = horizPad)
                 HorizontalTrackCarousel(
                     tracks = picksForYou,
                     currentTrackId = currentTrackId,
                     isPlaying = isPlaying,
                     showRank = false,
+                    cardWidth = carouselCardWidth,
+                    artHeight = carouselArtHeight,
+                    horizPad = horizPad,
                     onPlayTrack = { track -> onPlayTrack(track, picksForYou) },
                     onOpenArtist = onOpenArtist
                 )
@@ -716,12 +760,15 @@ fun HomeScreen(
 
         if (indonesiaHits.isNotEmpty()) {
             item {
-                SectionHeader(title = strings.topHitsIndonesia)
+                SectionHeader(title = strings.topHitsIndonesia, horizPad = horizPad)
                 HorizontalTrackCarousel(
                     tracks = indonesiaHits,
                     currentTrackId = currentTrackId,
                     isPlaying = isPlaying,
                     showRank = true,
+                    cardWidth = carouselCardWidth,
+                    artHeight = carouselArtHeight,
+                    horizPad = horizPad,
                     onPlayTrack = { track -> onPlayTrack(track, indonesiaHits) },
                     onOpenArtist = onOpenArtist
                 )
@@ -731,12 +778,15 @@ fun HomeScreen(
 
         if (viralIndonesia.isNotEmpty()) {
             item {
-                SectionHeader(title = if (isIndonesian) "Viral & Trending" else "Viral & Trending")
+                SectionHeader(title = if (isIndonesian) "Viral & Trending" else "Viral & Trending", horizPad = horizPad)
                 HorizontalTrackCarousel(
                     tracks = viralIndonesia,
                     currentTrackId = currentTrackId,
                     isPlaying = isPlaying,
                     showRank = false,
+                    cardWidth = carouselCardWidth,
+                    artHeight = carouselArtHeight,
+                    horizPad = horizPad,
                     onPlayTrack = { track -> onPlayTrack(track, viralIndonesia) },
                     onOpenArtist = onOpenArtist
                 )
@@ -746,12 +796,15 @@ fun HomeScreen(
 
         if (newReleases.isNotEmpty()) {
             item {
-                SectionHeader(title = if (isIndonesian) "Rilis Baru" else "New Releases")
+                SectionHeader(title = if (isIndonesian) "Rilis Baru" else "New Releases", horizPad = horizPad)
                 HorizontalTrackCarousel(
                     tracks = newReleases,
                     currentTrackId = currentTrackId,
                     isPlaying = isPlaying,
                     showRank = false,
+                    cardWidth = carouselCardWidth,
+                    artHeight = carouselArtHeight,
+                    horizPad = horizPad,
                     onPlayTrack = { track -> onPlayTrack(track, newReleases) },
                     onOpenArtist = onOpenArtist
                 )
@@ -761,9 +814,9 @@ fun HomeScreen(
 
         if (globalTop50.isNotEmpty()) {
             item {
-                SectionHeader(title = strings.globalTop50)
+                SectionHeader(title = strings.globalTop50, horizPad = horizPad)
                 Column(
-                    modifier = Modifier.padding(horizontal = 20.dp),
+                    modifier = Modifier.padding(horizontal = horizPad),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     globalTop50.take(12).forEachIndexed { idx, track ->
@@ -780,6 +833,7 @@ fun HomeScreen(
                 }
             }
         }
+    }
     }
     }
 }
@@ -838,7 +892,7 @@ fun SearchOverlayScreen(
                         "Matched: ${matched.title} — ${matched.artist}"
                     }
                     onRecordShazamMatch(matched)
-                    onPlayTrack(matched, pool)
+                    onPlayTrack(matched, listOf(matched))
                 } else {
                     shazamStatus = if (isIndonesian) "Belum menemukan kecocokan." else "No acoustic match found."
                 }
@@ -1068,7 +1122,7 @@ fun SearchOverlayScreen(
                         rank = null,
                         isCurrent = track.id == currentTrackId,
                         isPlaying = track.id == currentTrackId && isPlaying,
-                        onPlay = { onPlayTrack(track, results) },
+                        onPlay = { onPlayTrack(track, listOf(track)) },
                         onToggleFavorite = { onToggleFavorite(track) },
                         onOpenArtist = { onOpenArtist(track.artist) }
                     )
@@ -1240,13 +1294,15 @@ fun SearchOverlayScreen(
 }
 
 @Composable
-private fun SectionHeader(title: String) {
+private fun SectionHeader(title: String, horizPad: Dp = 20.dp) {
     val colors = NoctyTheme.colors
     Text(
         text = title,
         style = MaterialTheme.typography.titleLarge,
         color = colors.textPrimary,
-        modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.padding(horizontal = horizPad, vertical = 8.dp)
     )
 }
 
@@ -1365,12 +1421,15 @@ private fun HorizontalTrackCarousel(
     currentTrackId: String?,
     isPlaying: Boolean,
     showRank: Boolean,
+    cardWidth: Dp = 158.dp,
+    artHeight: Dp = 138.dp,
+    horizPad: Dp = 20.dp,
     onPlayTrack: (Track) -> Unit,
     onOpenArtist: (String) -> Unit
 ) {
     val colors = NoctyTheme.colors
     LazyRow(
-        contentPadding = PaddingValues(horizontal = 20.dp),
+        contentPadding = PaddingValues(horizontal = horizPad),
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         itemsIndexed(tracks, key = { _, t -> t.id }) { index, track ->
@@ -1380,7 +1439,7 @@ private fun HorizontalTrackCarousel(
                 elevated = isCurrent,
                 accentBorderColor = if (isCurrent) track.accentColor else null,
                 modifier = Modifier
-                    .width(158.dp)
+                    .width(cardWidth)
                     .clickable { onPlayTrack(track) }
                     .testTag("carousel_track_${track.id}")
             ) {
@@ -1388,7 +1447,7 @@ private fun HorizontalTrackCarousel(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(138.dp)
+                            .height(artHeight)
                     ) {
                         NoctyCoverArt(
                             coverUrl = track.coverUrl,

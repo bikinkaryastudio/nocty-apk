@@ -3,8 +3,12 @@ package com.example.ui.screens
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabColorSchemeParams
 import androidx.browser.customtabs.CustomTabsIntent
+import com.example.data.remote.SpotifyImportManager
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -224,6 +228,9 @@ private fun ServiceMiniGlassCard(
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = Color.White,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                 )
             }
@@ -231,12 +238,40 @@ private fun ServiceMiniGlassCard(
     }
 }
 
+fun launchServiceAuthFlow(
+    context: Context,
+    service: ConnectedMusicService,
+    onOpenWebSessionBridge: (ConnectedMusicService) -> Unit
+) {
+    if (service == ConnectedMusicService.SPOTIFY) {
+        val manager = SpotifyImportManager()
+        if (manager.isOAuthPkceConfigured()) {
+            val uri = manager.buildAuthorizationUri(context)
+            launchCustomTabUri(context, uri)
+        } else {
+            onOpenWebSessionBridge(ConnectedMusicService.SPOTIFY)
+        }
+        return
+    }
+    onOpenWebSessionBridge(service)
+}
+
 fun launchServiceCustomTab(context: Context, service: ConnectedMusicService) {
     val targetUrl = when (service) {
-        ConnectedMusicService.SPOTIFY -> "https://accounts.spotify.com/login"
+        ConnectedMusicService.SPOTIFY -> {
+            val manager = SpotifyImportManager()
+            if (manager.isOAuthPkceConfigured()) {
+                launchCustomTabUri(context, manager.buildAuthorizationUri(context))
+                return
+            }
+            "https://accounts.spotify.com/en/login?continue=https%3A%2F%2Fopen.spotify.com%2F"
+        }
         ConnectedMusicService.YOUTUBE_MUSIC -> "https://music.youtube.com"
     }
-    val uri = Uri.parse(targetUrl)
+    launchCustomTabUri(context, Uri.parse(targetUrl))
+}
+
+private fun launchCustomTabUri(context: Context, uri: Uri) {
     val darkColorScheme = CustomTabColorSchemeParams.Builder()
         .setToolbarColor(0xFF101218.toInt())
         .setSecondaryToolbarColor(0xFF101218.toInt())
@@ -367,13 +402,31 @@ fun ServiceImportBottomSheet(
     onPlayMatched: (List<Track>) -> Unit,
     onSavePlaylistToLibrary: (String, List<Track>) -> Unit,
     onClearProgress: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onImportBackupJson: (String) -> Unit = {}
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val colors = NoctyTheme.colors
     val isIndo = LocalNoctyStrings.current.language == NoctyLanguage.INDONESIAN
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val clipboard = LocalClipboardManager.current
     var linkDraft by remember { mutableStateOf("") }
+    val jsonBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
+            }.onSuccess { rawJson ->
+                if (rawJson.isNotBlank()) {
+                    onImportBackupJson(rawJson)
+                    onDismiss()
+                }
+            }.onFailure {
+                Toast.makeText(context, "Gagal membaca file JSON", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
     val detectedService = remember(linkDraft, initialService) {
         val lower = linkDraft.lowercase()
         when {
@@ -545,8 +598,21 @@ fun ServiceImportBottomSheet(
                             .testTag("playlist_link_import_submit")
                     ) {
                         Text(
-                            text = if (isIndo) "Impor & Cocokkan ke Koleksi" else "Import & Match to Library",
+                            text = if (isIndo) "Impor Playlist (100+ Lagu)" else "Import Playlist (100+ Tracks)",
                             fontWeight = FontWeight.Bold
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { jsonBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                        shape = CircleShape,
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("playlist_import_json_backup_btn")
+                    ) {
+                        Text(
+                            text = if (isIndo) "Impor File Backup NOCTY (.json)" else "Import NOCTY Backup File (.json)",
+                            color = Color.White
                         )
                     }
                 }
@@ -577,36 +643,50 @@ fun ServiceImportBottomSheet(
                             val progressFraction = if (importProgress.totalCount > 0) {
                                 importProgress.matchedCount.toFloat() / importProgress.totalCount.toFloat()
                             } else 0f
-                            Text(
-                                text = if (isIndo) {
-                                    "Mencocokkan ${importProgress.matchedCount} dari ${importProgress.totalCount} lagu"
+                            val progressText = importProgress.statusMessage.ifBlank {
+                                if (isIndo) {
+                                    "Menarik daftar lagu: ${importProgress.matchedCount} / ${importProgress.totalCount} lagu"
                                 } else {
-                                    "Matching ${importProgress.matchedCount} of ${importProgress.totalCount} tracks"
-                                },
+                                    "Fetching tracks: ${importProgress.matchedCount} of ${importProgress.totalCount}"
+                                }
+                            }
+                            Text(
+                                text = progressText,
                                 style = MaterialTheme.typography.labelMedium.copy(
                                     fontFamily = JetBrainsMonoFontFamily,
                                     fontFeatureSettings = "tnum"
                                 ),
                                 color = Color(0xFF40C8FF)
                             )
-                            LinearProgressIndicator(
-                                progress = { progressFraction.coerceIn(0f, 1f) },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(6.dp)
-                                    .clip(CircleShape),
-                                color = Color(0xFF34C759),
-                                trackColor = Color.White.copy(alpha = 0.14f)
-                            )
+                            if (importProgress.isImporting && importProgress.totalCount <= 0) {
+                                LinearProgressIndicator(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(CircleShape),
+                                    color = Color(0xFF1DB954),
+                                    trackColor = Color.White.copy(alpha = 0.14f)
+                                )
+                            } else {
+                                LinearProgressIndicator(
+                                    progress = { progressFraction.coerceIn(0f, 1f) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(CircleShape),
+                                    color = Color(0xFF34C759),
+                                    trackColor = Color.White.copy(alpha = 0.14f)
+                                )
+                            }
 
                             if (importProgress.previewTracks.isNotEmpty()) {
                                 LazyColumn(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(if (importProgress.previewTracks.size > 3) 140.dp else (importProgress.previewTracks.size * 44).dp),
+                                        .height(if (importProgress.previewTracks.size > 4) 180.dp else (importProgress.previewTracks.size * 44).dp),
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    items(importProgress.previewTracks.take(20), key = { it.id + it.title }) { track ->
+                                    items(importProgress.previewTracks, key = { it.id + it.title }) { track ->
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             verticalAlignment = Alignment.CenterVertically,
@@ -693,9 +773,9 @@ fun ServiceImportBottomSheet(
                         ) {
                             Text(
                                 text = if (isIndo) {
-                                    "Perlu menyalin link playlist dari akunmu? Buka ${initialService.title} dengan aman melalui Chrome Custom Tabs."
+                                    "Sambungkan akun ${initialService.title} untuk menarik Lagu yang Disukai dan seluruh playlist (100+ lagu) langsung ke NOCTY."
                                 } else {
-                                    "Need to copy a playlist link from your account? Open ${initialService.title} safely via Chrome Custom Tabs."
+                                    "Connect your ${initialService.title} account to sync Liked Songs and full playlists (100+ tracks) straight into NOCTY."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.textSecondary
@@ -711,7 +791,7 @@ fun ServiceImportBottomSheet(
                                 Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color.White)
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = if (isIndo) "Masuk via Chrome Custom Tabs" else "Sign in via Chrome Custom Tabs",
+                                    text = if (isIndo) "Masuk & Sinkronkan ${initialService.title}" else "Sign in & Sync ${initialService.title}",
                                     color = Color.White
                                 )
                             }
@@ -759,10 +839,11 @@ fun ServiceImportBottomSheet(
                                     }
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(pl.name, style = MaterialTheme.typography.titleSmall, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text(pl.subtitle, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                                        val countSubtitle = if (pl.totalTrackCount > 0) "${pl.totalTrackCount} lagu • ${initialService.title}" else pl.subtitle
+                                        Text(countSubtitle, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
                                     }
                                     TextButton(onClick = { onSelectServicePlaylist(pl) }) {
-                                        Text(if (isIndo) "Muat" else "Load", color = Color(0xFF40C8FF))
+                                        Text(if (isIndo) "Impor" else "Import", color = Color(0xFF40C8FF))
                                     }
                                 }
                             }

@@ -22,9 +22,11 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -173,6 +175,9 @@ fun DepthCollageStudioTab(
                 if (decoded != null) {
                     val fg = DepthCollageExporter.extractSubjectCutout(context, decoded)
                     cutoutBitmap = fg
+                    if (fg != null) {
+                        depthEnabled = true
+                    }
                     segmentationNotice = if (fg != null) {
                         if (isIndo) "Subjek 3D berhasil dipisahkan (ML Kit)" else "3D subject separated (ML Kit)"
                     } else {
@@ -244,19 +249,38 @@ fun DepthCollageStudioTab(
         }
     }
 
-    Column(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .padding(bottom = 8.dp),
+            .padding(bottom = 8.dp)
+    ) {
+        val isCompactScreen = maxWidth < 360.dp
+        val isLargeScreen = maxWidth >= 600.dp
+        val headerHorizPad = if (isCompactScreen) 6.dp else 12.dp
+        val toolbarHorizPad = if (isCompactScreen) 8.dp else 12.dp
+        val toolbarGap = if (isCompactScreen) 5.dp else 8.dp
+        val baseTitleSp = when {
+            isCompactScreen -> 14f
+            isLargeScreen -> 18f
+            else -> 16f
+        }
+        val baseToolSp = when {
+            isCompactScreen -> 9.2f
+            isLargeScreen -> 11.2f
+            else -> 10.2f
+        }
+
+    Column(
+        modifier = Modifier.fillMaxSize(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         // 1. Minimalist Top Header: < | Nocty Depth Collage Studio | Simpan Poster
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+                .padding(horizontal = headerHorizPad, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(if (isCompactScreen) 4.dp else 8.dp)
         ) {
             IconButton(
                 onClick = onBack,
@@ -271,13 +295,20 @@ fun DepthCollageStudioTab(
                 )
             }
 
+            var headerTitleFontSp by remember(baseTitleSp) { mutableFloatStateOf(baseTitleSp) }
             Text(
                 text = "Nocty Depth Collage Studio",
-                style = MaterialTheme.typography.titleMedium,
+                fontSize = headerTitleFontSp.sp,
                 fontWeight = FontWeight.Bold,
                 color = colors.textPrimary,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                softWrap = false,
+                overflow = TextOverflow.Clip,
+                onTextLayout = { result ->
+                    if (result.didOverflowWidth && headerTitleFontSp > 11.5f) {
+                        headerTitleFontSp = (headerTitleFontSp - 0.5f).coerceAtLeast(11.5f)
+                    }
+                },
                 modifier = Modifier.weight(1f)
             )
 
@@ -291,9 +322,9 @@ fun DepthCollageStudioTab(
                     .testTag("depth_export_photo_button")
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(horizontal = if (isCompactScreen) 10.dp else 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     if (isExportingPhoto) {
                         CircularProgressIndicator(
@@ -306,15 +337,16 @@ fun DepthCollageStudioTab(
                             imageVector = Icons.Rounded.Download,
                             contentDescription = null,
                             tint = Color(0xFF0A0B10),
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(14.dp)
                         )
                     }
                     Text(
                         text = if (isExportingPhoto) "..." else if (isIndo) "Simpan Poster" else "Save Poster",
-                        style = MaterialTheme.typography.labelMedium,
+                        fontSize = if (isCompactScreen) 11.sp else 12.sp,
                         fontWeight = FontWeight.Bold,
                         color = if (isExportingPhoto) colors.textPrimary else Color(0xFF0A0B10),
-                        maxLines = 1
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -325,7 +357,7 @@ fun DepthCollageStudioTab(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp),
+                .padding(horizontal = if (isCompactScreen) 10.dp else 16.dp, vertical = 4.dp),
             contentAlignment = Alignment.Center
         ) {
             val availW = maxWidth
@@ -577,13 +609,15 @@ fun DepthCollageStudioTab(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(horizontal = toolbarHorizPad, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(toolbarGap)
         ) {
             DepthToolbarButton(
                 icon = Icons.Rounded.AddPhotoAlternate,
                 label = if (isIndo) "+ Tambah Foto" else "+ Add Photo",
                 selected = false,
+                baseFontSp = baseToolSp,
+                isCompact = isCompactScreen,
                 onClick = {
                     photoPicker.launch(
                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
@@ -597,6 +631,8 @@ fun DepthCollageStudioTab(
                 icon = Icons.Rounded.MusicNote,
                 label = if (isIndo) "Tambah Lagu" else "Add Songs",
                 selected = activeSheet == DepthToolSheet.SONGS,
+                baseFontSp = baseToolSp,
+                isCompact = isCompactScreen,
                 onClick = { activeSheet = DepthToolSheet.SONGS },
                 modifier = Modifier
                     .weight(1f)
@@ -606,6 +642,8 @@ fun DepthCollageStudioTab(
                 icon = Icons.Rounded.AutoAwesome,
                 label = if (isIndo) "Efek 3D Depth" else "3D Depth",
                 selected = activeSheet == DepthToolSheet.DEPTH_EFFECT,
+                baseFontSp = baseToolSp,
+                isCompact = isCompactScreen,
                 onClick = { activeSheet = DepthToolSheet.DEPTH_EFFECT },
                 modifier = Modifier
                     .weight(1f)
@@ -615,12 +653,15 @@ fun DepthCollageStudioTab(
                 icon = Icons.Rounded.Palette,
                 label = if (isIndo) "Gaya Poster" else "Poster Style",
                 selected = activeSheet == DepthToolSheet.POSTER_STYLE,
+                baseFontSp = baseToolSp,
+                isCompact = isCompactScreen,
                 onClick = { activeSheet = DepthToolSheet.POSTER_STYLE },
                 modifier = Modifier
                     .weight(1f)
                     .testTag("depth_tool_style")
             )
         }
+    }
     }
 
     if (activeSheet != DepthToolSheet.NONE) {
@@ -733,10 +774,13 @@ private fun DepthToolbarButton(
     icon: ImageVector,
     label: String,
     selected: Boolean,
+    baseFontSp: Float,
+    isCompact: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = NoctyTheme.colors
+    var fontSp by remember(label, baseFontSp) { mutableFloatStateOf(baseFontSp) }
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = if (selected) colors.lensFill else colors.pillBackground,
@@ -746,7 +790,10 @@ private fun DepthToolbarButton(
             .clickable(onClick = onClick)
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 9.dp),
+            modifier = Modifier.padding(
+                horizontal = if (isCompact) 4.dp else 6.dp,
+                vertical = if (isCompact) 8.dp else 9.dp
+            ),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
@@ -754,15 +801,21 @@ private fun DepthToolbarButton(
                 imageVector = icon,
                 contentDescription = label,
                 tint = if (selected) colors.accent else colors.textPrimary,
-                modifier = Modifier.size(19.dp)
+                modifier = Modifier.size(if (isCompact) 17.dp else 19.dp)
             )
             Text(
                 text = label,
-                fontSize = 10.sp,
+                fontSize = fontSp.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = if (selected) colors.textPrimary else colors.textSecondary,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                softWrap = false,
+                overflow = TextOverflow.Clip,
+                onTextLayout = { result ->
+                    if (result.didOverflowWidth && fontSp > 7.5f) {
+                        fontSp = (fontSp - 0.5f).coerceAtLeast(7.5f)
+                    }
+                }
             )
         }
     }

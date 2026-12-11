@@ -167,10 +167,12 @@ import com.example.data.model.CritterEvolutionStage
 import com.example.data.model.CritterPack
 import com.example.data.model.EqPreset
 import com.example.data.model.LyricLine
+import com.example.data.model.ManualMoodOverride
 import com.example.data.model.MvStreamCandidate
 import com.example.data.model.NoctyCritterArtwork
 import com.example.data.model.NoctyRepeatMode
 import com.example.data.model.NowPlayingViewMode
+import com.example.data.model.SmartMoodContextState
 import com.example.data.model.Track
 import com.example.data.model.TrackDownloadStatus
 import com.example.data.model.TransitionMode
@@ -186,6 +188,7 @@ import com.example.ui.components.NoctyCoverArt
 import com.example.ui.components.NoctyGlassChip
 import com.example.ui.components.NoctyGlassSlider
 import com.example.ui.components.NoctyGlassSwitch
+import com.example.ui.components.UpNextSmartMoodSection
 import com.example.ui.components.formatDurationMs
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.NoctyPalette
@@ -249,6 +252,8 @@ fun NowPlayingSheet(
     onOpenIslandSettings: () -> Unit = {},
     onOpenSlipNocty: () -> Unit = {},
     onRetryPlayback: () -> Unit = onTogglePlayPause,
+    moodContextState: SmartMoodContextState = SmartMoodContextState(),
+    onSelectMoodOverride: (ManualMoodOverride) -> Unit = {},
     radioDjRoast: com.example.data.model.RadioDjRoastCard? = null,
     onDismissRadioDj: () -> Unit = {},
     onMakeRadioDjSpicy: () -> Unit = {},
@@ -1541,6 +1546,7 @@ fun NowPlayingSheet(
 
     if (showQueueSheet) {
         val queueSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        var moodSelectorExpanded by remember { mutableStateOf(false) }
         ModalBottomSheet(
             onDismissRequest = { showQueueSheet = false },
             sheetState = queueSheetState,
@@ -1560,7 +1566,19 @@ fun NowPlayingSheet(
                     style = MaterialTheme.typography.headlineSmall,
                     color = colors.textPrimary
                 )
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(10.dp))
+                UpNextSmartMoodSection(
+                    moodState = moodContextState,
+                    isMoodRadioActive = playbackState.isMoodRadioActive,
+                    isRefreshingQueue = playbackState.isRadioRefreshing,
+                    expanded = moodSelectorExpanded,
+                    onToggleExpanded = { moodSelectorExpanded = !moodSelectorExpanded },
+                    onSelectMood = { selectedMood ->
+                        onSelectMoodOverride(selectedMood)
+                        moodSelectorExpanded = false
+                    }
+                )
+                Spacer(modifier = Modifier.height(12.dp))
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()

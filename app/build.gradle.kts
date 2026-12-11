@@ -24,6 +24,10 @@ android {
     resourceConfigurations += listOf("id", "en")
     buildConfigField("String", "SUPABASE_URL", "\"https://alwazmztlnnibcollkej.supabase.co\"")
     buildConfigField("String", "SUPABASE_ANON_KEY", "\"sb_publishable_mvtI2R1_82OL5sm8EMqR7Q_o5FuZXVd\"")
+    val spotifyClientId = (System.getenv("SPOTIFY_CLIENT_ID")
+      ?: (project.findProperty("SPOTIFY_CLIENT_ID") as? String)
+      ?: "").replace("\"", "")
+    buildConfigField("String", "SPOTIFY_CLIENT_ID", "\"$spotifyClientId\"")
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,

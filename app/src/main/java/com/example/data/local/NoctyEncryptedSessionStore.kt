@@ -23,7 +23,10 @@ data class EncryptedServiceSessionPayload(
     val accountLabel: String,
     val sessionCookieOrToken: String,
     val connectedAtMs: Long = System.currentTimeMillis(),
-    val playlists: List<ServicePlaylist> = emptyList()
+    val playlists: List<ServicePlaylist> = emptyList(),
+    val refreshToken: String? = null,
+    val expiresAtMs: Long = 0L,
+    val authMode: String = "web_session"
 )
 
 /**
@@ -47,14 +50,20 @@ class NoctyEncryptedSessionStore(context: Context) {
         service: ConnectedMusicService,
         accountLabel: String,
         cookieOrToken: String,
-        playlists: List<ServicePlaylist>
+        playlists: List<ServicePlaylist>,
+        refreshToken: String? = null,
+        expiresAtMs: Long = 0L,
+        authMode: String = "web_session"
     ) {
         val payload = EncryptedServiceSessionPayload(
             serviceCode = service.code,
             accountLabel = accountLabel.ifBlank { "${service.title} User" },
             sessionCookieOrToken = cookieOrToken,
             connectedAtMs = System.currentTimeMillis(),
-            playlists = playlists
+            playlists = playlists,
+            refreshToken = refreshToken,
+            expiresAtMs = expiresAtMs,
+            authMode = authMode
         )
         val encoded = json.encodeToString(payload)
         val encrypted = encryptString(encoded)
@@ -67,7 +76,28 @@ class NoctyEncryptedSessionStore(context: Context) {
             service = service,
             accountLabel = existing.accountLabel,
             cookieOrToken = existing.sessionCookieOrToken,
-            playlists = playlists
+            playlists = playlists,
+            refreshToken = existing.refreshToken,
+            expiresAtMs = existing.expiresAtMs,
+            authMode = existing.authMode
+        )
+    }
+
+    fun updateToken(
+        service: ConnectedMusicService,
+        newToken: String,
+        refreshToken: String? = null,
+        expiresAtMs: Long = 0L
+    ) {
+        val existing = loadRawPayload(service) ?: return
+        saveSession(
+            service = service,
+            accountLabel = existing.accountLabel,
+            cookieOrToken = newToken,
+            playlists = existing.playlists,
+            refreshToken = refreshToken ?: existing.refreshToken,
+            expiresAtMs = expiresAtMs,
+            authMode = existing.authMode
         )
     }
 
@@ -85,6 +115,15 @@ class NoctyEncryptedSessionStore(context: Context) {
 
     fun loadSessionToken(service: ConnectedMusicService): String? =
         loadRawPayload(service)?.sessionCookieOrToken
+
+    fun loadRefreshToken(service: ConnectedMusicService): String? =
+        loadRawPayload(service)?.refreshToken
+
+    fun loadTokenExpiresAtMs(service: ConnectedMusicService): Long =
+        loadRawPayload(service)?.expiresAtMs ?: 0L
+
+    fun loadAuthMode(service: ConnectedMusicService): String =
+        loadRawPayload(service)?.authMode ?: "web_session"
 
     fun clearSession(service: ConnectedMusicService) {
         prefs.edit().remove(keyFor(service)).apply()

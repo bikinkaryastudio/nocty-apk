@@ -62,7 +62,9 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DataObject
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material3.Surface
 import androidx.compose.ui.layout.ContentScale
@@ -105,6 +107,8 @@ fun LibraryScreen(
     onPlayTrack: (Track, List<Track>) -> Unit,
     onToggleFavorite: (Track) -> Unit,
     onOpenArtist: (String) -> Unit,
+    onImportNoctyBackupJson: (String) -> Unit = {},
+    hasIntegratedTopHeader: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalNoctyStrings.current
@@ -112,6 +116,22 @@ fun LibraryScreen(
     val colors = NoctyTheme.colors
     val context = LocalContext.current
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
+    var selectedPlaylistForDetail by remember { mutableStateOf<UserPlaylist?>(null) }
+    var playlistForExport by remember { mutableStateOf<UserPlaylist?>(null) }
+
+    val jsonBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
+            }.onSuccess { rawJson ->
+                if (rawJson.isNotBlank()) {
+                    onImportNoctyBackupJson(rawJson)
+                }
+            }
+        }
+    }
 
     // Zero-permission SAF Audio Picker (`audio/*`) fallback & manual multi-file import
     val audioPicker = rememberLauncherForActivityResult(
@@ -155,8 +175,8 @@ fun LibraryScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                    .then(if (hasIntegratedTopHeader) Modifier else Modifier.statusBarsPadding())
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -283,6 +303,17 @@ fun LibraryScreen(
                         testTag = "library_import_ytmusic"
                     )
                 }
+                item {
+                    LibraryImportPillCard(
+                        icon = Icons.Rounded.DataObject,
+                        title = if (isIndonesian) "Backup NOCTY (.json)" else "NOCTY Backup (.json)",
+                        subtitle = if (isIndonesian) "Impor instan 1 detik" else "1-sec instant import",
+                        accent = Color(0xFF34C759),
+                        connected = true,
+                        onClick = { jsonBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                        testTag = "library_import_backup_json"
+                    )
+                }
             }
             Spacer(modifier = Modifier.height(14.dp))
         }
@@ -345,9 +376,8 @@ fun LibraryScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 20.dp, vertical = 5.dp)
-                        .clickable {
-                            pl.tracks.firstOrNull()?.let { first -> onPlayTrack(first, pl.tracks) }
-                        }
+                        .clickable { selectedPlaylistForDetail = pl }
+                        .testTag("library_playlist_card_${pl.id}")
                 ) {
                     Row(
                         modifier = Modifier
@@ -355,19 +385,51 @@ fun LibraryScreen(
                             .padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        NoctyCoverArt(
-                            coverUrl = pl.tracks.firstOrNull()?.coverUrl,
-                            contentDescription = pl.name,
+                        PlaylistCollageCover(
+                            tracks = pl.tracks,
                             modifier = Modifier
                                 .size(50.dp)
                                 .clip(RoundedCornerShape(12.dp))
                         )
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(pl.name, style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
-                            Text("${pl.tracks.size} songs", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
+                            Text(
+                                text = pl.name,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (isIndonesian) "${pl.tracks.size} lagu • Ketuk untuk lihat & ekspor" else "${pl.tracks.size} songs • Tap to view & export",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
-                        Icon(Icons.Rounded.PlayArrow, contentDescription = "Play playlist", tint = colors.textPrimary)
+                        IconButton(
+                            onClick = { playlistForExport = pl },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("library_playlist_export_${pl.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.IosShare,
+                                contentDescription = if (isIndonesian) "Ekspor playlist" else "Export playlist",
+                                tint = Color(0xFF40C8FF)
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                pl.tracks.firstOrNull()?.let { first -> onPlayTrack(first, pl.tracks) }
+                            },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("library_playlist_play_${pl.id}")
+                        ) {
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = "Play playlist", tint = colors.textPrimary)
+                        }
                     }
                 }
             }
@@ -420,6 +482,26 @@ fun LibraryScreen(
                 onCreatePlaylist(name)
                 showCreatePlaylistDialog = false
             }
+        )
+    }
+
+    selectedPlaylistForDetail?.let { detailPlaylist ->
+        PlaylistDetailModalSheet(
+            playlist = detailPlaylist,
+            currentTrackId = currentTrackId,
+            isPlaying = isPlaying,
+            onPlayTrack = onPlayTrack,
+            onOpenExportSheet = { target ->
+                playlistForExport = target
+            },
+            onDismiss = { selectedPlaylistForDetail = null }
+        )
+    }
+
+    playlistForExport?.let { exportTarget ->
+        PlaylistExportBottomSheet(
+            playlist = exportTarget,
+            onDismiss = { playlistForExport = null }
         )
     }
 }
