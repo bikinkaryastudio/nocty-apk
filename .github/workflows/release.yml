@@ -91,16 +91,22 @@ jobs:
             echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > /tmp/ci-release.jks
             STORE_PASS="$RELEASE_STORE_PASSWORD"
             KEY_PASS="$RELEASE_KEY_PASSWORD"
+          elif [ -f nocty-signing.jks ]; then
+            keytool -importkeystore -noprompt \
+              -srckeystore nocty-signing.jks -srcstorepass noctyrelease2026 -srcalias nocty \
+              -destkeystore /tmp/ci-release.jks -deststorepass noctyrelease2026 -destalias upload -destkeypass noctyrelease2026
+            STORE_PASS="noctyrelease2026"
+            KEY_PASS="noctyrelease2026"
           else
             if [ ! -f debug.keystore ]; then
               if [ -f debug.keystore.base64 ]; then
                 base64 -d debug.keystore.base64 > debug.keystore
               else
-                echo "::error::debug.keystore.base64 tidak ditemukan; tidak bisa menandatangani APK secara konsisten."
+                echo "::error::nocty-signing.jks maupun debug.keystore.base64 tidak ditemukan; tidak bisa menandatangani APK secara konsisten."
                 exit 1
               fi
             fi
-            keytool -importkeystore \
+            keytool -importkeystore -noprompt \
               -srckeystore debug.keystore -srcstorepass android -srcalias androiddebugkey \
               -destkeystore /tmp/ci-release.jks -deststorepass android -destalias upload -destkeypass android
             STORE_PASS="android"
