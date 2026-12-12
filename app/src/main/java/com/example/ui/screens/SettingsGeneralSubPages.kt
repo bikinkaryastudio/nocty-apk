@@ -43,6 +43,8 @@ import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.Radio
+import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Vibration
 import androidx.compose.material.icons.outlined.Videocam
@@ -70,6 +72,7 @@ import com.example.data.model.AudioQuality
 import com.example.data.model.ConnectedMusicService
 import com.example.data.model.NoctySettingsState
 import com.example.data.model.ProfileBackgroundMode
+import com.example.data.model.RadioDjVoiceStyle
 import com.example.data.model.ServiceConnectionState
 import com.example.data.model.TransitionMode
 import com.example.data.model.UserProfile
@@ -199,8 +202,18 @@ internal fun PrivacySubPage(
                     onCheckedChange = { checked ->
                         onUpdateSettings { it.copy(snitchModeEnabled = checked) }
                     },
-                    showDivider = false,
+                    showDivider = true,
                     testTag = "privacy_snitch_mode_toggle"
+                )
+                IosInsetGroupedToggleRow(
+                    icon = Icons.Outlined.AccountCircle,
+                    title = if (isIndo) "Profil Sosial Publik (Bisa Dicari via @Username)" else "Public Social Profile (Searchable)",
+                    checked = settings.isSocialProfilePublic,
+                    onCheckedChange = { checked ->
+                        onUpdateSettings { it.copy(isSocialProfilePublic = checked) }
+                    },
+                    showDivider = false,
+                    testTag = "privacy_social_public_toggle"
                 )
             }
         }
@@ -373,6 +386,99 @@ internal fun TransitionModeSubPage(
                     },
                     showDivider = false
                 )
+            }
+        }
+
+        item {
+            IosSectionHeader(if (isIndo) "Saat Aplikasi Ditutup dari Recent Apps" else "When Swiped from Recent Apps")
+            IosInsetGroupedContainer {
+                val keepPlaying = !settings.stopMusicOnSwipeClose
+                IosInsetGroupedNavRow(
+                    icon = if (keepPlaying) Icons.Outlined.Check else Icons.Outlined.MusicNote,
+                    title = if (isIndo) "Lanjut Putar di Latar Belakang" else "Keep Playing in Background",
+                    valueText = if (keepPlaying) (if (isIndo) "Aktif" else "Active") else null,
+                    accentTint = if (keepPlaying) Color(0xFF34C759) else null,
+                    showChevron = false,
+                    showDivider = true,
+                    onClick = { onUpdateSettings { it.copy(stopMusicOnSwipeClose = false) } },
+                    testTag = "settings_swipe_keep_playing"
+                )
+                IosInsetGroupedNavRow(
+                    icon = if (!keepPlaying) Icons.Outlined.Check else Icons.Outlined.MusicNote,
+                    title = if (isIndo) "Hentikan Musik Saat Ditutup" else "Stop Music on Swipe Close",
+                    valueText = if (!keepPlaying) (if (isIndo) "Aktif" else "Active") else null,
+                    accentTint = if (!keepPlaying) Color(0xFF34C759) else null,
+                    showChevron = false,
+                    showDivider = false,
+                    onClick = { onUpdateSettings { it.copy(stopMusicOnSwipeClose = true) } },
+                    testTag = "settings_swipe_stop_music"
+                )
+            }
+        }
+
+        item {
+            IosSectionHeader(if (isIndo) "NOCTY AI Radio DJ (Penyiar Pribadi)" else "NOCTY AI Radio DJ (Personal Host)")
+            IosInsetGroupedContainer {
+                IosInsetGroupedToggleRow(
+                    icon = Icons.Outlined.Radio,
+                    title = if (isIndo) "Aktifkan AI Radio DJ Otomatis" else "Enable Automatic AI Radio DJ",
+                    checked = settings.aiRadioDjEnabled,
+                    onCheckedChange = { checked ->
+                        onUpdateSettings { it.copy(aiRadioDjEnabled = checked) }
+                    },
+                    showDivider = true,
+                    testTag = "settings_ai_radio_dj_toggle"
+                )
+                RadioDjVoiceStyle.entries.forEachIndexed { idx, style ->
+                    val selected = settings.aiRadioDjVoiceStyle == style
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                onUpdateSettings { it.copy(aiRadioDjVoiceStyle = style) }
+                            }
+                            .testTag("settings_radio_dj_voice_${style.code}")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (selected) Icons.Outlined.Check else Icons.Outlined.RecordVoiceOver,
+                                contentDescription = null,
+                                tint = if (selected) Color(0xFF34C759) else colors.textSecondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (isIndo) style.labelId else style.labelEn,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontSize = 15.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                                    ),
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (isIndo) style.descId else style.descEn,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary
+                                )
+                            }
+                        }
+                        if (idx != RadioDjVoiceStyle.entries.lastIndex) {
+                            HorizontalDivider(
+                                thickness = 0.5.dp,
+                                color = colors.glassBorderMid.copy(alpha = 0.50f),
+                                modifier = Modifier.padding(start = 52.dp)
+                            )
+                        }
+                    }
+                }
             }
         }
 

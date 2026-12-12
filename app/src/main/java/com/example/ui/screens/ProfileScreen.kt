@@ -1068,16 +1068,16 @@ fun ProfileScreen(
                                 }
                                 Column {
                                     Text(
-                                        text = "Nocty Recap",
+                                        text = "NOCTY Music Passport",
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.ExtraBold,
                                         color = Color.White
                                     )
                                     Text(
                                         text = if (isIndonesian) {
-                                            "Menit dengar, Genre Teratas & Kartu Story"
+                                            "Paspor musik interaktif, stempel & Story HD"
                                         } else {
-                                            "Minutes listened, Top Genre & Story Cards"
+                                            "Interactive music passport, stamps & HD Story"
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = Color.White.copy(alpha = 0.85f),

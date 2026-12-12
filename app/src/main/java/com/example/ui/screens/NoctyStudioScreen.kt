@@ -50,6 +50,7 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.material.icons.rounded.Waves
+import androidx.compose.material.icons.rounded.WbTwilight
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -126,7 +127,8 @@ enum class StudioSection {
     WEEKLY_AURA,
     ROAST_MY_TASTE,
     COMPATIBILITY_TEST,
-    LYRIC_WHISPER
+    LYRIC_WHISPER,
+    AMBIENT_CLOCK
 }
 
 @Composable
@@ -163,6 +165,11 @@ fun NoctyStudioScreen(
     onSaveLyricWhisper: (String, String) -> Unit = { _, _ -> },
     onPlayTrack: (Track, List<Track>) -> Unit = { _, _ -> },
     onSlipShared: () -> Unit = {},
+    isPlaying: Boolean = false,
+    sleepTimerRemainingSec: Int? = null,
+    sleepTimerEndOfTrack: Boolean = false,
+    onTogglePlayPause: () -> Unit = {},
+    onToggleFavorite: (Track) -> Unit = {},
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -198,6 +205,7 @@ fun NoctyStudioScreen(
         StudioSection.ROAST_MY_TASTE -> if (isIndo) "Roast Selera Musik" else "Roast My Taste"
         StudioSection.COMPATIBILITY_TEST -> if (isIndo) "Uji Kecocokan Musik" else "Music Compatibility"
         StudioSection.LYRIC_WHISPER -> strings.studioTabWhisper
+        StudioSection.AMBIENT_CLOCK -> if (isIndo) "Mode Ambient & Layar Malam" else "Ambient & Night Stand"
     }
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -207,12 +215,17 @@ fun NoctyStudioScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .widthIn(max = 600.dp)
+                    .then(
+                        if (activeSection != StudioSection.AMBIENT_CLOCK) {
+                            Modifier
+                                .statusBarsPadding()
+                                .navigationBarsPadding()
+                                .widthIn(max = 600.dp)
+                        } else Modifier
+                    )
                     .align(Alignment.TopCenter)
             ) {
-                if (activeSection != StudioSection.DEPTH_COLLAGE) {
+                if (activeSection != StudioSection.DEPTH_COLLAGE && activeSection != StudioSection.AMBIENT_CLOCK) {
                     IosCenteredTopBar(
                         title = topTitle,
                         backTag = "studio_back_button",
@@ -304,6 +317,18 @@ fun NoctyStudioScreen(
                             lyricWhispers = lyricWhispers,
                             onSaveLyricWhisper = onSaveLyricWhisper
                         )
+
+                        StudioSection.AMBIENT_CLOCK -> AmbientStandByClockScreen(
+                            track = activeTrack,
+                            isPlaying = isPlaying,
+                            dominantColor = dominantColor,
+                            secondaryColor = secondaryColor,
+                            sleepTimerRemainingSec = sleepTimerRemainingSec,
+                            sleepTimerEndOfTrack = sleepTimerEndOfTrack,
+                            onTogglePlayPause = onTogglePlayPause,
+                            onToggleFavorite = onToggleFavorite,
+                            onDismiss = navigateBackAction
+                        )
                     }
                 }
             }
@@ -367,8 +392,16 @@ private fun NoctyStudioGroupedMenu(
                     title = "Ambient Soundscape",
                     valueText = if (isIndo) "Hujan, Kafe & Ombak" else "Rain, Cafe & Waves",
                     onClick = { onSelectSection(StudioSection.AMBIENT_MIXER) },
-                    showDivider = false,
+                    showDivider = true,
                     testTag = "studio_tab_ambient_mixer"
+                )
+                IosInsetGroupedNavRow(
+                    icon = Icons.Rounded.WbTwilight,
+                    title = if (isIndo) "Mode Ambient & Layar Malam" else "Ambient & Night Stand Clock",
+                    valueText = "StandBy",
+                    onClick = { onSelectSection(StudioSection.AMBIENT_CLOCK) },
+                    showDivider = false,
+                    testTag = "studio_tab_ambient_clock"
                 )
             }
         }

@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDp
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -170,7 +171,10 @@ fun Ios26UnifiedMorphingDock(
     val displayMiniTrack = currentTrack ?: resumeFallbackTrack
     val isResumePrompt = currentTrack == null && resumeFallbackTrack != null
 
-    val fluffySpringFloat = spring<Float>(dampingRatio = 0.72f, stiffness = 280f)
+    val fluffySpringFloat = spring<Float>(
+        dampingRatio = Spring.DampingRatioLowBouncy,
+        stiffness = Spring.StiffnessMediumLow
+    )
     val transition = updateTransition(targetState = dockMode, label = "liquidGlassDockTransition")
 
     val navCompactProgress by transition.animateFloat(
@@ -207,7 +211,10 @@ fun Ios26UnifiedMorphingDock(
     val targetIndex = tabs.indexOfFirst { it.first == selectedTab }.coerceAtLeast(0)
     val animatedIndex by animateFloatAsState(
         targetValue = targetIndex.toFloat(),
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 280f),
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioLowBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
         label = "dockBubbleIndex"
     )
     val bubbleAlpha by animateFloatAsState(
@@ -330,7 +337,12 @@ fun Ios26UnifiedMorphingDock(
             val miniGapFull = 8.dp
             val hasFloatingMiniSpace = displayMiniTrack != null && !isSearchOpen && dockMode != BottomDockMode.MODE_C_PROFILE
             val containerHeight by transition.animateDp(
-                transitionSpec = { spring(dampingRatio = 0.72f, stiffness = 280f) },
+                transitionSpec = {
+                    spring(
+                        dampingRatio = Spring.DampingRatioLowBouncy,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                },
                 label = "containerHeight"
             ) { mode ->
                 if (mode == BottomDockMode.MODE_A_FULL && displayMiniTrack != null && !isSearchOpen) {

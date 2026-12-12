@@ -23,6 +23,7 @@ import com.example.data.model.NoctySettingsState
 import com.example.data.model.PerformancePresetMode
 import com.example.data.model.ProfileActivityStatus
 import com.example.data.model.ProfileBackgroundMode
+import com.example.data.model.RadioDjVoiceStyle
 import com.example.data.model.RecentTrackEntry
 import com.example.data.model.ShazamHistoryItem
 import com.example.data.model.SpaceCardItem
@@ -125,6 +126,13 @@ class PreferencesRepository(private val context: Context) {
         val PROFILE_ACTIVITY_STATUS = stringPreferencesKey("profile_activity_status")
         val SHAZAM_HISTORY_JSON = stringPreferencesKey("shazam_history_json")
         val SNITCH_MODE_ENABLED = booleanPreferencesKey("snitch_mode_enabled")
+        val STOP_MUSIC_ON_SWIPE_CLOSE = booleanPreferencesKey("stop_music_on_swipe_close")
+        val SOCIAL_PROFILE_PUBLIC = booleanPreferencesKey("social_profile_public")
+        val UPDATE_NOTIFICATIONS_ENABLED = booleanPreferencesKey("update_notifications_enabled")
+        val STREAK_REMINDER_ENABLED = booleanPreferencesKey("streak_reminder_enabled")
+        val HAS_PROMPTED_POST_NOTIFICATIONS = booleanPreferencesKey("has_prompted_post_notifications")
+        val AI_RADIO_DJ_ENABLED = booleanPreferencesKey("ai_radio_dj_enabled")
+        val AI_RADIO_DJ_VOICE_STYLE = stringPreferencesKey("ai_radio_dj_voice_style")
     }
 
     val settingsFlow: Flow<NoctySettingsState> = context.noctyDataStore.data.map { prefs ->
@@ -174,7 +182,14 @@ class PreferencesRepository(private val context: Context) {
             lastBenchmarkFps = prefs[Keys.LAST_BENCHMARK_FPS] ?: 0,
             lastBenchmarkRecommendedMode = prefs[Keys.LAST_BENCHMARK_MODE]?.let { PerformancePresetMode.fromCode(it) },
             profileActivityStatus = ProfileActivityStatus.fromCode(prefs[Keys.PROFILE_ACTIVITY_STATUS]),
-            snitchModeEnabled = prefs[Keys.SNITCH_MODE_ENABLED] ?: true
+            snitchModeEnabled = prefs[Keys.SNITCH_MODE_ENABLED] ?: true,
+            stopMusicOnSwipeClose = prefs[Keys.STOP_MUSIC_ON_SWIPE_CLOSE] ?: false,
+            isSocialProfilePublic = prefs[Keys.SOCIAL_PROFILE_PUBLIC] ?: true,
+            updateNotificationsEnabled = prefs[Keys.UPDATE_NOTIFICATIONS_ENABLED] ?: true,
+            streakReminderEnabled = prefs[Keys.STREAK_REMINDER_ENABLED] ?: true,
+            hasPromptedPostNotifications = prefs[Keys.HAS_PROMPTED_POST_NOTIFICATIONS] ?: false,
+            aiRadioDjEnabled = prefs[Keys.AI_RADIO_DJ_ENABLED] ?: true,
+            aiRadioDjVoiceStyle = RadioDjVoiceStyle.fromCode(prefs[Keys.AI_RADIO_DJ_VOICE_STYLE])
         )
     }
 
@@ -349,7 +364,14 @@ class PreferencesRepository(private val context: Context) {
                 lastBenchmarkFps = prefs[Keys.LAST_BENCHMARK_FPS] ?: 0,
                 lastBenchmarkRecommendedMode = prefs[Keys.LAST_BENCHMARK_MODE]?.let { PerformancePresetMode.fromCode(it) },
                 profileActivityStatus = ProfileActivityStatus.fromCode(prefs[Keys.PROFILE_ACTIVITY_STATUS]),
-                snitchModeEnabled = prefs[Keys.SNITCH_MODE_ENABLED] ?: true
+                snitchModeEnabled = prefs[Keys.SNITCH_MODE_ENABLED] ?: true,
+                stopMusicOnSwipeClose = prefs[Keys.STOP_MUSIC_ON_SWIPE_CLOSE] ?: false,
+                isSocialProfilePublic = prefs[Keys.SOCIAL_PROFILE_PUBLIC] ?: true,
+                updateNotificationsEnabled = prefs[Keys.UPDATE_NOTIFICATIONS_ENABLED] ?: true,
+                streakReminderEnabled = prefs[Keys.STREAK_REMINDER_ENABLED] ?: true,
+                hasPromptedPostNotifications = prefs[Keys.HAS_PROMPTED_POST_NOTIFICATIONS] ?: false,
+                aiRadioDjEnabled = prefs[Keys.AI_RADIO_DJ_ENABLED] ?: true,
+                aiRadioDjVoiceStyle = RadioDjVoiceStyle.fromCode(prefs[Keys.AI_RADIO_DJ_VOICE_STYLE])
             )
             val updated = transform(current)
             prefs[Keys.SHOW_NOW_PLAYING_FRIENDS] = updated.showNowPlayingToFriends
@@ -403,6 +425,19 @@ class PreferencesRepository(private val context: Context) {
             }
             prefs[Keys.PROFILE_ACTIVITY_STATUS] = updated.profileActivityStatus.code
             prefs[Keys.SNITCH_MODE_ENABLED] = updated.snitchModeEnabled
+            prefs[Keys.STOP_MUSIC_ON_SWIPE_CLOSE] = updated.stopMusicOnSwipeClose
+            prefs[Keys.SOCIAL_PROFILE_PUBLIC] = updated.isSocialProfilePublic
+            prefs[Keys.UPDATE_NOTIFICATIONS_ENABLED] = updated.updateNotificationsEnabled
+            prefs[Keys.STREAK_REMINDER_ENABLED] = updated.streakReminderEnabled
+            prefs[Keys.HAS_PROMPTED_POST_NOTIFICATIONS] = updated.hasPromptedPostNotifications
+            prefs[Keys.AI_RADIO_DJ_ENABLED] = updated.aiRadioDjEnabled
+            prefs[Keys.AI_RADIO_DJ_VOICE_STYLE] = updated.aiRadioDjVoiceStyle.code
+            context.getSharedPreferences(SERVICE_PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_STOP_MUSIC_ON_SWIPE_CLOSE, updated.stopMusicOnSwipeClose)
+                .putBoolean(KEY_UPDATE_NOTIFICATIONS, updated.updateNotificationsEnabled)
+                .putBoolean(KEY_STREAK_REMINDER, updated.streakReminderEnabled)
+                .apply()
         }
     }
 
@@ -834,6 +869,15 @@ class PreferencesRepository(private val context: Context) {
                 )
             )
         )
+    }
+
+    companion object {
+        const val SERVICE_PREFS_NAME = "nocty_service_prefs"
+        const val KEY_STOP_MUSIC_ON_SWIPE_CLOSE = "stop_music_on_swipe_close"
+        const val KEY_UPDATE_NOTIFICATIONS = "update_notifications_enabled"
+        const val KEY_STREAK_REMINDER = "streak_reminder_enabled"
+        const val KEY_LAST_PLAY_DATE = "last_play_date"
+        const val KEY_LAST_STREAK_REMINDER_DATE = "last_streak_reminder_date"
     }
 }
 

@@ -1384,6 +1384,19 @@ class NoctyPlayerManager(
         }
     }
 
+    fun setBroadcastDuckVolume(volume: Float) {
+        val clamped = volume.coerceIn(0.10f, 1.0f)
+        val args = Bundle().apply {
+            putFloat(NoctyPlaybackService.EXTRA_DUCK_VOLUME, clamped)
+        }
+        mediaController?.sendCustomCommand(
+            SessionCommand(NoctyPlaybackService.ACTION_SET_BROADCAST_DUCK_VOLUME, Bundle.EMPTY),
+            args
+        )
+    }
+
+    fun currentUpcomingTrack(): Track? = resolvePlannedNextTrack(_state.value)
+
     fun setSleepTimer(minutes: Int?, endOfTrack: Boolean = false) {
         sleepTimerJob?.cancel()
         val controller = mediaController

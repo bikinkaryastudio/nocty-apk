@@ -1,5 +1,8 @@
 package com.example.ui.components
 
+import android.app.ActivityManager
+import android.content.Context
+import android.os.Build
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
@@ -95,6 +98,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -276,10 +280,23 @@ fun AtmosphericMeshGlow(
     }
 }
 
+@Composable
+fun rememberSupportsAdaptiveBlur(): Boolean {
+    val context = LocalContext.current
+    return remember(context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            false
+        } else {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            am?.isLowRamDevice != true
+        }
+    }
+}
+
 /**
  * True iOS 26 Dark Frosted Liquid Glass Surface:
- * Translucent dark glass rgba(28, 28, 30, 0.65) + real-time Haze backdrop blur +
- * subtle top inner glass edge + crisp 1dp border rgba(255, 255, 255, 0.14).
+ * Translucent dark glass + real-time Haze backdrop blur on Android 12+ (or crisp 60 FPS layered
+ * translucent gradient glass on older / low-RAM devices) + subtle top inner edge + 0.8.dp border.
  */
 @Composable
 fun LiquidGlassSurface(
@@ -293,9 +310,20 @@ fun LiquidGlassSurface(
     val colors = NoctyTheme.colors
     val intensity = NoctyTheme.glassIntensity
     val perfFlags = NoctyTheme.performanceFlags
+    val supportsBlur = rememberSupportsAdaptiveBlur()
     val fillBase = if (elevated) colors.glassSurfaceElevated else colors.glassSurface
 
-    val blurModifier = if (hazeState != null && perfFlags.hazeGlass) {
+    val fallbackBrush = remember(fillBase, colors.isDark) {
+        Brush.verticalGradient(
+            colors = listOf(
+                fillBase.copy(alpha = (fillBase.alpha + 0.14f).coerceAtMost(0.92f)),
+                fillBase,
+                if (colors.isDark) Color(0xCC0D0E12) else Color(0xDDEEF2F8)
+            )
+        )
+    }
+
+    val blurModifier = if (supportsBlur && hazeState != null && perfFlags.hazeGlass) {
         Modifier.hazeEffect(
             state = hazeState,
             style = HazeStyle(
@@ -306,13 +334,13 @@ fun LiquidGlassSurface(
             )
         )
     } else {
-        Modifier.background(fillBase, shape)
+        Modifier.background(fallbackBrush, shape)
     }
 
     val borderBrush = if (accentBorderColor != null) {
         Brush.verticalGradient(
             listOf(
-                accentBorderColor.copy(alpha = 0.55f),
+                accentBorderColor.copy(alpha = 0.60f),
                 colors.glassBorderMid,
                 accentBorderColor.copy(alpha = 0.25f)
             )
@@ -333,7 +361,7 @@ fun LiquidGlassSurface(
                         drawRect(
                             brush = Brush.verticalGradient(
                                 colors = listOf(
-                                    Color.White.copy(alpha = if (colors.isDark) 0.06f else 0.35f),
+                                    Color.White.copy(alpha = if (colors.isDark) 0.08f else 0.38f),
                                     Color.Transparent
                                 ),
                                 startY = 0f,
@@ -343,7 +371,7 @@ fun LiquidGlassSurface(
                     }
                 } else Modifier
             )
-            .border(width = 1.dp, brush = borderBrush, shape = shape),
+            .border(width = 0.8.dp, brush = borderBrush, shape = shape),
         content = content
     )
 }
@@ -359,8 +387,17 @@ fun Ios26GlassPanel(
     val colors = NoctyTheme.colors
     val intensity = NoctyTheme.glassIntensity
     val perfFlags = NoctyTheme.performanceFlags
+    val supportsBlur = rememberSupportsAdaptiveBlur()
     val blurTint = if (colors.isDark) Color(0x781C1C1E) else Color(0x8CEFF3FA)
-    val hazeModifier = if (hazeState != null && perfFlags.hazeGlass) {
+    val fallbackBrush = remember(colors.dockSurface, colors.isDark) {
+        Brush.verticalGradient(
+            colors = listOf(
+                colors.dockSurface.copy(alpha = 0.90f),
+                if (colors.isDark) Color(0xE6141418) else Color(0xEBEBF0F8)
+            )
+        )
+    }
+    val hazeModifier = if (supportsBlur && hazeState != null && perfFlags.hazeGlass) {
         Modifier.hazeEffect(
             state = hazeState,
             style = HazeStyle(
@@ -371,7 +408,7 @@ fun Ios26GlassPanel(
             )
         )
     } else {
-        Modifier.background(colors.dockSurface, shape)
+        Modifier.background(fallbackBrush, shape)
     }
 
     Box(
@@ -390,7 +427,7 @@ fun Ios26GlassPanel(
                         drawRect(
                             brush = Brush.verticalGradient(
                                 colors = listOf(
-                                    Color.White.copy(alpha = if (colors.isDark) 0.07f else 0.42f),
+                                    Color.White.copy(alpha = if (colors.isDark) 0.08f else 0.44f),
                                     Color.Transparent
                                 ),
                                 startY = 0f,
@@ -401,7 +438,7 @@ fun Ios26GlassPanel(
                 } else Modifier
             )
             .border(
-                width = 1.dp,
+                width = 0.8.dp,
                 brush = Brush.verticalGradient(
                     listOf(colors.glassBorderTop, colors.glassBorderMid, colors.glassBorderBottom)
                 ),

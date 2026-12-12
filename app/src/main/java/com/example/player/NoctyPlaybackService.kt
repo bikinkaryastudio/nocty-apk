@@ -42,6 +42,7 @@ import coil3.toBitmap
 import com.example.MainActivity
 import com.example.NoctyApplication
 import com.example.R
+import com.example.data.local.PreferencesRepository
 import com.example.ui.screens.GlassLockScreenActivity
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
@@ -211,7 +212,9 @@ class NoctyPlaybackService : MediaSessionService() {
         const val ACTION_CANCEL_DECK_TRANSITION = "com.example.nocty.ACTION_CANCEL_DECK_TRANSITION"
         const val ACTION_IMMEDIATE_SWAP_DECK_B = "com.example.nocty.ACTION_IMMEDIATE_SWAP_DECK_B"
         const val ACTION_RESET_ACTIVE_DECK = "com.example.nocty.ACTION_RESET_ACTIVE_DECK"
+        const val ACTION_SET_BROADCAST_DUCK_VOLUME = "com.example.nocty.ACTION_SET_BROADCAST_DUCK_VOLUME"
         const val EXTRA_DURATION_SEC = "extra_duration_sec"
+        const val EXTRA_DUCK_VOLUME = "extra_duck_volume"
         const val EXTRA_END_OF_TRACK = "extra_end_of_track"
         const val EXTRA_SLEEP_REMAINING_SEC = "extra_sleep_remaining_sec"
         const val EXTRA_SLEEP_END_OF_TRACK = "extra_sleep_end_of_track"
@@ -246,6 +249,7 @@ class NoctyPlaybackService : MediaSessionService() {
     private var standbyReadyTrackId: String? = null
     private var lastSleepRemainingSec: Int = -1
     private var lastMixActive: Boolean = false
+    private var broadcastDuckMultiplier: Float = 1.0f
 
     private val cmdLove = SessionCommand(ACTION_TOGGLE_LOVE, Bundle.EMPTY)
     private val cmdClose = SessionCommand(ACTION_CLOSE_PLAYER, Bundle.EMPTY)
@@ -256,6 +260,7 @@ class NoctyPlaybackService : MediaSessionService() {
     private val cmdCancelDeckTransition = SessionCommand(ACTION_CANCEL_DECK_TRANSITION, Bundle.EMPTY)
     private val cmdImmediateSwapDeckB = SessionCommand(ACTION_IMMEDIATE_SWAP_DECK_B, Bundle.EMPTY)
     private val cmdResetActiveDeck = SessionCommand(ACTION_RESET_ACTIVE_DECK, Bundle.EMPTY)
+    private val cmdSetBroadcastDuckVolume = SessionCommand(ACTION_SET_BROADCAST_DUCK_VOLUME, Bundle.EMPTY)
 
     private val screenOffReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -434,6 +439,7 @@ class NoctyPlaybackService : MediaSessionService() {
                 .add(cmdCancelDeckTransition)
                 .add(cmdImmediateSwapDeckB)
                 .add(cmdResetActiveDeck)
+                .add(cmdSetBroadcastDuckVolume)
                 .build()
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                 .setAvailableSessionCommands(sessionCommands)
@@ -491,8 +497,14 @@ class NoctyPlaybackService : MediaSessionService() {
                     activeDeck.pause()
                     activeDeck.stop()
                     activeDeck.clearMediaItems()
-                    activeDeck.volume = 1.0f
+                    activeDeck.volume = broadcastDuckMultiplier
                     updatePowerAndWifiLocks(false)
+                }
+                ACTION_SET_BROADCAST_DUCK_VOLUME -> {
+                    broadcastDuckMultiplier = args.getFloat(EXTRA_DUCK_VOLUME, 1.0f).coerceIn(0.10f, 1.0f)
+                    if (deckTransitionJob?.isActive != true && sleepTimerJob?.isActive != true) {
+                        activeDeck.volume = broadcastDuckMultiplier
+                    }
                 }
             }
             return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
@@ -693,7 +705,21 @@ class NoctyPlaybackService : MediaSessionService() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         isTaskRemovedInBackground = true
+        val stopOnSwipeClose = getSharedPreferences(
+            PreferencesRepository.SERVICE_PREFS_NAME,
+            MODE_PRIVATE
+        ).getBoolean(PreferencesRepository.KEY_STOP_MUSIC_ON_SWIPE_CLOSE, false)
+
         val player = mediaSession?.player ?: activeDeck
+        if (stopOnSwipeClose) {
+            runCatching {
+                player.playWhenReady = false
+                player.pause()
+            }
+            stopSelf()
+            return
+        }
+
         val managerActive = NoctyPlayerManager.instanceOrNull()?.isActivelyResolvingOrPlaying() == true
         // Never call stopSelf() while player.isPlaying or player.playWhenReady is true (or resolving next track)
         val keepAlive = player.isPlaying || player.playWhenReady || managerActive
@@ -858,8 +884,8 @@ class NoctyPlaybackService : MediaSessionService() {
                 val t = step.toFloat() / steps.toFloat()
                 // Smooth equal-power crossfade curve
                 val angle = t * (Math.PI / 2.0)
-                outgoing.volume = kotlin.math.cos(angle).toFloat().coerceIn(0f, 1f)
-                incoming.volume = kotlin.math.sin(angle).toFloat().coerceIn(0f, 1f)
+                outgoing.volume = (kotlin.math.cos(angle).toFloat().coerceIn(0f, 1f)) * broadcastDuckMultiplier
+                incoming.volume = (kotlin.math.sin(angle).toFloat().coerceIn(0f, 1f)) * broadcastDuckMultiplier
 
                 if (modeCode == "automix") {
                     // Subtle DJ Bass-Swap EQ curve on outgoing tail
@@ -873,7 +899,7 @@ class NoctyPlaybackService : MediaSessionService() {
             }
 
             // Finalize handoff cleanly onto incoming deck
-            incoming.volume = 1.0f
+            incoming.volume = broadcastDuckMultiplier
             outgoing.volume = 1.0f
             outgoing.pause()
             outgoing.stop()
@@ -906,7 +932,7 @@ class NoctyPlaybackService : MediaSessionService() {
             precueStandbyDeck(session, args)
         }
 
-        incoming.volume = 1.0f
+        incoming.volume = broadcastDuckMultiplier
         incoming.playWhenReady = true
         incoming.play()
 
@@ -933,7 +959,7 @@ class NoctyPlaybackService : MediaSessionService() {
         deckTransitionJob = null
         lastMixActive = false
         runCatching {
-            activeDeck.volume = 1.0f
+            activeDeck.volume = broadcastDuckMultiplier
             standbyDeck.volume = 0f
             standbyDeck.pause()
             standbyDeck.stop()

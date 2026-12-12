@@ -534,7 +534,14 @@ data class NoctySettingsState(
     val lastBenchmarkFps: Int = 0,
     val lastBenchmarkRecommendedMode: PerformancePresetMode? = null,
     val profileActivityStatus: ProfileActivityStatus = ProfileActivityStatus.LISTENING,
-    val snitchModeEnabled: Boolean = true
+    val snitchModeEnabled: Boolean = true,
+    val stopMusicOnSwipeClose: Boolean = false,
+    val isSocialProfilePublic: Boolean = true,
+    val updateNotificationsEnabled: Boolean = true,
+    val streakReminderEnabled: Boolean = true,
+    val hasPromptedPostNotifications: Boolean = false,
+    val aiRadioDjEnabled: Boolean = true,
+    val aiRadioDjVoiceStyle: RadioDjVoiceStyle = RadioDjVoiceStyle.ROAST_CASUAL
 ) {
     val activePerformanceEffectsCount: Int
         get() = listOf(
@@ -846,4 +853,52 @@ data class SmartMoodContextState(
     val isLockedManually: Boolean = false,
     val isRefreshingQueue: Boolean = false
 )
+
+enum class RadioDjVoiceStyle(
+    val code: String,
+    val labelId: String,
+    val labelEn: String,
+    val descId: String,
+    val descEn: String,
+    val edgeVoiceName: String,
+    val elevenLabsVoiceId: String
+) {
+    ROAST_CASUAL(
+        code = "roast_casual",
+        labelId = "Santai & Roast",
+        labelEn = "Casual & Roast",
+        descId = "Penyiar ekspresif, santai, dan suka bercanda ringan",
+        descEn = "Expressive, laid-back host with playful roasts",
+        edgeVoiceName = "id-ID-ArdiNeural",
+        elevenLabsVoiceId = "pNInz6obpgDQGcFmaJgB"
+    ),
+    LATE_NIGHT_CALM(
+        code = "late_night_calm",
+        labelId = "Tenang Malam",
+        labelEn = "Late Night Calm",
+        descId = "Suara hangat & menenangkan untuk sesi larut malam",
+        descEn = "Warm, soothing host voice for late-night sessions",
+        edgeVoiceName = "id-ID-GadisNeural",
+        elevenLabsVoiceId = "pNInz6obpgDQGcFmaJgB"
+    );
+
+    companion object {
+        fun fromCode(code: String?): RadioDjVoiceStyle =
+            entries.firstOrNull { it.code == code } ?: ROAST_CASUAL
+    }
+}
+
+data class RadioDjBroadcastState(
+    val isSpeaking: Boolean = false,
+    val isLoading: Boolean = false,
+    val isMiniPodcast: Boolean = false,
+    val subtitleText: String = "",
+    val category: String = "",
+    val sourceLabel: String = "",
+    val voiceStyle: RadioDjVoiceStyle = RadioDjVoiceStyle.ROAST_CASUAL,
+    val workerCallsUsedToday: Int = 0,
+    val workerCallsLimitPerDay: Int = 3,
+    val errorMessage: String? = null
+)
+
 

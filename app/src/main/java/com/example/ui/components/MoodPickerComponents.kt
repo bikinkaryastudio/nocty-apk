@@ -84,7 +84,8 @@ fun UpNextSmartMoodSection(
     val reasonText = if (isIndo) moodState.reasonId else moodState.reasonEn
     val pillShape = RoundedCornerShape(22.dp)
 
-    val glassModifier = if (hazeState != null && perfFlags.hazeGlass) {
+    val supportsBlur = rememberSupportsAdaptiveBlur()
+    val glassModifier = if (supportsBlur && hazeState != null && perfFlags.hazeGlass) {
         Modifier.hazeEffect(
             state = hazeState,
             style = HazeStyle(
@@ -95,7 +96,7 @@ fun UpNextSmartMoodSection(
             )
         )
     } else {
-        Modifier.background(Color.White.copy(alpha = 0.09f))
+        Modifier.background(Color.White.copy(alpha = 0.11f))
     }
 
     Column(
@@ -108,7 +109,7 @@ fun UpNextSmartMoodSection(
                 .clip(pillShape)
                 .then(glassModifier)
                 .border(
-                    width = 0.6.dp,
+                    width = 0.8.dp,
                     color = if (moodState.isLockedManually) {
                         NoctyPalette.CyanPrism.copy(alpha = 0.55f)
                     } else {

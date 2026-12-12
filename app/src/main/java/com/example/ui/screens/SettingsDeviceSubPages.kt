@@ -206,6 +206,38 @@ internal fun DynamicIslandLockSubPage(
                     },
                     showDivider = true
                 )
+                IosInsetGroupedToggleRow(
+                    icon = Icons.Outlined.NotificationsActive,
+                    title = if (isIndo) "Notifikasi Pembaruan & Blend" else "App Updates & Blend Alerts",
+                    checked = settings.updateNotificationsEnabled,
+                    onCheckedChange = { checked ->
+                        onUpdateSettings { it.copy(updateNotificationsEnabled = checked) }
+                        if (checked && !permSnapshot.notificationGranted &&
+                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    },
+                    showDivider = true,
+                    testTag = "settings_toggle_update_notifs"
+                )
+                IosInsetGroupedToggleRow(
+                    icon = Icons.Outlined.NotificationsActive,
+                    title = if (isIndo) "Pengingat Streak Harian (Malam)" else "Daily Streak Reminder (Evening)",
+                    checked = settings.streakReminderEnabled,
+                    onCheckedChange = { checked ->
+                        onUpdateSettings { it.copy(streakReminderEnabled = checked) }
+                        if (checked && !permSnapshot.notificationGranted &&
+                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    },
+                    showDivider = true,
+                    testTag = "settings_toggle_streak_notifs"
+                )
 
                 Column(
                     modifier = Modifier.padding(16.dp),

@@ -547,8 +547,20 @@ private fun SettingsIosInsetHomeList(
                     onCheckedChange = { checked ->
                         onUpdateSettings { it.copy(gaplessPlayback = checked) }
                     },
-                    showDivider = false,
+                    showDivider = true,
                     testTag = "settings_toggle_gapless"
+                )
+                IosInsetGroupedNavRow(
+                    icon = Icons.Outlined.Smartphone,
+                    title = if (isIndo) "Saat Ditutup dari Recent Apps" else "When Swiped Closed",
+                    valueText = if (settings.stopMusicOnSwipeClose) {
+                        if (isIndo) "Hentikan Musik" else "Stop Playback"
+                    } else {
+                        if (isIndo) "Lanjut Putar" else "Keep Playing"
+                    },
+                    onClick = { onSelectCategory(SettingsCategory.TRANSITION_MODE) },
+                    showDivider = false,
+                    testTag = "settings_row_swipe_close_behavior"
                 )
             }
         }

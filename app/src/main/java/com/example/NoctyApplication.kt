@@ -4,6 +4,8 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.os.Build
+import com.example.system.NoctySystemNotificationManager
+import com.example.system.NoctyWorkSchedulers
 import com.vanniktech.emoji.EmojiManager
 import com.vanniktech.emoji.ios.IosEmojiProvider
 
@@ -15,6 +17,8 @@ class NoctyApplication : Application() {
             EmojiManager.install(IosEmojiProvider())
         }
         ensurePlaybackNotificationChannel()
+        NoctySystemNotificationManager.ensureChannels(this)
+        NoctyWorkSchedulers.schedulePeriodicWorkers(this)
     }
 
     private fun ensurePlaybackNotificationChannel() {

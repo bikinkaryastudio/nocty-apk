@@ -446,7 +446,7 @@ fun HomeScreen(
 
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Nocty Recap",
+                                text = "NOCTY Music Passport",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = colors.textPrimary,
@@ -456,9 +456,9 @@ fun HomeScreen(
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
                                 text = if (isIndonesian) {
-                                    "Statistik musik, Genre Teratas & 5-Slide Story"
+                                    "Paspor musik 4 halaman, stempel & Story HD"
                                 } else {
-                                    "Listening stats, Top Genre & 5-Slide Stories"
+                                    "4-page music passport, stamps & HD Story"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colors.textSecondary,

@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.accounts.AccountManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -238,37 +239,74 @@ private fun ServiceMiniGlassCard(
     }
 }
 
+fun createGoogleAccountPickerIntent(): Intent =
+    AccountManager.newChooseAccountIntent(
+        null,
+        null,
+        arrayOf("com.google"),
+        null,
+        null,
+        null,
+        null
+    )
+
+fun launchSpotifyAuthFlow(
+    context: Context,
+    onShowInstantLinkSyncGuide: () -> Unit
+) {
+    val manager = SpotifyImportManager()
+    if (!manager.isOAuthPkceConfigured()) {
+        onShowInstantLinkSyncGuide()
+        return
+    }
+    val authUri = manager.buildAuthorizationUri(context)
+    // If native Spotify app is installed and accepts the authorize intent directly, let it handle 1-tap approval
+    if (SpotifyImportManager.isSpotifyAppInstalled(context)) {
+        val nativeSpotifyIntent = Intent(Intent.ACTION_VIEW, authUri).apply {
+            setPackage(SpotifyImportManager.SPOTIFY_PACKAGE_NAME)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val canHandleDirectly = runCatching {
+            context.packageManager.queryIntentActivities(nativeSpotifyIntent, 0).isNotEmpty()
+        }.getOrDefault(false)
+        if (canHandleDirectly) {
+            val launched = runCatching { context.startActivity(nativeSpotifyIntent) }.isSuccess
+            if (launched) return
+        }
+    }
+    launchCustomTabUri(context, authUri)
+}
+
+fun launchYtMusicCustomTab(context: Context, chosenEmail: String? = null) {
+    val cleanEmail = chosenEmail?.trim().orEmpty()
+    val targetUri = if (cleanEmail.isNotBlank()) {
+        Uri.parse("https://accounts.google.com/AccountChooser").buildUpon()
+            .appendQueryParameter("Email", cleanEmail)
+            .appendQueryParameter("continue", "https://music.youtube.com/")
+            .build()
+    } else {
+        Uri.parse("https://music.youtube.com")
+    }
+    launchCustomTabUri(context, targetUri)
+}
+
 fun launchServiceAuthFlow(
     context: Context,
     service: ConnectedMusicService,
-    onOpenWebSessionBridge: (ConnectedMusicService) -> Unit
+    onRequestGoogleAccountPicker: () -> Unit = {},
+    onShowSpotifyInstantSyncGuide: () -> Unit = {}
 ) {
-    if (service == ConnectedMusicService.SPOTIFY) {
-        val manager = SpotifyImportManager()
-        if (manager.isOAuthPkceConfigured()) {
-            val uri = manager.buildAuthorizationUri(context)
-            launchCustomTabUri(context, uri)
-        } else {
-            onOpenWebSessionBridge(ConnectedMusicService.SPOTIFY)
-        }
-        return
+    when (service) {
+        ConnectedMusicService.SPOTIFY -> launchSpotifyAuthFlow(context, onShowSpotifyInstantSyncGuide)
+        ConnectedMusicService.YOUTUBE_MUSIC -> onRequestGoogleAccountPicker()
     }
-    onOpenWebSessionBridge(service)
 }
 
 fun launchServiceCustomTab(context: Context, service: ConnectedMusicService) {
-    val targetUrl = when (service) {
-        ConnectedMusicService.SPOTIFY -> {
-            val manager = SpotifyImportManager()
-            if (manager.isOAuthPkceConfigured()) {
-                launchCustomTabUri(context, manager.buildAuthorizationUri(context))
-                return
-            }
-            "https://accounts.spotify.com/en/login?continue=https%3A%2F%2Fopen.spotify.com%2F"
-        }
-        ConnectedMusicService.YOUTUBE_MUSIC -> "https://music.youtube.com"
+    when (service) {
+        ConnectedMusicService.SPOTIFY -> launchSpotifyAuthFlow(context) {}
+        ConnectedMusicService.YOUTUBE_MUSIC -> launchYtMusicCustomTab(context, null)
     }
-    launchCustomTabUri(context, Uri.parse(targetUrl))
 }
 
 private fun launchCustomTabUri(context: Context, uri: Uri) {
@@ -403,7 +441,8 @@ fun ServiceImportBottomSheet(
     onSavePlaylistToLibrary: (String, List<Track>) -> Unit,
     onClearProgress: () -> Unit,
     onDismiss: () -> Unit,
-    onImportBackupJson: (String) -> Unit = {}
+    onImportBackupJson: (String) -> Unit = {},
+    instantLinkGuideActive: Boolean = false
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val colors = NoctyTheme.colors
@@ -500,7 +539,38 @@ fun ServiceImportBottomSheet(
                 }
             }
 
-            // Jalur Utama: Impor via Link Playlist (Tanpa Login & Tanpa API Key)
+            if (instantLinkGuideActive || (initialService == ConnectedMusicService.SPOTIFY && !SpotifyImportManager().isOAuthPkceConfigured())) {
+                LiquidGlassSurface(
+                    shape = RoundedCornerShape(16.dp),
+                    accentBorderColor = Color(0xFF1DB954).copy(alpha = 0.55f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("spotify_instant_link_guide_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = if (isIndo) "Mode Sinkronisasi Link Instan Aktif" else "Instant Link Sync Mode Active",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF1DB954)
+                        )
+                        Text(
+                            text = if (isIndo) {
+                                "SPOTIFY_CLIENT_ID belum disetel untuk OAuth 1-ketukan. Tempel Link Profil (open.spotify.com/user/...) atau Link Playlist (open.spotify.com/playlist/...) di bawah untuk langsung menyinkronkan semua playlist publik & 100+ lagu!"
+                            } else {
+                                "SPOTIFY_CLIENT_ID is not set for 1-tap OAuth. Paste your Profile Link (open.spotify.com/user/...) or Playlist Link below to sync all public playlists & 100+ tracks immediately!"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.82f)
+                        )
+                    }
+                }
+            }
+
+            // Jalur Utama: Sinkronisasi Link Instan (Profil & Playlist 100+ Lagu tanpa Login)
             LiquidGlassSurface(
                 shape = RoundedCornerShape(20.dp),
                 accentBorderColor = Color(0xFF40C8FF).copy(alpha = 0.45f),
@@ -539,7 +609,7 @@ fun ServiceImportBottomSheet(
                                 Icon(Icons.Rounded.Link, contentDescription = null, tint = Color(0xFF40C8FF), modifier = Modifier.size(18.dp))
                             }
                             Text(
-                                text = if (isIndo) "Impor via Link Playlist (Tanpa Login)" else "Import via Playlist Link (No Login)",
+                                text = if (isIndo) "Sinkronisasi Link Instan (Tanpa Login)" else "Instant Link Sync (No Login)",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = Color.White
@@ -565,9 +635,9 @@ fun ServiceImportBottomSheet(
 
                     Text(
                         text = if (isIndo) {
-                            "Tempel tautan playlist Spotify atau YouTube Music untuk langsung mengekstrak daftar lagu, mencocokkan audio, dan menyimpannya ke Koleksi."
+                            "Tempel link Profil Spotify (open.spotify.com/user/...), Playlist Spotify (open.spotify.com/playlist/...), atau Playlist YouTube Music (music.youtube.com/playlist?list=...) untuk menarik 100+ lagu otomatis."
                         } else {
-                            "Paste a Spotify or YouTube Music playlist link to extract tracks, auto-match audio, and save straight to Library."
+                            "Paste a Spotify Profile (open.spotify.com/user/...), Spotify Playlist, or YouTube Music Playlist link (music.youtube.com/playlist?list=...) to sync 100+ tracks automatically."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary
@@ -578,7 +648,7 @@ fun ServiceImportBottomSheet(
                         onValueChange = { linkDraft = it },
                         placeholder = {
                             Text(
-                                "https://open.spotify.com/playlist/... atau music.youtube.com/playlist?list=...",
+                                "open.spotify.com/user/... atau playlist/... atau music.youtube.com/playlist?list=...",
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -598,7 +668,7 @@ fun ServiceImportBottomSheet(
                             .testTag("playlist_link_import_submit")
                     ) {
                         Text(
-                            text = if (isIndo) "Impor Playlist (100+ Lagu)" else "Import Playlist (100+ Tracks)",
+                            text = if (isIndo) "Sinkronkan Link (100+ Lagu)" else "Sync Link (100+ Tracks)",
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -763,7 +833,7 @@ fun ServiceImportBottomSheet(
                 }
             }
 
-            // Secondary Chrome Custom Tabs Shortcut or Connected Playlists
+            // Secondary Direct App / Chrome Custom Tabs / Google Account Picker Shortcut
             if (initialService != null) {
                 if (serviceConnection == null || !serviceConnection.isConnected) {
                     LiquidGlassSurface(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
@@ -772,10 +842,17 @@ fun ServiceImportBottomSheet(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = if (isIndo) {
-                                    "Sambungkan akun ${initialService.title} untuk menarik Lagu yang Disukai dan seluruh playlist (100+ lagu) langsung ke NOCTY."
-                                } else {
-                                    "Connect your ${initialService.title} account to sync Liked Songs and full playlists (100+ tracks) straight into NOCTY."
+                                text = when (initialService) {
+                                    ConnectedMusicService.SPOTIFY -> if (isIndo) {
+                                        "Terhubung 1 ketukan via aplikasi Spotify atau Chrome Custom Tabs tanpa mengetik ulang sandi."
+                                    } else {
+                                        "1-tap connect via Spotify app or Chrome Custom Tabs without re-entering credentials."
+                                    }
+                                    ConnectedMusicService.YOUTUBE_MUSIC -> if (isIndo) {
+                                        "Pilih akun Google bawaan HP dalam 1 ketukan, lalu sinkronkan YouTube Music melalui Chrome Custom Tabs."
+                                    } else {
+                                        "Choose your device's Google account in 1 tap, then sync YouTube Music via Chrome Custom Tabs."
+                                    }
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.textSecondary
@@ -791,7 +868,10 @@ fun ServiceImportBottomSheet(
                                 Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color.White)
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = if (isIndo) "Masuk & Sinkronkan ${initialService.title}" else "Sign in & Sync ${initialService.title}",
+                                    text = when (initialService) {
+                                        ConnectedMusicService.SPOTIFY -> if (isIndo) "Hubungkan Spotify (1 Ketukan)" else "Connect Spotify (1-Tap)"
+                                        ConnectedMusicService.YOUTUBE_MUSIC -> if (isIndo) "Pilih Akun Google & Sinkronkan" else "Pick Google Account & Sync"
+                                    },
                                     color = Color.White
                                 )
                             }

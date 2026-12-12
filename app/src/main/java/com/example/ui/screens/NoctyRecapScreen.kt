@@ -2,53 +2,63 @@ package com.example.ui.screens
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -56,39 +66,29 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.TextUnitType
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
-import com.example.R
 import com.example.data.local.PlayEventEntity
-import com.example.data.model.CritterCatalog
-import com.example.data.model.CritterPack
-import com.example.data.model.NoctyCritterArtwork
 import com.example.data.model.RecentTrackEntry
 import com.example.data.model.Track
 import com.example.data.model.UserProfile
 import com.example.i18n.LocalNoctyStrings
 import com.example.i18n.NoctyLanguage
-import com.example.ui.components.NoctyCoverArt
 import com.example.ui.theme.JetBrainsMonoFontFamily
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Calendar
 
-private val ElectricBlue = Color(0xFF0026FF)
-private val NeonLime = Color(0xFFC8FF00)
-private val ObsidianCard = Color(0xFF111215)
-
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NoctyRecapScreen(
     profile: UserProfile,
@@ -102,16 +102,26 @@ fun NoctyRecapScreen(
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    BackHandler(onBack = onClose)
-
     val context = LocalContext.current
     val strings = LocalNoctyStrings.current
     val isIndo = strings.language == NoctyLanguage.INDONESIAN
     val scope = rememberCoroutineScope()
+    val density = LocalDensity.current.density
 
     var selectedPeriod by remember { mutableStateOf(RecapPeriod.THIS_YEAR) }
-    var showStorySlideshow by remember { mutableStateOf(false) }
+    var currentPage by remember { mutableStateOf(PassportPage.COVER) }
+    var showExportSheet by remember { mutableStateOf(false) }
+    var exportPageTarget by remember { mutableStateOf(PassportPage.PAGE_01_IDENTITY) }
     var isSharingCard by remember { mutableStateOf(false) }
+    var dragDeltaAccum by remember { mutableFloatStateOf(0f) }
+
+    BackHandler {
+        when {
+            showExportSheet -> showExportSheet = false
+            currentPage != PassportPage.COVER -> currentPage = PassportPage.COVER
+            else -> onClose()
+        }
+    }
 
     val metrics = remember(selectedPeriod, profile, playEvents, recentEntries, favoriteTracks, fallbackPool, isIndo) {
         computeRecapMetrics(
@@ -126,44 +136,97 @@ fun NoctyRecapScreen(
     }
 
     val currentYear = remember { Calendar.getInstance().get(Calendar.YEAR) }
-    val periodLabel = when (selectedPeriod) {
-        RecapPeriod.THIS_YEAR -> if (isIndo) "Tahun Ini" else "This Year"
-        RecapPeriod.LAST_30_DAYS -> if (isIndo) "30 Hari Terakhir" else "Last 30 Days"
-        RecapPeriod.ALL_TIME -> if (isIndo) "Sepanjang Waktu" else "All Time"
+    val allPages = PassportPage.entries
+
+    // Subtle 3D tilt driven by drag offset for tactile book responsiveness
+    val interactiveTiltY by animateFloatAsState(
+        targetValue = (dragDeltaAccum / 14f).coerceIn(-18f, 18f),
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioLowBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "passport_drag_tilt"
+    )
+
+    // 3D book rotation state when opening cover -> spreads
+    val bookOpenFlip by animateFloatAsState(
+        targetValue = if (currentPage == PassportPage.COVER) 0f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "passport_open_flip"
+    )
+
+    fun navigateNext() {
+        val nextIdx = (currentPage.index + 1).coerceAtMost(allPages.lastIndex)
+        currentPage = allPages[nextIdx]
     }
 
-    val activeCritter = remember(activeCritterId) { CritterCatalog.findById(activeCritterId) }
-    val (critterRes, critterIsWebp) = remember(activeCritterId, isPlaying) {
-        CritterCatalog.resolvePoseDrawable(
-            critterId = activeCritterId,
-            isPlaying = isPlaying,
-            isBuffering = false,
-            isNight = false
-        )
+    fun navigatePrev() {
+        val prevIdx = (currentPage.index - 1).coerceAtLeast(0)
+        currentPage = allPages[prevIdx]
+    }
+
+    fun launchExport(targetPage: PassportPage) {
+        if (isSharingCard) return
+        scope.launch {
+            isSharingCard = true
+            val res = NoctyRecapCardExporter.saveAndSharePassportStory(
+                context = context,
+                profile = profile,
+                metrics = metrics,
+                page = targetPage,
+                periodTitle = "$currentYear",
+                isIndonesian = isIndo
+            )
+            isSharingCard = false
+            showExportSheet = false
+            res.onSuccess { exported ->
+                Toast.makeText(
+                    context,
+                    if (isIndo) "Paspor disimpan ke ${exported.displayPath}" else "Passport saved to ${exported.displayPath}",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }.onFailure {
+                Toast.makeText(
+                    context,
+                    if (isIndo) "Gagal menyimpan gambar Paspor" else "Failed to export Passport image",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
     }
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Color(0xFF07080B))
+            .background(PassportPalette.CuttingMatDark)
+            .testTag("nocty_music_passport_screen")
     ) {
+        // Dark green architectural cutting-mat desk + soft botanical leaf shadow
+        CuttingMatBackground()
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .widthIn(max = 600.dp)
+                .widthIn(max = 760.dp)
                 .align(Alignment.TopCenter)
         ) {
-            // Top App Bar
+            // Top Editorial Header
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
                     IconButton(
                         onClick = onClose,
                         modifier = Modifier
@@ -176,72 +239,74 @@ fun NoctyRecapScreen(
                             tint = Color.White
                         )
                     }
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Nocty Recap",
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = Color.White
-                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Column {
+                        Text(
+                            text = "NOCTY Music Passport",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (currentPage == PassportPage.COVER) {
+                                if (isIndo) "Edisi Kolektor $currentYear" else "Collector Edition $currentYear"
+                            } else {
+                                "${currentPage.code} • ${if (isIndo) currentPage.titleId else currentPage.titleEn}"
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = JetBrainsMonoFontFamily
+                            ),
+                            color = PassportPalette.FoilGold.copy(alpha = 0.9f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
+
+                Spacer(modifier = Modifier.width(8.dp))
 
                 Surface(
                     shape = CircleShape,
-                    color = Color.White.copy(alpha = 0.12f),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+                    color = Color.Black.copy(alpha = 0.38f),
+                    border = BorderStroke(1.dp, PassportPalette.FoilGold.copy(alpha = 0.55f)),
                     modifier = Modifier
+                        .heightIn(min = 48.dp)
                         .clip(CircleShape)
                         .clickable {
-                            if (!isSharingCard) {
-                                scope.launch {
-                                    isSharingCard = true
-                                    val res = NoctyRecapCardExporter.saveAndShareRecapCard(
-                                        context = context,
-                                        profile = profile,
-                                        metrics = metrics,
-                                        critterId = activeCritterId,
-                                        periodTitle = "$currentYear",
-                                        isIndonesian = isIndo
-                                    )
-                                    isSharingCard = false
-                                    res.onSuccess { exported ->
-                                        Toast.makeText(
-                                            context,
-                                            if (isIndo) "Kartu Recap disimpan ke ${exported.displayPath}" else "Recap card saved to ${exported.displayPath}",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
-                                    }
-                                }
-                            }
+                            exportPageTarget = currentPage
+                            showExportSheet = true
                         }
                         .testTag("recap_top_share_button")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Share,
                             contentDescription = strings.shareProfileText,
-                            tint = Color.White,
+                            tint = PassportPalette.FoilGold,
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
                             text = if (isIndo) "Bagikan" else "Share",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color.White
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = PassportPalette.FoilGold,
+                            maxLines = 1
                         )
                     }
                 }
             }
 
-            // 3 Interactive Period Tabs
+            // Period Selector Pills
             LazyRow(
-                contentPadding = PaddingValues(horizontal = 20.dp),
+                contentPadding = PaddingValues(horizontal = 18.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(bottom = 12.dp)
+                modifier = Modifier.padding(bottom = 8.dp)
             ) {
                 items(RecapPeriod.entries) { period ->
                     val label = when (period) {
@@ -252,8 +317,11 @@ fun NoctyRecapScreen(
                     val active = selectedPeriod == period
                     Surface(
                         shape = CircleShape,
-                        color = if (active) Color.White else Color.White.copy(alpha = 0.08f),
-                        border = BorderStroke(1.dp, if (active) Color.White else Color.White.copy(alpha = 0.16f)),
+                        color = if (active) PassportPalette.CreamPaper else Color.Black.copy(alpha = 0.34f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (active) PassportPalette.CreamPaper else Color.White.copy(alpha = 0.2f)
+                        ),
                         modifier = Modifier
                             .clip(CircleShape)
                             .clickable { selectedPeriod = period }
@@ -261,713 +329,316 @@ fun NoctyRecapScreen(
                     ) {
                         Text(
                             text = label,
-                            style = MaterialTheme.typography.labelLarge,
+                            style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
-                            color = if (active) Color.Black else Color.White.copy(alpha = 0.85f),
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
+                            color = if (active) PassportPalette.InkDark else Color.White.copy(alpha = 0.88f),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            maxLines = 1
                         )
                     }
                 }
             }
 
-            LazyColumn(
-                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 36.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+            // Interactive 3D Passport Book Stage
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                    .pointerInput(currentPage) {
+                        detectHorizontalDragGestures(
+                            onHorizontalDrag = { _, dragAmount ->
+                                dragDeltaAccum += dragAmount
+                            },
+                            onDragEnd = {
+                                if (dragDeltaAccum < -85f) {
+                                    navigateNext()
+                                } else if (dragDeltaAccum > 85f) {
+                                    navigatePrev()
+                                }
+                                dragDeltaAccum = 0f
+                            },
+                            onDragCancel = { dragDeltaAccum = 0f }
+                        )
+                    },
+                contentAlignment = Alignment.Center
             ) {
-                // 1. Electric Blue Hero Bento Card (#0026FF)
-                item {
-                    Surface(
-                        shape = RoundedCornerShape(28.dp),
-                        color = ElectricBlue,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("recap_hero_blue_card")
+                AnimatedContent(
+                    targetState = currentPage,
+                    transitionSpec = {
+                        val forward = targetState.index >= initialState.index
+                        val slideIn = slideInHorizontally(tween(380)) { if (forward) it / 3 else -it / 3 }
+                        val slideOut = slideOutHorizontally(tween(320)) { if (forward) -it / 3 else it / 3 }
+                        (slideIn + fadeIn(tween(320)) + scaleIn(initialScale = 0.94f, animationSpec = tween(360)))
+                            .togetherWith(slideOut + fadeOut(tween(240)) + scaleOut(targetScale = 0.94f, animationSpec = tween(260)))
+                    },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            cameraDistance = 14f * density
+                            rotationY = interactiveTiltY + (if (currentPage == PassportPage.COVER) 0f else (1f - bookOpenFlip) * -28f)
+                            transformOrigin = TransformOrigin(0.5f, 0.5f)
+                        },
+                    label = "passport_page_transition"
+                ) { page ->
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Column(
+                        when (page) {
+                            PassportPage.COVER -> PassportCover3D(
+                                profile = profile,
+                                metrics = metrics,
+                                isIndonesian = isIndo,
+                                onOpenPassport = { currentPage = PassportPage.PAGE_01_IDENTITY }
+                            )
+                            PassportPage.PAGE_01_IDENTITY -> PassportPage01Identity(
+                                profile = profile,
+                                metrics = metrics,
+                                isIndonesian = isIndo
+                            )
+                            PassportPage.PAGE_02_TOP_TRACK -> PassportPage02TopTrack(
+                                metrics = metrics,
+                                isIndonesian = isIndo,
+                                onPlayTopTrack = {
+                                    onPlayTrack(metrics.topTrack, metrics.recapPlaylist)
+                                    Toast.makeText(
+                                        context,
+                                        if (isIndo) "Memutar ${metrics.topTrack.title}" else "Playing ${metrics.topTrack.title}",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            )
+                            PassportPage.PAGE_03_RHYTHM -> PassportPage03Rhythm(
+                                metrics = metrics,
+                                isIndonesian = isIndo
+                            )
+                            PassportPage.PAGE_04_SUMMARY -> PassportPage04Summary(
+                                metrics = metrics,
+                                isIndonesian = isIndo,
+                                isSharing = isSharingCard,
+                                onSaveAndShare = {
+                                    exportPageTarget = PassportPage.PAGE_04_SUMMARY
+                                    showExportSheet = true
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Bottom Tactile Page Controls (Prev | Cover, 01, 02, 03, 04 | Next)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                IconButton(
+                    onClick = { navigatePrev() },
+                    enabled = currentPage.index > 0,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("passport_prev_page_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                        contentDescription = if (isIndo) "Halaman Sebelumnya" else "Previous Page",
+                        tint = if (currentPage.index > 0) Color.White else Color.White.copy(alpha = 0.28f)
+                    )
+                }
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    allPages.forEach { page ->
+                        val selected = currentPage == page
+                        Surface(
+                            shape = RoundedCornerShape(50.dp),
+                            color = when {
+                                selected && page == PassportPage.COVER -> PassportPalette.FoilGold
+                                selected -> PassportPalette.CreamPaper
+                                else -> Color.Black.copy(alpha = 0.36f)
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (selected) Color.Transparent else Color.White.copy(alpha = 0.2f)
+                            ),
+                            modifier = Modifier
+                                .heightIn(min = 38.dp)
+                                .clip(RoundedCornerShape(50.dp))
+                                .clickable { currentPage = page }
+                                .testTag("passport_tab_${page.code.lowercase()}")
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            ) {
+                                Text(
+                                    text = page.shortTabLabel,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontSize = TextUnit(11f, TextUnitType.Sp)
+                                    ),
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = if (selected) PassportPalette.InkDark else Color.White.copy(alpha = 0.85f),
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+
+                IconButton(
+                    onClick = { navigateNext() },
+                    enabled = currentPage.index < allPages.lastIndex,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("passport_next_page_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = if (isIndo) "Halaman Berikutnya" else "Next Page",
+                        tint = if (currentPage.index < allPages.lastIndex) Color.White else Color.White.copy(alpha = 0.28f)
+                    )
+                }
+            }
+        }
+
+        // Export & Instagram Story Page Picker Sheet
+        if (showExportSheet) {
+            val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            ModalBottomSheet(
+                onDismissRequest = { showExportSheet = false },
+                sheetState = sheetState,
+                containerColor = Color(0xFF0E1D17),
+                contentColor = Color.White
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 20.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = PassportPalette.FoilGold
+                        )
+                        Column {
+                            Text(
+                                text = if (isIndo) "Ekspor Paspor ke Instagram Story" else "Export Passport for Instagram Story",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color.White
+                            )
+                            Text(
+                                text = if (isIndo) "Pilih halaman yang ingin dirender HD (1080×1920 PNG)" else "Pick a page to render in HD (1080×1920 PNG)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.72f)
+                            )
+                        }
+                    }
+
+                    PassportPage.entries.forEach { page ->
+                        val picked = exportPageTarget == page
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (picked) PassportPalette.FoilGold.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.06f),
+                            border = BorderStroke(
+                                1.2.dp,
+                                if (picked) PassportPalette.FoilGold else Color.White.copy(alpha = 0.14f)
+                            ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(20.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable { exportPageTarget = page }
+                                .testTag("passport_export_option_${page.code.lowercase()}")
                         ) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.Top
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = if (isIndo) "RECAP KAMU • $currentYear" else "YOUR RECAP • $currentYear",
-                                        style = MaterialTheme.typography.labelMedium.copy(
-                                            fontFamily = JetBrainsMonoFontFamily,
-                                            letterSpacing = TextUnit(1.2f, TextUnitType.Sp)
-                                        ),
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White.copy(alpha = 0.85f)
-                                    )
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(
-                                        text = profile.displayName,
-                                        style = MaterialTheme.typography.headlineMedium,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = Color.White,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-
-                                Box(
-                                    modifier = Modifier
-                                        .size(56.dp)
-                                        .clip(CircleShape)
-                                        .border(2.5.dp, NeonLime, CircleShape)
-                                        .background(Color(0xFF0E1228)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    val avatar = profile.localAvatarUri ?: profile.avatarUrl
-                                    if (!avatar.isNullOrBlank()) {
-                                        AsyncImage(
-                                            model = avatar,
-                                            contentDescription = profile.displayName,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    } else {
-                                        Image(
-                                            painter = painterResource(id = R.drawable.img_nocty_brand_icon),
-                                            contentDescription = profile.displayName,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    }
-                                }
-                            }
-
-                            Column {
-                                Text(
-                                    text = "${metrics.totalMinutes}",
-                                    style = MaterialTheme.typography.displayLarge.copy(
-                                        fontSize = TextUnit(56f, TextUnitType.Sp),
-                                        fontFeatureSettings = "tnum"
-                                    ),
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = Color.White
-                                )
-                                Text(
-                                    text = if (isIndo) "menit didengarkan ($periodLabel)" else "minutes listened ($periodLabel)",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Color.White.copy(alpha = 0.9f)
-                                )
-                            }
-
-                            Text(
-                                text = if (isIndo) {
-                                    "Kamu memutar ${metrics.songCount} lagu dari ${metrics.artistCount} artis"
-                                } else {
-                                    "You played ${metrics.songCount} songs from ${metrics.artistCount} artists"
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = Color.White.copy(alpha = 0.88f)
-                            )
-
-                            Surface(
-                                shape = CircleShape,
-                                color = Color.Black,
                                 modifier = Modifier
-                                    .clip(CircleShape)
-                                    .clickable {
-                                        onPlayTrack(metrics.topTrack, metrics.recapPlaylist)
-                                        showStorySlideshow = true
-                                    }
-                                    .testTag("recap_watch_stories_btn")
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 11.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.weight(1f)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.PlayArrow,
-                                        contentDescription = null,
-                                        tint = NeonLime,
-                                        modifier = Modifier.size(18.dp)
-                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = if (picked) PassportPalette.FoilGold else Color.White.copy(alpha = 0.12f)
+                                    ) {
+                                        Text(
+                                            text = page.code,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = if (picked) PassportPalette.InkDark else Color.White,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
                                     Text(
-                                        text = if (isIndo) "Tonton Recap" else "Watch Recap",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 2. Two-Column Row: GENRE TERATAS (Neon Green #C8FF00) & KARAKTER KAMU (Obsidian Black #111215)
-                item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(24.dp),
-                            color = NeonLime,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(196.dp)
-                                .testTag("recap_top_genre_card")
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(16.dp),
-                                verticalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = if (isIndo) "GENRE TERATAS" else "TOP GENRE",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = JetBrainsMonoFontFamily,
-                                        letterSpacing = TextUnit(0.8f, TextUnitType.Sp)
-                                    ),
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = Color(0xFF101216)
-                                )
-                                Column {
-                                    Text(
-                                        text = metrics.topGenre,
-                                        style = MaterialTheme.typography.headlineSmall,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = Color(0xFF0A0C10),
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    Text(
-                                        text = if (isIndo) {
-                                            "${metrics.topGenrePct}% waktu dengar kamu"
-                                        } else {
-                                            "${metrics.topGenrePct}% of your listening"
-                                        },
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = Color(0xCC101216)
-                                    )
-                                }
-                            }
-                        }
-
-                        Surface(
-                            shape = RoundedCornerShape(24.dp),
-                            color = ObsidianCard,
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(196.dp)
-                                .testTag("recap_character_card")
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(16.dp),
-                                verticalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = if (isIndo) "KARAKTER KAMU" else "YOUR CHARACTER",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = JetBrainsMonoFontFamily,
-                                        letterSpacing = TextUnit(0.8f, TextUnitType.Sp)
-                                    ),
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White.copy(alpha = 0.72f)
-                                )
-                                Box(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    NoctyCritterArtwork(
-                                        resId = critterRes,
-                                        isAnimatedWebp = critterIsWebp,
-                                        contentDescription = activeCritter.name,
-                                        isDeluxeMythic = activeCritter.pack == CritterPack.SECRET_DELUXE_3D,
-                                        size = 84.dp
-                                    )
-                                }
-                                Column {
-                                    Text(
-                                        text = activeCritter.name,
-                                        style = MaterialTheme.typography.titleMedium,
+                                        text = if (isIndo) page.titleId else page.titleEn,
+                                        style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.Bold,
                                         color = Color.White,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    Text(
-                                        text = "Nocty Critters",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = NeonLime
+                                }
+                                if (picked) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CheckCircle,
+                                        contentDescription = null,
+                                        tint = PassportPalette.FoilGold
                                     )
                                 }
                             }
                         }
                     }
-                }
 
-                // 3. Full-width Pill Action: Putar Recap
-                item {
                     Button(
-                        onClick = {
-                            onPlayTrack(metrics.topTrack, metrics.recapPlaylist)
-                            Toast.makeText(
-                                context,
-                                if (isIndo) "Memutar Recap: ${metrics.topTrack.title}" else "Playing Recap: ${metrics.topTrack.title}",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        },
-                        shape = CircleShape,
+                        onClick = { launchExport(exportPageTarget) },
+                        enabled = !isSharingCard,
+                        shape = RoundedCornerShape(16.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = Color.White,
-                            contentColor = Color.Black
+                            containerColor = PassportPalette.FoilGold,
+                            contentColor = PassportPalette.InkDark
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(52.dp)
-                            .testTag("recap_play_mix_btn")
+                            .heightIn(min = 52.dp)
+                            .testTag("passport_confirm_export_btn")
                     ) {
-                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(22.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.Share,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = if (isIndo) "Putar Recap" else "Play Recap",
+                            text = if (isSharingCard) {
+                                if (isIndo) "Merender Gambar HD..." else "Rendering HD Image..."
+                            } else {
+                                if (isIndo) "Simpan & Bagikan Paspor" else "Save & Share Passport"
+                            },
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.ExtraBold
                         )
                     }
-                }
 
-                // 4. Sorotan 2-Column Bento Grid
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(
-                            text = if (isIndo) "Sorotan" else "Highlights",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = Color.White,
-                            modifier = Modifier.padding(top = 6.dp)
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            HighlightBentoCard(
-                                label = if (isIndo) "Bulan paling ramai" else "Busiest month",
-                                value = metrics.peakMonth,
-                                accent = NeonLime,
-                                modifier = Modifier.weight(1f)
-                            )
-                            HighlightBentoCard(
-                                label = if (isIndo) "Jam favorit" else "Favorite hour",
-                                value = metrics.favoriteHour,
-                                accent = Color(0xFF7DF9FF),
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            HighlightBentoCard(
-                                label = if (isIndo) "Runtutan terpanjang" else "Longest streak",
-                                value = "${metrics.longestStreak} ${if (isIndo) "hari" else "days"}",
-                                accent = Color(0xFFFFB86C),
-                                modifier = Modifier.weight(1f)
-                            )
-                            Surface(
-                                shape = RoundedCornerShape(22.dp),
-                                color = ObsidianCard,
-                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(132.dp)
-                                    .clip(RoundedCornerShape(22.dp))
-                                    .clickable { onPlayTrack(metrics.topTrack, metrics.recapPlaylist) }
-                            ) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(14.dp),
-                                    verticalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        text = if (isIndo) "Lagu teratas" else "Top track",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color.White.copy(alpha = 0.65f)
-                                    )
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        NoctyCoverArt(
-                                            coverUrl = metrics.topTrack.coverUrl,
-                                            contentDescription = metrics.topTrack.title,
-                                            modifier = Modifier
-                                                .size(42.dp)
-                                                .clip(RoundedCornerShape(10.dp))
-                                        )
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = metrics.topTrack.title,
-                                                style = MaterialTheme.typography.titleSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                color = Color.White,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = metrics.topTrack.artist,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = Color.White.copy(alpha = 0.68f),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    Spacer(modifier = Modifier.height(6.dp))
                 }
             }
-        }
-
-        // 5-Slide Interactive Story Viewer Overlay
-        AnimatedVisibility(
-            visible = showStorySlideshow,
-            enter = fadeIn(),
-            exit = fadeOut()
-        ) {
-            RecapStorySlideshowOverlay(
-                profile = profile,
-                metrics = metrics,
-                critterRes = critterRes,
-                critterIsWebp = critterIsWebp,
-                critterName = activeCritter.name,
-                critterIsMythic = activeCritter.pack == CritterPack.SECRET_DELUXE_3D,
-                periodLabel = periodLabel,
-                isIndo = isIndo,
-                onShareCard = {
-                    if (!isSharingCard) {
-                        scope.launch {
-                            isSharingCard = true
-                            val res = NoctyRecapCardExporter.saveAndShareRecapCard(
-                                context = context,
-                                profile = profile,
-                                metrics = metrics,
-                                critterId = activeCritterId,
-                                periodTitle = "$currentYear",
-                                isIndonesian = isIndo
-                            )
-                            isSharingCard = false
-                            res.onSuccess { exported ->
-                                Toast.makeText(
-                                    context,
-                                    if (isIndo) "Tersimpan ke ${exported.displayPath}" else "Saved to ${exported.displayPath}",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            }
-                        }
-                    }
-                },
-                onClose = { showStorySlideshow = false }
-            )
-        }
-    }
-}
-
-@Composable
-private fun HighlightBentoCard(
-    label: String,
-    value: String,
-    accent: Color,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        shape = RoundedCornerShape(22.dp),
-        color = ObsidianCard,
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
-        modifier = modifier.height(132.dp)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = Color.White.copy(alpha = 0.65f)
-            )
-            Text(
-                text = value,
-                style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
-                fontWeight = FontWeight.ExtraBold,
-                color = accent,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
-
-@Composable
-private fun RecapStorySlideshowOverlay(
-    profile: UserProfile,
-    metrics: ComputedRecapMetrics,
-    critterRes: Int,
-    critterIsWebp: Boolean,
-    critterName: String,
-    critterIsMythic: Boolean,
-    periodLabel: String,
-    isIndo: Boolean,
-    onShareCard: () -> Unit,
-    onClose: () -> Unit
-) {
-    BackHandler(onBack = onClose)
-    var slideIndex by remember { mutableIntStateOf(0) }
-    val totalSlides = 5
-
-    LaunchedEffect(slideIndex) {
-        delay(4500L)
-        if (slideIndex < totalSlides - 1) slideIndex++ else onClose()
-    }
-
-    val slideBrush = when (slideIndex) {
-        0 -> Brush.verticalGradient(listOf(ElectricBlue, Color(0xFF060B2A)))
-        1 -> Brush.verticalGradient(listOf(Color(0xFF1A1038), Color(0xFF0A0B10)))
-        2 -> Brush.verticalGradient(listOf(Color(0xFF121808), Color(0xFF090B0E)))
-        3 -> Brush.verticalGradient(listOf(Color(0xFF1D1028), Color(0xFF08090D)))
-        else -> Brush.verticalGradient(listOf(ElectricBlue, Color(0xFF0E1420), Color(0xFF090A0D)))
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(slideBrush)
-            .pointerInput(slideIndex) {
-                detectTapGestures { offset ->
-                    if (offset.x < size.width * 0.35f) {
-                        if (slideIndex > 0) slideIndex--
-                    } else {
-                        if (slideIndex < totalSlides - 1) slideIndex++ else onClose()
-                    }
-                }
-            }
-            .testTag("recap_story_overlay")
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(20.dp),
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    repeat(totalSlides) { idx ->
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(4.dp)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.25f))
-                        ) {
-                            if (idx <= slideIndex) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxHeight()
-                                        .fillMaxWidth()
-                                        .background(Color.White)
-                                )
-                            }
-                        }
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "NOCTY RECAP • $periodLabel",
-                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
-                        color = Color.White.copy(alpha = 0.85f)
-                    )
-                    IconButton(onClick = onClose, modifier = Modifier.testTag("recap_story_close_btn")) {
-                        Icon(Icons.Rounded.Close, contentDescription = null, tint = Color.White)
-                    }
-                }
-            }
-
-            // Slide Main Content
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentAlignment = Alignment.CenterStart
-            ) {
-                when (slideIndex) {
-                    0 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text(
-                            text = "@${profile.username}",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = NeonLime
-                        )
-                        Text(
-                            text = "${metrics.totalMinutes} ${if (isIndo) "Menit" else "Minutes"}",
-                            style = MaterialTheme.typography.displayLarge.copy(fontSize = TextUnit(52f, TextUnitType.Sp)),
-                            fontWeight = FontWeight.ExtraBold,
-                            color = Color.White
-                        )
-                        Text(
-                            text = if (isIndo) {
-                                "Kamu menyelami ${metrics.songCount} lagu lintas ${metrics.artistCount} artis tanpa henti."
-                            } else {
-                                "You dove deep into ${metrics.songCount} tracks across ${metrics.artistCount} artists."
-                            },
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = Color.White.copy(alpha = 0.9f)
-                        )
-                    }
-
-                    1 -> Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                        Text(
-                            text = if (isIndo) "LAGU TERATAS KAMU" else "YOUR TOP TRACK",
-                            style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMonoFontFamily),
-                            color = NeonLime
-                        )
-                        NoctyCoverArt(
-                            coverUrl = metrics.topTrack.coverUrl,
-                            contentDescription = metrics.topTrack.title,
-                            modifier = Modifier
-                                .size(180.dp)
-                                .clip(RoundedCornerShape(28.dp))
-                        )
-                        Text(
-                            text = metrics.topTrack.title,
-                            style = MaterialTheme.typography.displaySmall,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = Color.White
-                        )
-                        Text(
-                            text = metrics.topTrack.artist,
-                            style = MaterialTheme.typography.titleLarge,
-                            color = Color.White.copy(alpha = 0.78f)
-                        )
-                    }
-
-                    2 -> Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Text(
-                            text = if (isIndo) "RITUAL TENGAH MALAM" else "MIDNIGHT RITUAL",
-                            style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMonoFontFamily),
-                            color = NeonLime
-                        )
-                        Text(
-                            text = metrics.favoriteHour,
-                            style = MaterialTheme.typography.displayLarge.copy(fontSize = TextUnit(60f, TextUnitType.Sp)),
-                            fontWeight = FontWeight.ExtraBold,
-                            color = NeonLime
-                        )
-                        Text(
-                            text = if (isIndo) {
-                                "Jam favoritmu memutar musik, memuncak di bulan ${metrics.peakMonth} dengan ${metrics.longestStreak} hari streak!"
-                            } else {
-                                "Your favorite listening hour, peaking in ${metrics.peakMonth} with a ${metrics.longestStreak}-day streak!"
-                            },
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = Color.White
-                        )
-                    }
-
-                    3 -> Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        Text(
-                            text = if (isIndo) "KARAKTER DENGAR KAMU" else "YOUR LISTENING COMPANION",
-                            style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMonoFontFamily),
-                            color = NeonLime
-                        )
-                        NoctyCritterArtwork(
-                            resId = critterRes,
-                            isAnimatedWebp = critterIsWebp,
-                            contentDescription = critterName,
-                            isDeluxeMythic = critterIsMythic,
-                            size = 180.dp
-                        )
-                        Text(
-                            text = critterName,
-                            style = MaterialTheme.typography.displaySmall,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = Color.White
-                        )
-                        Text(
-                            text = "${metrics.topGenre} • ${metrics.topGenrePct}%",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = Color.White.copy(alpha = 0.8f)
-                        )
-                    }
-
-                    else -> Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                        Text(
-                            text = if (isIndo) "SIAP DIBAGIKAN!" else "READY TO SHARE!",
-                            style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMonoFontFamily),
-                            color = NeonLime
-                        )
-                        Text(
-                            text = "${metrics.totalMinutes} min • ${metrics.topGenre}",
-                            style = MaterialTheme.typography.headlineMedium,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = Color.White
-                        )
-                        Text(
-                            text = "#1 ${metrics.topTrack.title} — ${metrics.topTrack.artist}",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = Color.White.copy(alpha = 0.88f)
-                        )
-                        Button(
-                            onClick = onShareCard,
-                            shape = CircleShape,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = NeonLime,
-                                contentColor = Color.Black
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(54.dp)
-                                .testTag("recap_share_card_btn")
-                        ) {
-                            Icon(Icons.Rounded.Share, contentDescription = null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = if (isIndo) "Simpan / Bagikan Kartu Recap" else "Save / Share Recap Card",
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                        }
-                    }
-                }
-            }
-
-            Text(
-                text = if (isIndo) "Ketuk kanan untuk lanjut • ${slideIndex + 1}/$totalSlides" else "Tap right for next • ${slideIndex + 1}/$totalSlides",
-                style = MaterialTheme.typography.labelSmall,
-                color = Color.White.copy(alpha = 0.6f),
-                modifier = Modifier.align(Alignment.CenterHorizontally)
-            )
         }
     }
 }

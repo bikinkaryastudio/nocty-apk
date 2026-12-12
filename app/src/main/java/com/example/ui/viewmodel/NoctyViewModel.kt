@@ -12,11 +12,13 @@ import com.example.data.local.LocalAudioScanner
 import com.example.data.local.NoctyDatabase
 import com.example.data.local.NoctyEncryptedSessionStore
 import com.example.data.local.NoctyLocalLibraryRepository
+import com.example.data.local.NoctySocialStore
 import com.example.data.local.PlayEventEntity
 import com.example.data.local.PreferencesRepository
 import com.example.data.model.ArtistProfileData
 import com.example.data.model.AudioQuality
 import com.example.data.model.AuthState
+import com.example.data.model.BlendPlaylistPreview
 import com.example.data.model.ConnectedMusicService
 import com.example.data.model.CritterDefinition
 import com.example.data.model.CritterGamificationState
@@ -24,6 +26,7 @@ import com.example.data.model.CuratedMoodChannel
 import com.example.data.model.DmFriendThread
 import com.example.data.model.DmMessage
 import com.example.data.model.EqPreset
+import com.example.data.model.InAppNotificationItem
 import com.example.data.model.LibraryFilter
 import com.example.data.model.LyricLine
 import android.app.ActivityManager
@@ -31,13 +34,17 @@ import android.content.Context
 import android.media.AudioManager
 import com.example.data.model.DynamicIslandRoastReaction
 import com.example.data.model.ManualMoodOverride
+import com.example.data.model.NoctyNotificationType
 import com.example.data.model.NoctyRepeatMode
 import com.example.data.model.NoctySettingsState
 import com.example.data.model.NoctyTab
 import com.example.data.model.PerformancePresetMode
 import com.example.data.model.PlaylistImportProgress
 import com.example.data.model.ProfileActivityStatus
+import com.example.data.model.RadarFrequencyMatch
+import com.example.data.model.RadioDjBroadcastState
 import com.example.data.model.RadioDjRoastCard
+import com.example.data.model.RadioDjVoiceStyle
 import com.example.data.model.RecapSummary
 import com.example.data.model.RecentTrackEntry
 import com.example.data.model.RoastTriggerType
@@ -45,6 +52,8 @@ import com.example.data.model.ServiceConnectionState
 import com.example.data.model.ServicePlaylist
 import com.example.data.model.ShazamHistoryItem
 import com.example.data.model.SmartMoodContextState
+import com.example.data.model.SocialFeedItem
+import com.example.data.model.SocialUserProfile
 import com.example.data.model.SpaceCardItem
 import com.example.data.model.SpaceCardType
 import com.example.data.model.Track
@@ -58,6 +67,7 @@ import com.example.data.remote.LiveCatalogRepository
 import com.example.data.remote.MoodRadioEngine
 import com.example.data.remote.MusicCatalogApi
 import com.example.data.remote.MusicPlaylistImporter
+import com.example.data.remote.NoctyRadioDjClient
 import com.example.data.remote.NoctyRepository
 import com.example.data.remote.PlaybackHistorySyncRepository
 import com.example.data.remote.SpotifyImportManager
@@ -72,6 +82,7 @@ import com.example.player.NoctyIslandConfig
 import com.example.player.NoctyOverlayStateBridge
 import com.example.player.NoctyPlaybackService
 import com.example.player.NoctyPlayerManager
+import com.example.player.NoctyRadioDjMixer
 import com.example.player.PlaybackUiState
 import com.example.player.SmartContextMoodDetector
 import com.example.system.AppUpdateChecker
@@ -79,8 +90,11 @@ import com.example.system.AppUpdateInfo
 import com.example.system.DeviceCapabilityDetector
 import com.example.system.DeviceIslandInfo
 import com.example.system.NoctyAppIconCatalog
+import com.example.system.NoctyNotificationActionReceiver
+import com.example.system.NoctySystemNotificationManager
 import com.example.ui.theme.NoctyThemeMode
 import io.github.jan.supabase.auth.status.SessionStatus
+import kotlinx.serialization.json.Json
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -122,6 +136,10 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
     private val smartMoodDetector = SmartContextMoodDetector(application)
     private val ambientEngine = AmbientSoundscapeEngine()
     private val twinClient = TwinWebSocketClient()
+    private val socialStore = NoctySocialStore(application)
+    private val socialJson = Json { ignoreUnknownKeys = true }
+    private val radioDjClient = NoctyRadioDjClient(application)
+    private val radioDjMixer = NoctyRadioDjMixer(application)
 
     val settings: StateFlow<NoctySettingsState> = preferencesRepository.settingsFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, NoctySettingsState())
@@ -182,6 +200,14 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
     // Spontaneous Taste Roast states (Radio DJ & Dynamic Island 4s reaction)
     private val _radioDjRoast = MutableStateFlow<RadioDjRoastCard?>(null)
     val radioDjRoast: StateFlow<RadioDjRoastCard?> = _radioDjRoast.asStateFlow()
+
+    private val _radioDjBroadcastState = MutableStateFlow(
+        RadioDjBroadcastState(
+            workerCallsUsedToday = radioDjClient.getWorkerCallsUsedToday(),
+            workerCallsLimitPerDay = NoctyRadioDjClient.DAILY_WORKER_LIMIT
+        )
+    )
+    val radioDjBroadcastState: StateFlow<RadioDjBroadcastState> = _radioDjBroadcastState.asStateFlow()
 
     private val _islandRoastReaction = MutableStateFlow<DynamicIslandRoastReaction?>(null)
     val islandRoastReaction: StateFlow<DynamicIslandRoastReaction?> = _islandRoastReaction.asStateFlow()
@@ -313,6 +339,103 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
     val shazamHistory: StateFlow<List<ShazamHistoryItem>> = preferencesRepository.shazamHistoryFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
+    // Three-Layer Social Hub & In-App Notification Center
+    val socialUsers: StateFlow<List<SocialUserProfile>> = socialStore.socialUsersFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val socialFeed: StateFlow<List<SocialFeedItem>> = socialStore.socialFeedFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val myListeningNote: StateFlow<String> = socialStore.myListeningNoteFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, "Lagi nyari vibe tengah malam 🎧")
+
+    val inAppNotifications: StateFlow<List<InAppNotificationItem>> = socialStore.notificationsFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val radarMatches: StateFlow<List<RadarFrequencyMatch>> = combine(
+        socialUsers,
+        favoriteTracks,
+        recentEntries
+    ) { users, favs, recents ->
+        val myArtists = (favs.map { it.artist } + recents.map { it.track.artist })
+            .flatMap { it.split(",", "&") }
+            .map { it.trim().lowercase() }
+            .filter { it.isNotBlank() }
+            .toSet()
+
+        users.filter { it.isPublicAccount }.map { user ->
+            val shared = user.favoriteArtists.filter { artist ->
+                val lower = artist.trim().lowercase()
+                myArtists.any { it.contains(lower) || lower.contains(it) }
+            }
+            val baseScore = when {
+                myArtists.isEmpty() -> 78 + (kotlin.math.abs(user.id.hashCode()) % 18)
+                shared.isNotEmpty() -> (76 + shared.size * 6).coerceAtMost(98)
+                else -> 68 + (kotlin.math.abs(user.id.hashCode()) % 17)
+            }
+            val displayShared = shared.ifEmpty { user.favoriteArtists.take(2) }
+            val topShared = displayShared.firstOrNull() ?: "Indie & Malam"
+            RadarFrequencyMatch(
+                user = user,
+                matchPercent = baseScore,
+                sharedArtists = displayShared,
+                reasonId = if (shared.isNotEmpty()) {
+                    "Sering muter $topShared bareng kamu"
+                } else {
+                    "Vibe ${user.favoriteArtists.firstOrNull() ?: "Tengah Malam"} • Sefrekuensi"
+                },
+                reasonEn = if (shared.isNotEmpty()) {
+                    "Shares $topShared in your rotation"
+                } else {
+                    "${user.favoriteArtists.firstOrNull() ?: "Late Night"} frequency match"
+                }
+            )
+        }.sortedByDescending { it.matchPercent }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val mutualBlendPreviews: StateFlow<List<BlendPlaylistPreview>> = combine(
+        socialUsers,
+        favoriteTracks,
+        recentEntries,
+        _picksForYou
+    ) { users, favs, recents, picks ->
+        val myPool = (favs + recents.map { it.track } + picks).distinctBy { it.id }
+        users.filter { it.isMutual }.map { friend ->
+            val friendPool = (listOfNotNull(friend.currentTrack) + friend.topTracks +
+                friend.publicPlaylists.flatMap { it.tracks }).distinctBy { it.id }
+            val interleaved = buildList {
+                val maxLen = maxOf(myPool.size, friendPool.size).coerceAtMost(8)
+                for (i in 0 until maxLen) {
+                    friendPool.getOrNull(i)?.let { add(it) }
+                    myPool.getOrNull(i)?.let { add(it) }
+                }
+            }.distinctBy { it.id }.take(12)
+            val myArtists = myPool.map { it.artist.lowercase() }.toSet()
+            val shared = friend.favoriteArtists.filter { fa ->
+                myArtists.any { it.contains(fa.lowercase()) }
+            }.ifEmpty { friend.favoriteArtists.take(2) }
+            val matchScore = (82 + shared.size * 4).coerceAtMost(98)
+            BlendPlaylistPreview(
+                friendUserId = friend.id,
+                friendDisplayName = friend.displayName,
+                matchScore = matchScore,
+                playlist = UserPlaylist(
+                    id = "blend_${friend.id}",
+                    name = "Blend • Kamu & ${friend.displayName.substringBefore(" ")}",
+                    tracks = interleaved
+                ),
+                sharedArtists = shared
+            )
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val _pendingSocialProfileHandle = MutableStateFlow<String?>(null)
+    val pendingSocialProfileHandle: StateFlow<String?> = _pendingSocialProfileHandle.asStateFlow()
+
+    fun consumePendingSocialProfileHandle() {
+        _pendingSocialProfileHandle.value = null
+    }
+
     private var searchDebounceJob: Job? = null
     private var lyricsJob: Job? = null
     private var importJob: Job? = null
@@ -340,6 +463,15 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
     private var fullListenRecordedForTrackId: String? = null
     private var lastAutoExtendAnchorKey: String? = null
 
+    // NOCTY AI Radio DJ smart scheduler state
+    private var djBroadcastJob: Job? = null
+    private var djTrackCounterSinceLastTransition: Int = 0
+    private var djLastCountedTrackId: String? = null
+    private var djSpokenForTrackId: String? = null
+    private var djBroadcastCounter: Int = 0
+    private var activeListeningSessionMs: Long = 0L
+    private var hasPlayedAutoMiniPodcastThisSession: Boolean = false
+
     init {
         bootstrapApp()
         observeSupabaseSession()
@@ -348,6 +480,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         observeCurrentTrackForLyrics()
         observePlaybackVolumeForRoast()
         observeMoodAndRadioQueueLifecycle()
+        observeAiRadioDjListeningTimer()
         setupTwinCallbacks()
         NoctyOverlayStateBridge.setOnToggleFavoriteHandler {
             playbackState.value.currentTrack?.let { toggleFavorite(it) }
@@ -368,6 +501,12 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                     gapless = s.gaplessPlayback,
                     crossfadeSec = s.crossfadeSeconds
                 )
+                _radioDjBroadcastState.value = _radioDjBroadcastState.value.copy(
+                    voiceStyle = s.aiRadioDjVoiceStyle
+                )
+                if (!s.aiRadioDjEnabled && _radioDjBroadcastState.value.isSpeaking && !_radioDjBroadcastState.value.isMiniPodcast) {
+                    stopActiveDjBroadcast()
+                }
                 NoctyOverlayStateBridge.updateConfig(
                     NoctyIslandConfig(
                         enabled = false,
@@ -565,28 +704,70 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
     fun handleLaunchIntent(intent: Intent?) {
         repository.handleDeeplink(intent)
         val uri = intent?.data
-        if (uri != null && uri.scheme == "nocty" && uri.host == "twin") {
-            val code = uri.lastPathSegment?.trim()?.uppercase()
-            if (!code.isNullOrBlank()) {
-                val nick = (_authState.value as? AuthState.Authenticated)?.profile?.displayName ?: "Nocty Listener"
-                _selectedTab.value = NoctyTab.TWIN
-                joinTwinRoom(code, nick)
+        if (uri != null && uri.scheme == "nocty") {
+            when (uri.host) {
+                "twin" -> {
+                    val code = uri.lastPathSegment?.trim()?.uppercase()
+                    if (!code.isNullOrBlank()) {
+                        val nick = (_authState.value as? AuthState.Authenticated)?.profile?.displayName ?: "Nocty Listener"
+                        _selectedTab.value = NoctyTab.TWIN
+                        joinTwinRoom(code, nick)
+                    }
+                }
+                "social" -> {
+                    _isSearchOpen.value = false
+                    _selectedTab.value = NoctyTab.TWIN
+                }
+                "profile" -> {
+                    val handle = uri.lastPathSegment?.trim()?.removePrefix("@")
+                    _isSearchOpen.value = false
+                    _selectedTab.value = NoctyTab.TWIN
+                    if (!handle.isNullOrBlank()) {
+                        _pendingSocialProfileHandle.value = handle
+                    }
+                }
+                "play" -> {
+                    val trackJson = intent.getStringExtra(NoctyNotificationActionReceiver.EXTRA_TRACK_JSON)
+                    val parsedTrack = trackJson?.let {
+                        runCatching { socialJson.decodeFromString<Track>(it) }.getOrNull()
+                    }
+                    val targetId = uri.lastPathSegment?.trim()
+                    val matchedTrack = parsedTrack ?: findTrackByIdAnywhere(targetId)
+                    if (matchedTrack != null) {
+                        playTrack(matchedTrack)
+                    }
+                }
+                "shortcut" -> {
+                    val route = uri.lastPathSegment?.trim()?.lowercase()
+                    if (!route.isNullOrBlank()) {
+                        _pendingShortcutRoute.value = route
+                    }
+                }
+                "spotify-callback" -> {
+                    completeSpotifyOAuthCallback(uri)
+                }
+                "ytmusic-callback" -> {
+                    completeYtMusicCallback(uri)
+                }
             }
-        }
-        if (uri != null && uri.scheme == "nocty" && uri.host == "shortcut") {
-            val route = uri.lastPathSegment?.trim()?.lowercase()
-            if (!route.isNullOrBlank()) {
-                _pendingShortcutRoute.value = route
-            }
-        }
-        if (uri != null && uri.scheme == "nocty" && uri.host == "spotify-callback") {
-            completeSpotifyOAuthCallback(uri)
         }
         if (intent?.getBooleanExtra(NoctyPlaybackService.EXTRA_OPEN_NOW_PLAYING, false) == true &&
             playbackState.value.currentTrack != null
         ) {
             openNowPlaying()
         }
+    }
+
+    private fun findTrackByIdAnywhere(trackId: String?): Track? {
+        if (trackId.isNullOrBlank()) return null
+        val pool = _picksForYou.value +
+            _indonesiaHits.value +
+            _globalTop50.value +
+            recentEntries.value.map { it.track } +
+            favoriteTracks.value +
+            socialUsers.value.flatMap { listOfNotNull(it.currentTrack) + it.topTracks } +
+            inAppNotifications.value.mapNotNull { it.attachedTrack }
+        return pool.firstOrNull { it.id == trackId }
     }
 
     fun selectTab(tab: NoctyTab) {
@@ -831,6 +1012,9 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
 
         val isSeedRadioLaunch = customQueue.size <= 1
         val initialQueue = if (customQueue.isEmpty()) listOf(track) else customQueue
+        if (_radioDjBroadcastState.value.isSpeaking && !_radioDjBroadcastState.value.isMiniPodcast) {
+            stopActiveDjBroadcast()
+        }
         playerManager.playTrack(track, initialQueue)
         playerManager.setMoodRadioStatus(active = isSeedRadioLaunch, refreshing = isSeedRadioLaunch)
         if (isSeedRadioLaunch) {
@@ -842,6 +1026,13 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         }
         evaluatePlayTrackRoast(track)
         viewModelScope.launch {
+            getApplication<Application>().getSharedPreferences(
+                PreferencesRepository.SERVICE_PREFS_NAME,
+                Context.MODE_PRIVATE
+            ).edit()
+                .putString(PreferencesRepository.KEY_LAST_PLAY_DATE, java.time.LocalDate.now().toString())
+                .apply()
+            socialStore.recordPlaybackToday()
             preferencesRepository.recordRecentTrack(track)
             repository.recordPlayEvent(track)
             preferencesRepository.incrementListeningMinutes(1)
@@ -939,6 +1130,28 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                             lastAutoExtendAnchorKey = anchorKey
                             autoExtendInfiniteQueue(seedTrack = curTrack, playImmediatelyIfAtEnd = false)
                         }
+                    }
+                }
+
+                // Smart AI Radio DJ outro scheduler (max once every 3-4 tracks, or repeat >= 3x)
+                if (djLastCountedTrackId != curTrack.id) {
+                    djLastCountedTrackId = curTrack.id
+                    djTrackCounterSinceLastTransition += 1
+                }
+                if (settings.value.aiRadioDjEnabled &&
+                    pb.isPlaying &&
+                    durMs > 24_000L &&
+                    djSpokenForTrackId != curTrack.id &&
+                    !_radioDjBroadcastState.value.isSpeaking &&
+                    !_radioDjBroadcastState.value.isLoading
+                ) {
+                    val remainingMs = (durMs - pb.positionMs).coerceAtLeast(0L)
+                    val dueByTrackCadence = djTrackCounterSinceLastTransition >= 3
+                    val dueByRepeatRoast = consecutiveTrackCount >= 3
+                    if ((dueByTrackCadence || dueByRepeatRoast) && remainingMs in 2_500L..12_000L) {
+                        djSpokenForTrackId = curTrack.id
+                        djTrackCounterSinceLastTransition = 0
+                        launchTransitionDjBroadcast(curTrack)
                     }
                 }
             }
@@ -1046,6 +1259,9 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         val skippedTrack = snapshot.currentTrack
         val playedPosMs = snapshot.positionMs
 
+        if (_radioDjBroadcastState.value.isSpeaking && !_radioDjBroadcastState.value.isMiniPodcast) {
+            stopActiveDjBroadcast()
+        }
         playerManager.skipNext()
         recordSkipAndCheckRoast()
 
@@ -1069,6 +1285,9 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
     fun skipPrevious() {
         consecutiveEarlySkips = 0
         fullListenRecordedForTrackId = null
+        if (_radioDjBroadcastState.value.isSpeaking && !_radioDjBroadcastState.value.isMiniPodcast) {
+            stopActiveDjBroadcast()
+        }
         playerManager.skipPrevious()
         recordSkipAndCheckRoast()
     }
@@ -1260,6 +1479,203 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         )
         triggerDynamicIslandRoast(trigger, current, count)
         maybeDispatchSnitch(trigger, current, count)
+    }
+
+    private fun observeAiRadioDjListeningTimer() {
+        viewModelScope.launch {
+            while (true) {
+                delay(5_000L)
+                val pb = playbackState.value
+                if (pb.isPlaying && pb.currentTrack != null) {
+                    activeListeningSessionMs += 5_000L
+                    // Trigger automatic 20-40s Mini-Podcast once after 25 minutes of listening
+                    if (settings.value.aiRadioDjEnabled &&
+                        !hasPlayedAutoMiniPodcastThisSession &&
+                        activeListeningSessionMs >= 25L * 60L * 1000L &&
+                        !_radioDjBroadcastState.value.isSpeaking &&
+                        !_radioDjBroadcastState.value.isLoading
+                    ) {
+                        hasPlayedAutoMiniPodcastThisSession = true
+                        launchMiniPodcastBroadcast()
+                    }
+                }
+            }
+        }
+    }
+
+    fun toggleAiRadioDj() {
+        val nextEnabled = !settings.value.aiRadioDjEnabled
+        updateSettings { it.copy(aiRadioDjEnabled = nextEnabled) }
+        if (!nextEnabled) {
+            stopActiveDjBroadcast()
+        }
+    }
+
+    fun setRadioDjVoiceStyle(style: RadioDjVoiceStyle) {
+        updateSettings { it.copy(aiRadioDjVoiceStyle = style) }
+    }
+
+    fun triggerManualMiniPodcast() {
+        if (_radioDjBroadcastState.value.isLoading || _radioDjBroadcastState.value.isSpeaking) {
+            stopActiveDjBroadcast()
+            return
+        }
+        launchMiniPodcastBroadcast()
+    }
+
+    fun stopActiveDjBroadcast() {
+        djBroadcastJob?.cancel()
+        djBroadcastJob = null
+        radioDjMixer.stopBroadcast { vol -> playerManager.setBroadcastDuckVolume(vol) }
+        _radioDjBroadcastState.value = _radioDjBroadcastState.value.copy(
+            isSpeaking = false,
+            isLoading = false,
+            subtitleText = "",
+            errorMessage = null
+        )
+    }
+
+    private fun currentDisplayNameForDj(): String {
+        val auth = _authState.value as? AuthState.Authenticated
+        return auth?.profile?.displayName?.takeIf { it.isNotBlank() } ?: "Sobat NOCTY"
+    }
+
+    private fun launchTransitionDjBroadcast(currentTrack: Track) {
+        djBroadcastJob?.cancel()
+        djBroadcastJob = viewModelScope.launch {
+            val s = settings.value
+            val isIndo = s.language == NoctyLanguage.INDONESIAN
+            val streak = (_authState.value as? AuthState.Authenticated)?.profile?.dailyStreak ?: 7
+            val nextTrack = playerManager.currentUpcomingTrack()
+            djBroadcastCounter += 1
+            // Alternate between Cloudflare ElevenLabs shared cache (when quota/cache available) & Edge personal callouts
+            val preferPersonal = consecutiveTrackCount >= 3 || (djBroadcastCounter % 2 == 1)
+
+            _radioDjBroadcastState.value = _radioDjBroadcastState.value.copy(
+                isLoading = true,
+                isMiniPodcast = false,
+                voiceStyle = s.aiRadioDjVoiceStyle,
+                errorMessage = null
+            )
+
+            val asset = radioDjClient.prepareTransitionBroadcast(
+                displayName = currentDisplayNameForDj(),
+                currentTrack = currentTrack,
+                nextTrack = nextTrack,
+                repeatCount = consecutiveTrackCount,
+                dailyStreak = streak,
+                voiceStyle = s.aiRadioDjVoiceStyle,
+                isIndonesian = isIndo,
+                preferPersonalizedCallout = preferPersonal
+            )
+
+            if (asset == null) {
+                _radioDjBroadcastState.value = _radioDjBroadcastState.value.copy(
+                    isLoading = false,
+                    isSpeaking = false,
+                    workerCallsUsedToday = radioDjClient.getWorkerCallsUsedToday()
+                )
+                return@launch
+            }
+
+            _radioDjBroadcastState.value = _radioDjBroadcastState.value.copy(
+                isLoading = false,
+                isSpeaking = true,
+                isMiniPodcast = false,
+                subtitleText = asset.subtitleText,
+                category = asset.category,
+                sourceLabel = asset.sourceLabel,
+                voiceStyle = s.aiRadioDjVoiceStyle,
+                workerCallsUsedToday = asset.workerCallsUsedToday,
+                workerCallsLimitPerDay = NoctyRadioDjClient.DAILY_WORKER_LIMIT,
+                errorMessage = null
+            )
+
+            radioDjMixer.startBroadcast(
+                audioFile = asset.audioFile,
+                isMiniPodcast = false,
+                onSetMusicDuckVolume = { vol -> playerManager.setBroadcastDuckVolume(vol) },
+                onSpeakingStarted = {
+                    _radioDjBroadcastState.value = _radioDjBroadcastState.value.copy(isSpeaking = true)
+                },
+                onFinished = {
+                    _radioDjBroadcastState.value = _radioDjBroadcastState.value.copy(
+                        isSpeaking = false,
+                        isLoading = false,
+                        subtitleText = ""
+                    )
+                }
+            )
+        }
+    }
+
+    private fun launchMiniPodcastBroadcast() {
+        djBroadcastJob?.cancel()
+        djBroadcastJob = viewModelScope.launch {
+            val s = settings.value
+            val isIndo = s.language == NoctyLanguage.INDONESIAN
+            val profile = (_authState.value as? AuthState.Authenticated)?.profile
+            val streak = profile?.dailyStreak ?: 7
+            val totalMins = profile?.listeningMinutes ?: 120
+            val curTrack = playbackState.value.currentTrack
+
+            _radioDjBroadcastState.value = _radioDjBroadcastState.value.copy(
+                isLoading = true,
+                isMiniPodcast = true,
+                subtitleText = if (isIndo) "Menyiapkan Mini Podcast pribadi..." else "Preparing your personal Mini Podcast...",
+                voiceStyle = s.aiRadioDjVoiceStyle,
+                errorMessage = null
+            )
+
+            val asset = radioDjClient.prepareMiniPodcastRecap(
+                displayName = currentDisplayNameForDj(),
+                currentTrack = curTrack,
+                playEvents = playHistoryEvents.value,
+                totalListeningMinutes = totalMins,
+                dailyStreak = streak,
+                voiceStyle = s.aiRadioDjVoiceStyle,
+                isIndonesian = isIndo
+            )
+
+            if (asset == null) {
+                _radioDjBroadcastState.value = _radioDjBroadcastState.value.copy(
+                    isLoading = false,
+                    isSpeaking = false,
+                    subtitleText = "",
+                    errorMessage = if (isIndo) "Gagal memuat suara penyiar" else "Unable to synthesize host voice"
+                )
+                return@launch
+            }
+
+            _radioDjBroadcastState.value = _radioDjBroadcastState.value.copy(
+                isLoading = false,
+                isSpeaking = true,
+                isMiniPodcast = true,
+                subtitleText = asset.subtitleText,
+                category = asset.category,
+                sourceLabel = asset.sourceLabel,
+                voiceStyle = s.aiRadioDjVoiceStyle,
+                workerCallsUsedToday = asset.workerCallsUsedToday,
+                workerCallsLimitPerDay = NoctyRadioDjClient.DAILY_WORKER_LIMIT,
+                errorMessage = null
+            )
+
+            radioDjMixer.startBroadcast(
+                audioFile = asset.audioFile,
+                isMiniPodcast = true,
+                onSetMusicDuckVolume = { vol -> playerManager.setBroadcastDuckVolume(vol) },
+                onSpeakingStarted = {
+                    _radioDjBroadcastState.value = _radioDjBroadcastState.value.copy(isSpeaking = true)
+                },
+                onFinished = {
+                    _radioDjBroadcastState.value = _radioDjBroadcastState.value.copy(
+                        isSpeaking = false,
+                        isLoading = false,
+                        subtitleText = ""
+                    )
+                }
+            )
+        }
     }
 
     fun toggleShuffle() = playerManager.toggleShuffle()
@@ -1484,7 +1900,28 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _appUpdateChecking.value = true
             AppUpdateChecker.checkForUpdates()
-                .onSuccess { _appUpdateInfo.value = it }
+                .onSuccess { info ->
+                    _appUpdateInfo.value = info
+                    if (info.isUpdateAvailable && settings.value.updateNotificationsEnabled) {
+                        socialStore.addNotification(
+                            InAppNotificationItem(
+                                id = "notif_update_${info.latestVersion}",
+                                typeCode = NoctyNotificationType.APP_UPDATE.code,
+                                title = "NOCTY v${info.latestVersion} Tersedia",
+                                body = info.changelog.lines().firstOrNull()?.take(110)
+                                    ?: "Pembaruan terbaru NOCTY siap diunduh.",
+                                createdAtMs = System.currentTimeMillis(),
+                                isRead = false,
+                                deepLinkUri = info.downloadUrl
+                            )
+                        )
+                        NoctySystemNotificationManager.showAppUpdateNotification(
+                            context = getApplication(),
+                            latestVersion = info.latestVersion,
+                            downloadUrl = info.downloadUrl
+                        )
+                    }
+                }
             _appUpdateChecking.value = false
         }
     }
@@ -1821,7 +2258,65 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private var pendingYtMusicAccountEmail: String? = null
+
+    fun beginYtMusicGoogleAccountSync(email: String) {
+        pendingYtMusicAccountEmail = email.trim().ifBlank { "Google Account" }
+    }
+
+    fun finalizePendingYtMusicSyncOnResume() {
+        val email = pendingYtMusicAccountEmail ?: return
+        pendingYtMusicAccountEmail = null
+        viewModelScope.launch {
+            val playlists = playlistImporter.fetchSessionPlaylists(ConnectedMusicService.YOUTUBE_MUSIC, "")
+            encryptedSessionStore.saveSession(
+                service = ConnectedMusicService.YOUTUBE_MUSIC,
+                accountLabel = email,
+                cookieOrToken = "custom_tab:$email",
+                playlists = playlists,
+                authMode = "google_account_custom_tab"
+            )
+            setServiceState(
+                ConnectedMusicService.YOUTUBE_MUSIC,
+                encryptedSessionStore.loadSessionState(ConnectedMusicService.YOUTUBE_MUSIC)
+            )
+            _spotifyAuthToast.value = "YouTube Music tersambung ($email) • ${playlists.size} playlist siap diimpor!"
+        }
+    }
+
+    fun completeYtMusicCallback(uri: Uri) {
+        val emailFromUri = uri.getQueryParameter("email")?.takeIf { it.isNotBlank() }
+            ?: uri.getQueryParameter("account")?.takeIf { it.isNotBlank() }
+        val accountLabel = emailFromUri ?: pendingYtMusicAccountEmail ?: "YouTube Music"
+        pendingYtMusicAccountEmail = null
+
+        val listId = uri.getQueryParameter("list")?.takeIf { it.isNotBlank() }
+        val cookieHint = uri.getQueryParameter("session")?.takeIf { it.isNotBlank() } ?: "callback:$accountLabel"
+
+        viewModelScope.launch {
+            val playlists = playlistImporter.fetchSessionPlaylists(ConnectedMusicService.YOUTUBE_MUSIC, cookieHint)
+            encryptedSessionStore.saveSession(
+                service = ConnectedMusicService.YOUTUBE_MUSIC,
+                accountLabel = accountLabel,
+                cookieOrToken = cookieHint,
+                playlists = playlists,
+                authMode = "ytmusic_callback"
+            )
+            setServiceState(
+                ConnectedMusicService.YOUTUBE_MUSIC,
+                encryptedSessionStore.loadSessionState(ConnectedMusicService.YOUTUBE_MUSIC)
+            )
+            _spotifyAuthToast.value = "YouTube Music tersambung ($accountLabel) • ${playlists.size} playlist disinkronkan."
+            if (!listId.isNullOrBlank()) {
+                importPlaylistFromUrl("https://music.youtube.com/playlist?list=$listId")
+            }
+        }
+    }
+
     fun disconnectMusicService(service: ConnectedMusicService) {
+        if (service == ConnectedMusicService.YOUTUBE_MUSIC) {
+            pendingYtMusicAccountEmail = null
+        }
         encryptedSessionStore.clearSession(service)
         setServiceState(service, ServiceConnectionState(service = service, isConnected = false))
     }
@@ -1968,6 +2463,58 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                 trimmed.startsWith("spotify:", ignoreCase = true)
 
             if (isSpotify) {
+                val isUserProfile = trimmed.contains("/user/", ignoreCase = true) ||
+                    trimmed.startsWith("spotify:user:", ignoreCase = true)
+                if (isUserProfile) {
+                    _playlistImportProgress.value = PlaylistImportProgress(
+                        isImporting = true,
+                        title = "Membaca Profil Spotify...",
+                        matchedCount = 0,
+                        totalCount = 0,
+                        sourceService = ConnectedMusicService.SPOTIFY,
+                        statusMessage = "Menarik daftar playlist publik Spotify..."
+                    )
+                    val profRes = spotifyImportManager.importSpotifyUserProfileByUrl(trimmed) { fetched, total, title, status ->
+                        _playlistImportProgress.value = PlaylistImportProgress(
+                            isImporting = true,
+                            title = title,
+                            matchedCount = fetched,
+                            totalCount = total.coerceAtLeast(fetched),
+                            sourceService = ConnectedMusicService.SPOTIFY,
+                            statusMessage = status
+                        )
+                    }
+                    profRes.onFailure { err ->
+                        _playlistImportProgress.value = PlaylistImportProgress(
+                            isImporting = false,
+                            errorMessage = err.message ?: "Gagal membaca profil publik Spotify.",
+                            sourceService = ConnectedMusicService.SPOTIFY
+                        )
+                    }.onSuccess { prof ->
+                        encryptedSessionStore.saveSession(
+                            service = ConnectedMusicService.SPOTIFY,
+                            accountLabel = prof.displayName,
+                            cookieOrToken = "profile:${prof.userId}",
+                            playlists = prof.publicPlaylists,
+                            authMode = "public_profile_sync"
+                        )
+                        setServiceState(
+                            ConnectedMusicService.SPOTIFY,
+                            encryptedSessionStore.loadSessionState(ConnectedMusicService.SPOTIFY)
+                        )
+                        _playlistImportProgress.value = PlaylistImportProgress(
+                            isImporting = false,
+                            title = prof.featuredPlaylistTitle,
+                            matchedCount = prof.featuredTracks.size,
+                            totalCount = prof.totalReported.coerceAtLeast(prof.featuredTracks.size),
+                            previewTracks = prof.featuredTracks,
+                            sourceService = ConnectedMusicService.SPOTIFY,
+                            statusMessage = "Profil ${prof.displayName}: ${prof.publicPlaylists.size} playlist publik & ${prof.featuredTracks.size} lagu ditarik"
+                        )
+                    }
+                    return@launch
+                }
+
                 _playlistImportProgress.value = PlaylistImportProgress(
                     isImporting = true,
                     title = "Menghubungkan ke Spotify...",
@@ -2151,6 +2698,195 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // Three-Layer Social Hub, Mutual Blend & Notification Center Actions
+    fun updateMyListeningNote(note: String) {
+        viewModelScope.launch {
+            socialStore.setMyListeningNote(note)
+        }
+    }
+
+    fun toggleFollowSocialUser(userId: String) {
+        viewModelScope.launch {
+            val (updatedUser, nowFollowing) = socialStore.toggleFollowUser(userId)
+            if (updatedUser != null && nowFollowing && updatedUser.isMutual) {
+                socialStore.addNotification(
+                    InAppNotificationItem(
+                        id = "notif_mutual_${updatedUser.id}",
+                        typeCode = NoctyNotificationType.BLEND_UPDATE.code,
+                        title = "Mutual Baru: ${updatedUser.displayName} ✨",
+                        body = "Kalian saling follow! Playlist Blend & DM Mutual kini terbuka.",
+                        createdAtMs = System.currentTimeMillis(),
+                        isRead = false,
+                        actorUserId = updatedUser.id,
+                        actorHandle = updatedUser.username,
+                        actorName = updatedUser.displayName,
+                        deepLinkUri = "nocty://social"
+                    )
+                )
+            }
+        }
+    }
+
+    fun reactToSocialNote(userId: String, emoji: String) {
+        viewModelScope.launch {
+            socialStore.reactToNote(userId, emoji)
+        }
+    }
+
+    fun toggleLikeSocialFeed(feedId: String) {
+        viewModelScope.launch {
+            socialStore.toggleLikeFeedItem(feedId)
+        }
+    }
+
+    fun commentOnSocialFeed(feedId: String, text: String) {
+        val profile = (_authState.value as? AuthState.Authenticated)?.profile
+        val handle = profile?.username?.ifBlank { "nocty_user" } ?: "nocty_user"
+        val name = profile?.displayName?.ifBlank { "Kamu" } ?: "Kamu"
+        viewModelScope.launch {
+            socialStore.addCommentToFeed(
+                feedId = feedId,
+                authorHandle = handle,
+                authorName = name,
+                text = text
+            )
+        }
+    }
+
+    fun sendSongToFriend(friend: SocialUserProfile, track: Track, note: String) {
+        viewModelScope.launch {
+            val cleanNote = note.trim().ifBlank {
+                "Titip lagu buat kamu: ${track.title} — ${track.artist} 🎧"
+            }
+            val currentThreads = dmThreads.value
+            val existing = currentThreads.firstOrNull {
+                it.friendId == friend.id || it.friendHandle.equals(friend.username, ignoreCase = true)
+            }
+            val dmMsg = DmMessage(
+                id = "dm_send_${UUID.randomUUID().toString().take(8)}",
+                senderIsMe = true,
+                text = cleanNote,
+                timestampMs = System.currentTimeMillis(),
+                attachedTrack = track
+            )
+            val nextThreads = if (existing != null) {
+                currentThreads.map { t ->
+                    if (t.friendId == existing.friendId) {
+                        t.copy(messages = t.messages + dmMsg, unreadCount = 0)
+                    } else t
+                }
+            } else {
+                val newThread = DmFriendThread(
+                    friendId = friend.id,
+                    friendName = friend.displayName,
+                    friendHandle = friend.username,
+                    friendAvatarUrl = friend.avatarUrl,
+                    friendTierNumber = friend.tierNumber,
+                    nowPlayingText = friend.currentTrack?.let { "${it.title} — ${it.artist}" }
+                        ?: "${track.title} — ${track.artist}",
+                    nowPlayingTrack = friend.currentTrack ?: track,
+                    critterId = friend.critterId,
+                    messages = listOf(dmMsg),
+                    unreadCount = 0
+                )
+                listOf(newThread) + currentThreads
+            }
+            preferencesRepository.saveDmThreads(nextThreads)
+
+            val notifItem = InAppNotificationItem(
+                id = "notif_sent_${UUID.randomUUID().toString().take(8)}",
+                typeCode = NoctyNotificationType.SEND_SONG.code,
+                title = "Lagu dikirim ke ${friend.displayName}",
+                body = "\"$cleanNote\" — ${track.title}",
+                createdAtMs = System.currentTimeMillis(),
+                isRead = true,
+                actorUserId = friend.id,
+                actorHandle = friend.username,
+                actorName = friend.displayName,
+                attachedTrack = track,
+                deepLinkUri = "nocty://play/${track.id}",
+                actionTaken = true
+            )
+            socialStore.addNotification(notifItem)
+            _spotifyAuthToast.value = "Lagu '${track.title}' dititipkan ke ${friend.displayName}!"
+        }
+    }
+
+    fun inviteFriendToTwin(friend: SocialUserProfile) {
+        val nick = (_authState.value as? AuthState.Authenticated)?.profile?.displayName ?: "Nocty Listener"
+        if (twinState.value.roomCode == null) {
+            createTwinRoom(
+                nickname = nick,
+                roomName = "Twin • ${friend.displayName.substringBefore(" ")}",
+                isPublic = false
+            )
+        }
+        val roomCode = twinState.value.roomCode ?: "NOCTY-${(1000..9999).random()}"
+        val isIndo = settings.value.language == NoctyLanguage.INDONESIAN
+        _spotifyAuthToast.value = if (isIndo) {
+            "Undangan Twin Lounge dikirim ke ${friend.displayName}!"
+        } else {
+            "Twin Lounge invite sent to ${friend.displayName}!"
+        }
+        viewModelScope.launch {
+            val notifItem = InAppNotificationItem(
+                id = "notif_twin_${UUID.randomUUID().toString().take(8)}",
+                typeCode = NoctyNotificationType.TWIN_INVITE.code,
+                title = "Undangan Nocty Twin • ${friend.displayName}",
+                body = "Ruang dengar bersama ($roomCode) siap dipakai bareng @${friend.username}.",
+                createdAtMs = System.currentTimeMillis(),
+                isRead = false,
+                actorUserId = friend.id,
+                actorHandle = friend.username,
+                actorName = friend.displayName,
+                twinRoomCode = roomCode,
+                deepLinkUri = "nocty://twin/$roomCode"
+            )
+            socialStore.addNotification(notifItem)
+        }
+    }
+
+    fun saveSocialBlendToLibrary(blend: BlendPlaylistPreview) {
+        if (blend.playlist.tracks.isEmpty()) return
+        viewModelScope.launch {
+            val saved = preferencesRepository.createPlaylistWithTracks(
+                name = blend.playlist.name,
+                tracks = blend.playlist.tracks
+            )
+            repository.syncPlaylistToRoom(saved)
+            _spotifyAuthToast.value = "Playlist '${saved.name}' disimpan ke Koleksi!"
+        }
+    }
+
+    fun markNotificationRead(id: String, actionTaken: Boolean = false) {
+        viewModelScope.launch {
+            socialStore.markNotificationRead(id, markActionTaken = actionTaken)
+        }
+    }
+
+    fun markAllNotificationsRead() {
+        viewModelScope.launch {
+            socialStore.markAllNotificationsRead()
+        }
+    }
+
+    fun acceptFollowBackFromNotification(item: InAppNotificationItem) {
+        val targetId = item.actorUserId ?: return
+        viewModelScope.launch {
+            socialStore.followUserById(targetId)
+            socialStore.markNotificationRead(item.id, markActionTaken = true)
+            _spotifyAuthToast.value = "Kamu sekarang mengikuti @${item.actorHandle ?: item.actorName ?: "teman"}!"
+        }
+    }
+
+    fun playNotificationTrack(item: InAppNotificationItem) {
+        viewModelScope.launch {
+            socialStore.markNotificationRead(item.id, markActionTaken = true)
+        }
+        val track = item.attachedTrack ?: return
+        playTrack(track)
+    }
+
     override fun onCleared() {
         playerManager.setPlaybackChangedCallback(null)
         playerManager.setTrackCompletedNaturallyCallback(null)
@@ -2162,6 +2898,8 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         islandRoastDismissJob?.cancel()
         radioBuildJob?.cancel()
         radioExtendJob?.cancel()
+        djBroadcastJob?.cancel()
+        radioDjMixer.release()
         smartMoodDetector.release()
         playbackHistorySyncRepository.release()
         ambientEngine.release()

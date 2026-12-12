@@ -6,6 +6,10 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Paint
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.os.Build
+import android.provider.Settings
 import android.view.TextureView
 import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
@@ -15,11 +19,18 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -93,7 +104,10 @@ import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.SpeakerGroup
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.WbTwilight
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -172,6 +186,7 @@ import com.example.data.model.MvStreamCandidate
 import com.example.data.model.NoctyCritterArtwork
 import com.example.data.model.NoctyRepeatMode
 import com.example.data.model.NowPlayingViewMode
+import com.example.data.model.RadioDjBroadcastState
 import com.example.data.model.SmartMoodContextState
 import com.example.data.model.Track
 import com.example.data.model.TrackDownloadStatus
@@ -188,6 +203,8 @@ import com.example.ui.components.NoctyCoverArt
 import com.example.ui.components.NoctyGlassChip
 import com.example.ui.components.NoctyGlassSlider
 import com.example.ui.components.NoctyGlassSwitch
+import com.example.ui.components.RadioDjControlsCapsuleRow
+import com.example.ui.components.RadioDjLiveSubtitleCapsule
 import com.example.ui.components.UpNextSmartMoodSection
 import com.example.ui.components.formatDurationMs
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -258,6 +275,12 @@ fun NowPlayingSheet(
     onDismissRadioDj: () -> Unit = {},
     onMakeRadioDjSpicy: () -> Unit = {},
     onShareRadioDjCard: (com.example.data.model.RadioDjRoastCard) -> Unit = {},
+    onOpenAmbientClock: () -> Unit = {},
+    aiRadioDjEnabled: Boolean = true,
+    radioDjBroadcastState: RadioDjBroadcastState = RadioDjBroadcastState(),
+    onToggleAiRadioDj: () -> Unit = {},
+    onTriggerMiniPodcast: () -> Unit = {},
+    onStopRadioDjBroadcast: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onDismiss)
@@ -1140,6 +1163,13 @@ fun NowPlayingSheet(
                     }
                 }
 
+                RadioDjLiveSubtitleCapsule(
+                    state = radioDjBroadcastState,
+                    isIndonesian = isIndonesian,
+                    hazeState = sheetBgHaze,
+                    onStopBroadcast = onStopRadioDjBroadcast
+                )
+
                 Spacer(modifier = Modifier.height(6.dp))
 
                 // Transport Controls: AI/Vibe | Shuffle | Prev | Big White Play/Pause | Next | Repeat
@@ -1343,6 +1373,17 @@ fun NowPlayingSheet(
                         }
                     }
                 }
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                RadioDjControlsCapsuleRow(
+                    aiRadioDjEnabled = aiRadioDjEnabled,
+                    broadcastState = radioDjBroadcastState,
+                    isIndonesian = isIndonesian,
+                    hazeState = sheetBgHaze,
+                    onToggleAiRadioDj = onToggleAiRadioDj,
+                    onTriggerMiniPodcast = onTriggerMiniPodcast
+                )
             }
         }
 
@@ -1423,6 +1464,10 @@ fun NowPlayingSheet(
             onOpenTwin = {
                 showControlPanelSheet = false
                 onOpenTwin()
+            },
+            onOpenAmbientClock = {
+                showControlPanelSheet = false
+                onOpenAmbientClock()
             }
         )
     }
@@ -1661,11 +1706,24 @@ private fun MoreMenuGlassRow(
     onClick: () -> Unit
 ) {
     val colors = NoctyTheme.colors
+    var pressed by remember { mutableStateOf(false) }
+    val rowScale by animateFloatAsState(
+        targetValue = if (pressed) 0.96f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioLowBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "moreMenuRowSpring"
+    )
     LiquidGlassSurface(
         shape = RoundedCornerShape(18.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .scale(rowScale)
+            .clickable {
+                pressed = true
+                onClick()
+            }
     ) {
         Row(
             modifier = Modifier
@@ -2060,15 +2118,48 @@ fun ControlPanelGlassSheet(
     onVibeShuffle: () -> Unit,
     onCycleSpeedMood: () -> Unit,
     onOpenIslandSettings: () -> Unit,
-    onOpenTwin: () -> Unit
+    onOpenTwin: () -> Unit,
+    onOpenAmbientClock: () -> Unit = {}
 ) {
     val strings = LocalNoctyStrings.current
     val colors = NoctyTheme.colors
+    val context = LocalContext.current
     val isIndo = strings.language == NoctyLanguage.INDONESIAN
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var activeSection by remember(initialTab) { mutableIntStateOf(initialTab) }
     val freqLabels = listOf("60Hz", "230Hz", "910Hz", "3.6kHz", "14kHz")
     val reverbLabels = listOf("Off", "Small Room", "Medium Hall", "Large Hall", "Plate", "Studio", "Cathedral")
+    val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
+    val maxMusicVolume = remember(audioManager) {
+        (audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15).coerceAtLeast(1)
+    }
+    var touchVolume by remember {
+        mutableFloatStateOf(
+            (audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 8).toFloat() / maxMusicVolume.toFloat()
+        )
+    }
+    val activeOutputName = remember(audioManager) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && audioManager != null) {
+            val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            val bt = outputs.firstOrNull {
+                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                    it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                    it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER
+            }
+            val wired = outputs.firstOrNull {
+                it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                    it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+            }
+            when {
+                bt != null -> bt.productName?.toString()?.takeIf { it.isNotBlank() } ?: "Bluetooth Audio"
+                wired != null -> wired.productName?.toString()?.takeIf { it.isNotBlank() } ?: "Wired / USB Audio"
+                else -> if (isIndo) "Speaker Perangkat" else "Device Speaker"
+            }
+        } else {
+            if (isIndo) "Speaker Perangkat" else "Device Speaker"
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -2148,14 +2239,143 @@ fun ControlPanelGlassSheet(
                 }
             }
 
+            // Touch Volume + Audio Output + Listen Together Quick Glass Bar
+            LiquidGlassSurface(shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.VolumeUp,
+                            contentDescription = "Volume",
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        NoctyGlassSlider(
+                            value = touchVolume,
+                            onValueChange = { frac ->
+                                touchVolume = frac.coerceIn(0f, 1f)
+                                val targetVol = (touchVolume * maxMusicVolume).toInt().coerceIn(0, maxMusicVolume)
+                                runCatching {
+                                    audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
+                                }
+                            },
+                            valueRange = 0f..1f,
+                            activeColor = Color.White,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "${(touchVolume * 100).toInt()}%",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = colors.textSecondary
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.White.copy(alpha = 0.08f),
+                            border = BorderStroke(0.8.dp, colors.glassBorderMid),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(CircleShape)
+                                .clickable {
+                                    val outputIntent = Intent("com.android.settings.panel.action.MEDIA_OUTPUT").apply {
+                                        putExtra("com.android.settings.panel.extra.PACKAGE_NAME", context.packageName)
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                    val launched = runCatching { context.startActivity(outputIntent) }.isSuccess
+                                    if (!launched) {
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(Settings.ACTION_BLUETOOTH_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            )
+                                        }
+                                    }
+                                }
+                                .testTag("control_sheet_output_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SpeakerGroup,
+                                    contentDescription = null,
+                                    tint = NoctyPalette.CyanPrism,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = activeOutputName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = NoctyPalette.PinkRefractive.copy(alpha = 0.14f),
+                            border = BorderStroke(0.8.dp, NoctyPalette.PinkRefractive.copy(alpha = 0.42f)),
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable(onClick = onOpenTwin)
+                                .testTag("control_sheet_listen_together_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Group,
+                                    contentDescription = null,
+                                    tint = NoctyPalette.PinkRefractive,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = if (isIndo) "Dengar Bersama" else "Listen Together",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            AnimatedContent(
+                targetState = activeSection,
+                transitionSpec = {
+                    val spec = spring<Float>(
+                        dampingRatio = Spring.DampingRatioLowBouncy,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                    (fadeIn(spec) + scaleIn(initialScale = 0.96f, animationSpec = spec)) togetherWith
+                        (fadeOut(spec) + scaleOut(targetScale = 0.96f, animationSpec = spec))
+                },
+                label = "controlPanelTabSpring"
+            ) { sectionIdx ->
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(440.dp)
+                    .height(400.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                when (activeSection) {
+                when (sectionIdx) {
                     0 -> {
                         // Quick EQ Presets (`Datar`, `Bass Kuat`, `Treble`, `Vokal`)
                         Row(
@@ -2612,8 +2832,46 @@ fun ControlPanelGlassSheet(
                                 Text(strings.sleepTimerOff, color = NoctyPalette.ErrorRose)
                             }
                         }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        LiquidGlassSurface(
+                            shape = RoundedCornerShape(20.dp),
+                            accentBorderColor = colors.accent.copy(alpha = 0.55f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(onClick = onOpenAmbientClock)
+                                .testTag("sleep_timer_open_ambient_clock")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 13.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.WbTwilight,
+                                    contentDescription = null,
+                                    tint = colors.accent,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (isIndo) "Mode Ambient & Layar Malam" else "Ambient & Night Stand Clock",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.textPrimary
+                                    )
+                                    Text(
+                                        text = if (isIndo) "Jam StandBy layar penuh (Portrait / Landscape)" else "Full-screen StandBy clock (Portrait / Landscape)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textSecondary
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
+            }
             }
         }
     }

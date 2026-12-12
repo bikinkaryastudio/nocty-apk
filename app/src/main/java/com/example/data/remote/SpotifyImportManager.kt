@@ -46,12 +46,22 @@ data class SpotifyImportedPlaylistResult(
     val totalReported: Int
 )
 
+data class SpotifyProfileImportResult(
+    val userId: String,
+    val displayName: String,
+    val publicPlaylists: List<ServicePlaylist>,
+    val featuredPlaylistTitle: String,
+    val featuredTracks: List<Track>,
+    val totalReported: Int
+)
+
 class SpotifyImportManager(
     private val encryptedSessionStore: NoctyEncryptedSessionStore? = null
 ) {
 
     companion object {
         const val REDIRECT_URI = "nocty://spotify-callback"
+        const val SPOTIFY_PACKAGE_NAME = "com.spotify.music"
         private const val OAUTH_SCOPES =
             "user-read-private playlist-read-private playlist-read-collaborative user-library-read"
         private const val PKCE_PREFS = "nocty_spotify_pkce_state"
@@ -60,6 +70,12 @@ class SpotifyImportManager(
         private const val MAX_IMPORT_TRACKS = 2500
         private const val WEB_UA =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+
+        fun isSpotifyAppInstalled(context: Context): Boolean = runCatching {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(SPOTIFY_PACKAGE_NAME, 0)
+            true
+        }.getOrDefault(false)
     }
 
     fun isOAuthPkceConfigured(): Boolean {
@@ -401,10 +417,166 @@ class SpotifyImportManager(
                             return@runCatching pfRes
                         }
                     }
-                    // 3. Fallback: Spotify Embed / Canonical HTML parser (no artificial 60-track cap)
+                    // 3. Fallback: Spotify Embed / Canonical HTML parser
                     fetchFromEmbedFallback(kind, id, onProgress)
                 }
             }
+        }
+    }
+
+    suspend fun importSpotifyUserProfileByUrl(
+        rawUrl: String,
+        onProgress: (fetched: Int, total: Int, title: String, status: String) -> Unit
+    ): Result<SpotifyProfileImportResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val trimmed = rawUrl.trim()
+            val normalizedUri = when {
+                trimmed.startsWith("spotify:user:", ignoreCase = true) ->
+                    "https://open.spotify.com/user/${trimmed.substringAfterLast(":")}"
+                trimmed.startsWith("http://") || trimmed.startsWith("https://") -> trimmed
+                else -> "https://$trimmed"
+            }
+            val resolved = if (Regex("user/([A-Za-z0-9._-]+)").containsMatchIn(normalizedUri)) {
+                normalizedUri
+            } else {
+                resolveRedirectUrl(normalizedUri)
+            }
+            val userId = Regex("user/([A-Za-z0-9._-]+)").find(resolved)?.groupValues?.getOrNull(1)
+                ?: throw IllegalArgumentException("Tautan profil Spotify tidak valid. Gunakan format open.spotify.com/user/...")
+
+            onProgress(0, 0, "Profil $userId", "Membaca profil publik Spotify ($userId)...")
+
+            val activeToken = refreshOAuthTokenIfNeeded()
+                ?: resolveWebAccessTokenFromCookie("")
+                ?: acquirePublicSpotifyToken("user", userId)
+
+            var displayName = userId
+            val publicPlaylists = mutableListOf<ServicePlaylist>()
+
+            // 1. Try Spotify Web API /v1/users/{userId} and /playlists with full offset pagination
+            if (!activeToken.isNullOrBlank()) {
+                runCatching {
+                    val userReq = Request.Builder()
+                        .url("https://api.spotify.com/v1/users/$userId")
+                        .header("Authorization", "Bearer $activeToken")
+                        .header("User-Agent", WEB_UA)
+                        .build()
+                    NoctyHttp.client.newCall(userReq).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            val obj = NoctyHttp.json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+                            obj["display_name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let {
+                                displayName = it
+                            }
+                        }
+                    }
+                }
+
+                var offset = 0
+                var hasMore = true
+                var pageGuard = 0
+                while (hasMore && pageGuard < 10) {
+                    pageGuard++
+                    var nextUrl: String? = null
+                    val pageOk = runCatching {
+                        val req = Request.Builder()
+                            .url("https://api.spotify.com/v1/users/$userId/playlists?limit=50&offset=$offset")
+                            .header("Authorization", "Bearer $activeToken")
+                            .header("User-Agent", WEB_UA)
+                            .build()
+                        NoctyHttp.client.newCall(req).execute().use { resp ->
+                            if (!resp.isSuccessful) return@use false
+                            val root = NoctyHttp.json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+                            nextUrl = root["next"]?.jsonPrimitive?.contentOrNull
+                            val items = root["items"]?.jsonArray.orEmpty()
+                            items.forEach { el ->
+                                val plObj = el as? JsonObject ?: return@forEach
+                                val plId = plObj["id"]?.jsonPrimitive?.contentOrNull ?: return@forEach
+                                val plName = plObj["name"]?.jsonPrimitive?.contentOrNull?.ifBlank { "Playlist Spotify" } ?: "Playlist Spotify"
+                                val plTotal = plObj["tracks"]?.jsonObject?.get("total")?.jsonPrimitive?.intOrNull ?: 0
+                                val plCover = plObj["images"]?.jsonArray?.firstOrNull()?.jsonObject
+                                    ?.get("url")?.jsonPrimitive?.contentOrNull
+                                publicPlaylists.add(
+                                    ServicePlaylist(
+                                        id = "spotify_$plId",
+                                        serviceCode = ConnectedMusicService.SPOTIFY.code,
+                                        name = plName,
+                                        subtitle = "$plTotal lagu • Spotify",
+                                        coverUrl = plCover,
+                                        isLikedCollection = false,
+                                        totalTrackCount = plTotal,
+                                        sourceUrl = "https://open.spotify.com/playlist/$plId"
+                                    )
+                                )
+                            }
+                            true
+                        }
+                    }.getOrDefault(false)
+                    if (!pageOk) break
+                    offset += 50
+                    hasMore = !nextUrl.isNullOrBlank()
+                }
+            }
+
+            // 2. Fallback: parse public profile HTML for playlist links & title
+            if (publicPlaylists.isEmpty()) {
+                val html = fetchUrlBody("https://open.spotify.com/user/$userId")
+                val ogTitle = Regex("<meta\\s+property=\"og:title\"\\s+content=\"([^\"]+)\"")
+                    .find(html)?.groupValues?.getOrNull(1)
+                    ?.removeSuffix(" | Spotify")
+                    ?.trim()
+                if (!ogTitle.isNullOrBlank()) displayName = ogTitle
+
+                val foundPlaylistIds = Regex("(?:open\\.spotify\\.com/playlist/|spotify:playlist:)([A-Za-z0-9]{10,32})")
+                    .findAll(html)
+                    .map { it.groupValues[1] }
+                    .distinct()
+                    .take(25)
+                    .toList()
+                foundPlaylistIds.forEachIndexed { idx, plId ->
+                    publicPlaylists.add(
+                        ServicePlaylist(
+                            id = "spotify_$plId",
+                            serviceCode = ConnectedMusicService.SPOTIFY.code,
+                            name = "Playlist #${idx + 1} ($displayName)",
+                            subtitle = "Playlist Publik • Spotify",
+                            isLikedCollection = false,
+                            sourceUrl = "https://open.spotify.com/playlist/$plId"
+                        )
+                    )
+                }
+            }
+
+            val dedupedPlaylists = publicPlaylists.distinctBy { it.id }
+            if (dedupedPlaylists.isEmpty()) {
+                throw IllegalStateException("Tidak ditemukan playlist publik pada profil Spotify '$displayName'. Pastikan playlist disetel ke Publik atau tempel link playlist langsung.")
+            }
+
+            // Import first public playlist with full 100+ pagination so user gets playable tracks right away
+            val firstPl = dedupedPlaylists.first()
+            val firstImported = firstPl.sourceUrl?.let { url ->
+                importSpotifyPlaylistByUrl(url, onProgress).getOrNull()
+            }
+
+            val updatedPlaylists = dedupedPlaylists.mapIndexed { idx, pl ->
+                if (idx == 0 && firstImported != null) {
+                    pl.copy(
+                        name = firstImported.title.ifBlank { pl.name },
+                        coverUrl = firstImported.coverUrl ?: pl.coverUrl,
+                        matchedTracks = firstImported.tracks,
+                        totalTrackCount = firstImported.totalReported.coerceAtLeast(firstImported.tracks.size),
+                        subtitle = "${firstImported.tracks.size} lagu • Spotify"
+                    )
+                } else pl
+            }
+
+            SpotifyProfileImportResult(
+                userId = userId,
+                displayName = displayName,
+                publicPlaylists = updatedPlaylists,
+                featuredPlaylistTitle = firstImported?.title ?: firstPl.name,
+                featuredTracks = firstImported?.tracks.orEmpty(),
+                totalReported = firstImported?.totalReported ?: firstPl.totalTrackCount
+            )
         }
     }
 

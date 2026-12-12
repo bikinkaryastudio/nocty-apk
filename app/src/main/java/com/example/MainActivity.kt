@@ -96,28 +96,35 @@ import com.example.ui.components.LiquidGlassSurface
 import com.example.ui.components.LocalBackgroundHazeState
 import com.example.ui.components.MoodQuickPickerSheet
 import com.example.ui.components.NoctyInAppTopHeaderBar
+import android.net.Uri
 import android.widget.Toast
 import androidx.compose.runtime.rememberCoroutineScope
 import com.example.data.model.DynamicIslandRoastReaction
+import com.example.data.model.NoctyNotificationType
 import com.example.i18n.NoctyLanguage
 import com.example.ui.components.IosEmojiText
+import android.accounts.AccountManager
+import android.app.Activity
 import com.example.ui.screens.ArtistProfileDialog
 import com.example.ui.screens.EditProfileScreen
 import com.example.ui.screens.ExploreScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.NoctyDmScreen
+import com.example.ui.screens.NoctyNotificationCenterSheet
 import com.example.ui.screens.NoctyRecapScreen
+import com.example.ui.screens.NoctySocialScreen
 import com.example.ui.screens.NoctyStudioScreen
-import com.example.ui.screens.NoctyTwinScreen
 import com.example.ui.screens.NowPlayingSheet
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.SearchOverlayScreen
 import com.example.ui.screens.ServiceImportBottomSheet
+import com.example.ui.screens.ServiceInstantSyncGuideDialog
 import com.example.ui.screens.ServiceManageDialog
-import com.example.ui.screens.ServiceWebAuthDialog
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.createGoogleAccountPickerIntent
 import com.example.ui.screens.launchServiceAuthFlow
+import com.example.ui.screens.launchYtMusicCustomTab
 import com.example.ui.screens.renderLiveRoastBitmap9x16
 import com.example.ui.screens.saveSocialCardBitmapToGallery
 import com.example.ui.screens.shareSocialCardBitmap
@@ -243,8 +250,17 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
     val playlistImportProgress by viewModel.playlistImportProgress.collectAsStateWithLifecycle()
     val dmThreads by viewModel.dmThreads.collectAsStateWithLifecycle()
     val dmUnreadCount = remember(dmThreads) { dmThreads.sumOf { it.unreadCount } }
+    val socialUsers by viewModel.socialUsers.collectAsStateWithLifecycle()
+    val socialFeed by viewModel.socialFeed.collectAsStateWithLifecycle()
+    val myListeningNote by viewModel.myListeningNote.collectAsStateWithLifecycle()
+    val inAppNotifications by viewModel.inAppNotifications.collectAsStateWithLifecycle()
+    val radarMatches by viewModel.radarMatches.collectAsStateWithLifecycle()
+    val mutualBlendPreviews by viewModel.mutualBlendPreviews.collectAsStateWithLifecycle()
+    val pendingSocialProfileHandle by viewModel.pendingSocialProfileHandle.collectAsStateWithLifecycle()
+    val socialUnreadCount = remember(inAppNotifications) { inAppNotifications.count { !it.isRead } }
     val shazamHistory by viewModel.shazamHistory.collectAsStateWithLifecycle()
     val moodContextState by viewModel.moodContextState.collectAsStateWithLifecycle()
+    val radioDjBroadcastState by viewModel.radioDjBroadcastState.collectAsStateWithLifecycle()
 
     val showNowPlaying by viewModel.isNowPlayingOpen.collectAsStateWithLifecycle()
     var openDspOnSheet by remember { mutableStateOf(false) }
@@ -255,8 +271,10 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
     var studioInitialSection by remember { mutableStateOf<StudioSection?>(null) }
     var showEditProfile by rememberSaveable { mutableStateOf(false) }
     var showDmScreen by rememberSaveable { mutableStateOf(false) }
+    var showNotificationCenter by rememberSaveable { mutableStateOf(false) }
     var activeImportService by remember { mutableStateOf<ConnectedMusicService?>(null) }
-    var activeWebAuthService by remember { mutableStateOf<ConnectedMusicService?>(null) }
+    var instantGuideService by remember { mutableStateOf<ConnectedMusicService?>(null) }
+    var instantLinkGuideActive by remember { mutableStateOf(false) }
     var showServiceImportSheet by remember { mutableStateOf(false) }
     var manageDialogService by remember { mutableStateOf<ConnectedMusicService?>(null) }
     var exploreAutoFocusTick by remember { mutableIntStateOf(0) }
@@ -320,10 +338,29 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
     }
     var sessionPromptDismissed by rememberSaveable { mutableStateOf(false) }
 
+    val googleAccountPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val chosenEmail = result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)?.trim().orEmpty()
+            if (chosenEmail.isNotBlank()) {
+                viewModel.beginYtMusicGoogleAccountSync(chosenEmail)
+                launchYtMusicCustomTab(context, chosenEmail)
+            } else {
+                activeImportService = ConnectedMusicService.YOUTUBE_MUSIC
+                showServiceImportSheet = true
+            }
+        } else {
+            activeImportService = ConnectedMusicService.YOUTUBE_MUSIC
+            showServiceImportSheet = true
+        }
+    }
+
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 permRefreshTick++
+                viewModel.finalizePendingYtMusicSyncOnResume()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -338,6 +375,25 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
             PermissionCheckerHelper.openBatteryOptimizationPrompt(context)
         } else if (granted) {
             viewModel.dismissPermissionPrompt()
+        }
+    }
+
+    val contextualPostNotifLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        permRefreshTick++
+        viewModel.updateSettings { s -> s.copy(hasPromptedPostNotifications = true) }
+    }
+
+    LaunchedEffect(selectedTab, showNotificationCenter, settings.hasPromptedPostNotifications) {
+        val enteringSocial = selectedTab == NoctyTab.TWIN || showNotificationCenter
+        if (enteringSocial &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !permStatus.notificationGranted &&
+            !settings.hasPromptedPostNotifications
+        ) {
+            viewModel.updateSettings { s -> s.copy(hasPromptedPostNotifications = true) }
+            contextualPostNotifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 
@@ -465,7 +521,7 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                                 moodState = moodContextState,
                                 roastReaction = islandRoastReaction,
                                 incomingNotification = incomingIslandNotification,
-                                unreadNotificationsCount = dmUnreadCount,
+                                unreadNotificationsCount = dmUnreadCount + socialUnreadCount,
                                 onTapStatusPill = {
                                     if (currentTrack != null) {
                                         openDspOnSheet = false
@@ -497,7 +553,7 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                                         activeRoastDetailSheet = islandRoastReaction
                                         viewModel.dismissIslandRoast()
                                     } else {
-                                        showDmScreen = true
+                                        showNotificationCenter = true
                                     }
                                 }
                             )
@@ -667,32 +723,53 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                                     onImportNoctyBackupJson = { rawJson -> viewModel.importNoctyBackupJson(rawJson) }
                                 )
 
-                                NoctyTab.TWIN -> NoctyTwinScreen(
+                                NoctyTab.TWIN -> NoctySocialScreen(
                                     profile = currentAuth.profile,
+                                    activeCritterId = critterState.activeCritterId,
+                                    currentTrack = currentTrack,
+                                    isPlaying = playbackState.isPlaying,
+                                    recentTracks = recentTracks,
+                                    favoriteTracks = favoriteTracks,
+                                    fallbackTracks = (picksForYou + indonesiaHits + globalTop50).distinctBy { it.id },
+                                    myListeningNote = myListeningNote,
+                                    socialUsers = socialUsers,
+                                    radarMatches = radarMatches,
+                                    socialFeed = socialFeed,
+                                    mutualBlends = mutualBlendPreviews,
+                                    dmUnreadCount = dmUnreadCount,
+                                    pendingProfileHandle = pendingSocialProfileHandle,
+                                    onConsumePendingProfileHandle = viewModel::consumePendingSocialProfileHandle,
+                                    onUpdateListeningNote = viewModel::updateMyListeningNote,
+                                    onToggleFollowUser = viewModel::toggleFollowSocialUser,
+                                    onReactToNote = viewModel::reactToSocialNote,
+                                    onToggleLikeFeed = viewModel::toggleLikeSocialFeed,
+                                    onCommentOnFeed = viewModel::commentOnSocialFeed,
+                                    onSendSongToFriend = viewModel::sendSongToFriend,
+                                    onInviteFriendToTwin = viewModel::inviteFriendToTwin,
+                                    onSaveBlendToLibrary = viewModel::saveSocialBlendToLibrary,
+                                    onOpenDm = { showDmScreen = true },
+                                    onPlayTrack = viewModel::playTrack,
                                     twinState = twinState,
                                     twinServerUrl = twinServerUrl,
                                     defaultIsPublic = settings.defaultTwinRoomPublic,
-                                    currentTrack = currentTrack,
-                                    isPlaying = playbackState.isPlaying,
+                                    snitchModeEnabled = settings.snitchModeEnabled,
                                     topOverlayPadding = topOverlayPadding,
                                     bottomContentPadding = bottomPadding,
                                     hasIntegratedTopHeader = showInAppTopHeader,
-                                    onCreateRoom = viewModel::createTwinRoom,
-                                    onJoinRoom = viewModel::joinTwinRoom,
-                                    onLeaveOrEndRoom = viewModel::leaveOrEndTwinRoom,
+                                    onCreateTwinRoom = viewModel::createTwinRoom,
+                                    onJoinTwinRoom = viewModel::joinTwinRoom,
+                                    onLeaveOrEndTwinRoom = viewModel::leaveOrEndTwinRoom,
                                     onRefreshPublicRooms = viewModel::refreshPublicTwinRooms,
                                     onUpdateServerUrl = viewModel::updateTwinServerUrl,
-                                    onSendChat = viewModel::sendTwinChat,
-                                    onSendPulse = viewModel::sendTwinPulse,
-                                    onQueueCurrent = viewModel::queueCurrentToTwin,
-                                    onSyncNow = viewModel::syncPlaybackToTwin,
+                                    onSendTwinChat = viewModel::sendTwinChat,
+                                    onSendTwinPulse = viewModel::sendTwinPulse,
+                                    onQueueCurrentToTwin = viewModel::queueCurrentToTwin,
+                                    onSyncPlaybackToTwin = viewModel::syncPlaybackToTwin,
                                     onTogglePlayPause = viewModel::togglePlayPause,
-                                    onApproveQueue = viewModel::approveTwinQueueItem,
-                                    onRejectQueue = viewModel::rejectTwinQueueItem,
-                                    onUpdatePresence = viewModel::updateTwinPresence,
-                                    snitchModeEnabled = settings.snitchModeEnabled,
-                                    onToggleSnitchMode = viewModel::toggleSnitchMode,
-                                    onPlayTrack = viewModel::playTrack
+                                    onApproveTwinQueue = viewModel::approveTwinQueueItem,
+                                    onRejectTwinQueue = viewModel::rejectTwinQueueItem,
+                                    onUpdateTwinPresence = viewModel::updateTwinPresence,
+                                    onToggleSnitchMode = viewModel::toggleSnitchMode
                                 )
 
                                 NoctyTab.PROFILE -> ProfileScreen(
@@ -739,9 +816,21 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                                     spotifyConnection = spotifyConnection,
                                     ytMusicConnection = ytMusicConnection,
                                     onConnectServiceClick = { svc ->
-                                        launchServiceAuthFlow(context, svc) { webSvc ->
-                                            activeWebAuthService = webSvc
-                                        }
+                                        launchServiceAuthFlow(
+                                            context = context,
+                                            service = svc,
+                                            onRequestGoogleAccountPicker = {
+                                                runCatching {
+                                                    googleAccountPickerLauncher.launch(createGoogleAccountPickerIntent())
+                                                }.onFailure {
+                                                    viewModel.beginYtMusicGoogleAccountSync("Google Account")
+                                                    launchYtMusicCustomTab(context, null)
+                                                }
+                                            },
+                                            onShowSpotifyInstantSyncGuide = {
+                                                instantGuideService = ConnectedMusicService.SPOTIFY
+                                            }
+                                        )
                                     },
                                     onManageServiceClick = { svc -> manageDialogService = svc },
                                     onPlayTrack = viewModel::playTrack,
@@ -830,9 +919,21 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                         spotifyConnection = spotifyConnection,
                         ytMusicConnection = ytMusicConnection,
                         onConnectServiceClick = { svc ->
-                            launchServiceAuthFlow(context, svc) { webSvc ->
-                                activeWebAuthService = webSvc
-                            }
+                            launchServiceAuthFlow(
+                                context = context,
+                                service = svc,
+                                onRequestGoogleAccountPicker = {
+                                    runCatching {
+                                        googleAccountPickerLauncher.launch(createGoogleAccountPickerIntent())
+                                    }.onFailure {
+                                        viewModel.beginYtMusicGoogleAccountSync("Google Account")
+                                        launchYtMusicCustomTab(context, null)
+                                    }
+                                },
+                                onShowSpotifyInstantSyncGuide = {
+                                    instantGuideService = ConnectedMusicService.SPOTIFY
+                                }
+                            )
                         },
                         onManageServiceClick = { svc -> manageDialogService = svc },
                         onUpdateSettings = viewModel::updateSettings,
@@ -950,6 +1051,11 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                         onToggleAmbientLayer = viewModel::toggleAmbientLayer,
                         onSetAmbientVolume = viewModel::setAmbientLayerVolume,
                         onMuteAllAmbient = viewModel::muteAllAmbient,
+                        isPlaying = playbackState.isPlaying,
+                        sleepTimerRemainingSec = playbackState.sleepTimerRemainingSec,
+                        sleepTimerEndOfTrack = playbackState.sleepTimerEndOfTrack,
+                        onTogglePlayPause = viewModel::togglePlayPause,
+                        onToggleFavorite = viewModel::toggleFavorite,
                         onClose = { showStudio = false }
                     )
                 }
@@ -1086,7 +1192,17 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                                     bitmap = bmp
                                 )
                             }
-                        }
+                        },
+                        onOpenAmbientClock = {
+                            viewModel.closeNowPlaying()
+                            studioInitialSection = StudioSection.AMBIENT_CLOCK
+                            showStudio = true
+                        },
+                        aiRadioDjEnabled = settings.aiRadioDjEnabled,
+                        radioDjBroadcastState = radioDjBroadcastState,
+                        onToggleAiRadioDj = viewModel::toggleAiRadioDj,
+                        onTriggerMiniPodcast = viewModel::triggerManualMiniPodcast,
+                        onStopRadioDjBroadcast = viewModel::stopActiveDjBroadcast
                     )
                 }
 
@@ -1254,9 +1370,21 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                         serviceConnection = connState,
                         importProgress = playlistImportProgress,
                         onRequestLogin = { svc ->
-                            launchServiceAuthFlow(context, svc) { webSvc ->
-                                activeWebAuthService = webSvc
-                            }
+                            launchServiceAuthFlow(
+                                context = context,
+                                service = svc,
+                                onRequestGoogleAccountPicker = {
+                                    runCatching {
+                                        googleAccountPickerLauncher.launch(createGoogleAccountPickerIntent())
+                                    }.onFailure {
+                                        viewModel.beginYtMusicGoogleAccountSync("Google Account")
+                                        launchYtMusicCustomTab(context, null)
+                                    }
+                                },
+                                onShowSpotifyInstantSyncGuide = {
+                                    instantLinkGuideActive = true
+                                }
+                            )
                         },
                         onSelectServicePlaylist = viewModel::startImportServicePlaylist,
                         onSubmitPlaylistLink = viewModel::importPlaylistFromUrl,
@@ -1269,21 +1397,25 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                         onClearProgress = viewModel::clearImportProgress,
                         onDismiss = {
                             viewModel.clearImportProgress()
+                            instantLinkGuideActive = false
                             showServiceImportSheet = false
                         },
-                        onImportBackupJson = { rawJson -> viewModel.importNoctyBackupJson(rawJson) }
+                        onImportBackupJson = { rawJson -> viewModel.importNoctyBackupJson(rawJson) },
+                        instantLinkGuideActive = instantLinkGuideActive
                     )
                 }
 
-                // In-App Secure WebView Session Sync Bridge (auto-returns to NOCTY on Spotify/YTM login)
-                activeWebAuthService?.let { webSvc ->
-                    ServiceWebAuthDialog(
-                        service = webSvc,
-                        onSessionCaptured = { cred, label ->
-                            activeWebAuthService = null
-                            viewModel.connectMusicService(webSvc, cred, label)
+                // Non-WebView Instant Link Sync Guidance Dialog (shown if SPOTIFY_CLIENT_ID is unconfigured)
+                instantGuideService?.let { guideSvc ->
+                    ServiceInstantSyncGuideDialog(
+                        service = guideSvc,
+                        onActivateInstantLinkSync = {
+                            instantGuideService = null
+                            activeImportService = guideSvc
+                            instantLinkGuideActive = true
+                            showServiceImportSheet = true
                         },
-                        onDismiss = { activeWebAuthService = null }
+                        onDismiss = { instantGuideService = null }
                     )
                 }
 
@@ -1319,6 +1451,61 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                         moodState = moodContextState,
                         onSelectMood = viewModel::setManualMoodOverride,
                         onDismiss = { showMoodPickerSheet = false }
+                    )
+                }
+
+                // In-App Notification Center Modal Sheet
+                if (showNotificationCenter) {
+                    NoctyNotificationCenterSheet(
+                        notifications = inAppNotifications,
+                        dmUnreadCount = dmUnreadCount,
+                        onMarkAllRead = viewModel::markAllNotificationsRead,
+                        onOpenDm = { showDmScreen = true },
+                        onFollowBack = viewModel::acceptFollowBackFromNotification,
+                        onPlayTrack = { item ->
+                            showNotificationCenter = false
+                            viewModel.playNotificationTrack(item)
+                        },
+                        onOpenNotificationTarget = { item ->
+                            viewModel.markNotificationRead(item.id)
+                            showNotificationCenter = false
+                            when (item.type) {
+                                NoctyNotificationType.APP_UPDATE -> {
+                                    val url = item.deepLinkUri
+                                    if (!url.isNullOrBlank()) {
+                                        runCatching {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                        }
+                                    }
+                                }
+                                NoctyNotificationType.TWIN_INVITE -> {
+                                    val code = item.twinRoomCode
+                                    viewModel.selectTab(NoctyTab.TWIN)
+                                    if (!code.isNullOrBlank()) {
+                                        viewModel.joinTwinRoom(code, currentAuth.profile.displayName)
+                                    }
+                                }
+                                NoctyNotificationType.NEW_FOLLOWER -> {
+                                    val targetHandle = item.actorHandle ?: item.actorUserId
+                                    if (!targetHandle.isNullOrBlank()) {
+                                        viewModel.handleLaunchIntent(
+                                            Intent(Intent.ACTION_VIEW, Uri.parse("nocty://profile/$targetHandle"))
+                                        )
+                                    } else {
+                                        viewModel.selectTab(NoctyTab.TWIN)
+                                    }
+                                }
+                                NoctyNotificationType.SEND_SONG -> {
+                                    if (item.attachedTrack != null) {
+                                        viewModel.playNotificationTrack(item)
+                                    } else {
+                                        showDmScreen = true
+                                    }
+                                }
+                                else -> viewModel.selectTab(NoctyTab.TWIN)
+                            }
+                        },
+                        onDismiss = { showNotificationCenter = false }
                     )
                 }
 
