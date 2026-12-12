@@ -1,0 +1,190 @@
+name: Auto Release NOCTY APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  auto-release:
+    name: Version Check & Signed APK Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Check Version & Existing GitHub Release Tag
+        id: version_check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION_NAME=$(grep -E '^\s*versionName\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          VERSION_CODE=$(grep -E '^\s*versionCode\s*=' app/build.gradle.kts | head -n1 | sed -E 's/[^0-9]*([0-9]+).*/\1/')
+
+          if [ -z "$VERSION_NAME" ] || [ -z "$VERSION_CODE" ]; then
+            echo "::error::Gagal membaca versionName atau versionCode dari app/build.gradle.kts"
+            exit 1
+          fi
+
+          TAG_NAME="v${VERSION_NAME}"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+
+          if gh release view "$TAG_NAME" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Tag release ${TAG_NAME} sudah ada di GitHub Releases. Push diperlakukan sebagai update harian tanpa build APK baru."
+          else
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Versi baru ${TAG_NAME} (versionCode=${VERSION_CODE}) terdeteksi. Memulai build signed release APK."
+          fi
+
+      - name: Set up JDK 17
+        if: steps.version_check.outputs.should_release == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'gradle'
+
+      - name: Accept Android SDK Licenses
+        if: steps.version_check.outputs.should_release == 'true'
+        run: |
+          set +o pipefail
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
+
+      - name: Grant Execute Permission for Gradle Wrapper
+        if: steps.version_check.outputs.should_release == 'true'
+        run: chmod +x gradlew
+
+      - name: Prepare Optional Runtime Secrets
+        if: steps.version_check.outputs.should_release == 'true'
+        env:
+          NOCTY_APP_SECRET_VAL: ${{ secrets.NOCTY_APP_SECRET }}
+        run: |
+          if [ -n "$NOCTY_APP_SECRET_VAL" ]; then
+            echo "NOCTY_APP_SECRET=${NOCTY_APP_SECRET_VAL}" > .env
+          fi
+
+      - name: Build Signed Release APK
+        if: steps.version_check.outputs.should_release == 'true'
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          SPOTIFY_CLIENT_ID: ${{ secrets.SPOTIFY_CLIENT_ID }}
+        run: |
+          VERSION_NAME="${{ steps.version_check.outputs.version_name }}"
+          APK_OUT="NOCTY-v${VERSION_NAME}.apk"
+          rm -f /tmp/ci-release.jks
+
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$RELEASE_STORE_PASSWORD" ] && [ -n "$RELEASE_KEY_PASSWORD" ]; then
+            echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > /tmp/ci-release.jks
+            STORE_PASS="$RELEASE_STORE_PASSWORD"
+            KEY_PASS="$RELEASE_KEY_PASSWORD"
+          else
+            if [ ! -f debug.keystore ]; then
+              if [ -f debug.keystore.base64 ]; then
+                base64 -d debug.keystore.base64 > debug.keystore
+              else
+                echo "::error::debug.keystore.base64 tidak ditemukan; tidak bisa menandatangani APK secara konsisten."
+                exit 1
+              fi
+            fi
+            keytool -importkeystore \
+              -srckeystore debug.keystore -srcstorepass android -srcalias androiddebugkey \
+              -destkeystore /tmp/ci-release.jks -deststorepass android -destalias upload -destkeypass android
+            STORE_PASS="android"
+            KEY_PASS="android"
+          fi
+
+          KEYSTORE_PATH=/tmp/ci-release.jks \
+          STORE_PASSWORD="$STORE_PASS" \
+          KEY_PASSWORD="$KEY_PASS" \
+          ./gradlew assembleRelease --stacktrace
+
+          cp app/build/outputs/apk/release/app-release.apk "$APK_OUT"
+          ls -lh "$APK_OUT"
+
+      - name: Extract Changelog & Generate Release Manifest
+        if: steps.version_check.outputs.should_release == 'true'
+        env:
+          VERSION_NAME: ${{ steps.version_check.outputs.version_name }}
+          VERSION_CODE: ${{ steps.version_check.outputs.version_code }}
+          TAG_NAME: ${{ steps.version_check.outputs.tag_name }}
+          REPO: ${{ github.repository }}
+          SERVER_URL: ${{ github.server_url }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+
+          version_name = os.environ["VERSION_NAME"]
+          version_code = int(os.environ["VERSION_CODE"])
+          tag_name = os.environ["TAG_NAME"]
+          repo = os.environ["REPO"]
+          server_url = os.environ["SERVER_URL"]
+
+          notes = ""
+          if os.path.exists("CHANGELOG.md"):
+              with open("CHANGELOG.md", "r", encoding="utf-8") as f:
+                  content = f.read()
+              pattern = re.compile(
+                  rf"^##\s+\[?v?{re.escape(version_name)}\]?[^\n]*\n(.*?)(?=^##\s+|\Z)",
+                  re.MULTILINE | re.DOTALL,
+              )
+              match = pattern.search(content)
+              if not match:
+                  fallback = re.compile(
+                      r"^##\s+[^\n]*\n(.*?)(?=^##\s+|\Z)",
+                      re.MULTILINE | re.DOTALL,
+                  )
+                  match = fallback.search(content)
+              if match:
+                  notes = match.group(1).strip()
+
+          if not notes:
+              notes = f"Rilis resmi NOCTY {tag_name}."
+
+          with open("/tmp/release_notes.md", "w", encoding="utf-8") as f:
+              f.write(notes + "\n")
+
+          apk_name = f"NOCTY-v{version_name}.apk"
+          manifest = {
+              "versionCode": version_code,
+              "versionName": version_name,
+              "changelog": notes,
+              "apkUrl": f"{server_url}/{repo}/releases/download/{tag_name}/{apk_name}",
+          }
+          with open("/tmp/version.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, ensure_ascii=False, indent=2)
+          PY
+
+      - name: Publish GitHub Release
+        if: steps.version_check.outputs.should_release == 'true'
+        uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: ${{ steps.version_check.outputs.tag_name }}
+          name: "NOCTY ${{ steps.version_check.outputs.tag_name }}"
+          body_path: /tmp/release_notes.md
+          prerelease: false
+          make_latest: true
+          files: |
+            NOCTY-v${{ steps.version_check.outputs.version_name }}.apk
+            /tmp/version.json
+
+      - name: Cleanup Temporary Signing Keystore
+        if: always() && steps.version_check.outputs.should_release == 'true'
+        run: rm -f /tmp/ci-release.jks /tmp/release_notes.md /tmp/version.json .env

@@ -1,36 +1,66 @@
 package com.example.system
 
+import android.content.Context
 import com.example.BuildConfig
 import com.example.data.remote.NoctyHttp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import okhttp3.Request
 import okhttp3.ResponseBody
 import retrofit2.Response
 import retrofit2.Retrofit
 import retrofit2.http.GET
 import retrofit2.http.Header
+import java.util.concurrent.TimeUnit
 
 data class AppUpdateInfo(
     val currentVersion: String,
+    val currentVersionCode: Int = BuildConfig.VERSION_CODE,
     val latestVersion: String,
+    val remoteVersionCode: Int = BuildConfig.VERSION_CODE,
     val isUpdateAvailable: Boolean,
     val changelog: String,
     val downloadUrl: String,
+    val apkUrl: String = "",
+    val releasePageUrl: String = "https://github.com/bikinkaryastudio/nocty-apk/releases",
     val checkedAtMs: Long = System.currentTimeMillis()
-)
+) {
+    val hasDirectApk: Boolean
+        get() = apkUrl.isNotBlank() &&
+            (apkUrl.endsWith(".apk", ignoreCase = true) || apkUrl.contains(".apk?", ignoreCase = true))
+}
 
 private interface GitHubReleaseRetrofitService {
-    @GET("repos/imajeflix-png/Nocty-App/releases/latest")
+    @GET("repos/bikinkaryastudio/nocty-apk/releases/latest")
     suspend fun getLatestRelease(
         @Header("Accept") accept: String = "application/vnd.github+json",
         @Header("User-Agent") userAgent: String = "NOCTY-Android/${BuildConfig.VERSION_NAME}"
     ): Response<ResponseBody>
 }
 
-object AppUpdateChecker {
+object NoctyUpdateChecker {
+
+    private const val PREFS_NAME = "nocty_update_checker_prefs"
+    private const val KEY_LAST_CHECK_MS = "last_update_check_ms"
+    private const val KEY_CACHED_VERSION = "cached_latest_version"
+    private const val KEY_CACHED_VERSION_CODE = "cached_latest_version_code"
+    private const val KEY_CACHED_CHANGELOG = "cached_changelog"
+    private const val KEY_CACHED_APK_URL = "cached_apk_url"
+    private const val KEY_CACHED_PAGE_URL = "cached_page_url"
+    private const val FALLBACK_MANIFEST_URL =
+        "https://raw.githubusercontent.com/bikinkaryastudio/nocty-apk/main/version.json"
+    private const val DEFAULT_RELEASES_URL = "https://github.com/bikinkaryastudio/nocty-apk/releases"
+
+    private val CHECK_INTERVAL_MS = TimeUnit.HOURS.toMillis(6)
+    private val VERSION_CODE_BODY_REGEX = Regex(
+        pattern = "(?:versionCode|version_code)\\s*[:=]\\s*(\\d+)",
+        option = RegexOption.IGNORE_CASE
+    )
 
     private val service: GitHubReleaseRetrofitService by lazy {
         Retrofit.Builder()
@@ -40,39 +70,212 @@ object AppUpdateChecker {
             .create(GitHubReleaseRetrofitService::class.java)
     }
 
+    /**
+     * Checks GitHub Releases API (and optional version.json manifest) at most once every 6 hours
+     * unless [force] is true.
+     */
+    suspend fun checkForUpdatesIfDue(
+        context: Context,
+        force: Boolean = false
+    ): Result<AppUpdateInfo> = withContext(Dispatchers.IO) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        val lastCheckMs = prefs.getLong(KEY_LAST_CHECK_MS, 0L)
+
+        if (!force && (now - lastCheckMs) < CHECK_INTERVAL_MS) {
+            val cached = readCachedInfo(prefs, lastCheckMs)
+            if (cached != null) {
+                return@withContext Result.success(cached)
+            }
+        }
+
+        val fresh = checkForUpdates()
+        fresh.onSuccess { info ->
+            prefs.edit()
+                .putLong(KEY_LAST_CHECK_MS, now)
+                .putString(KEY_CACHED_VERSION, info.latestVersion)
+                .putInt(KEY_CACHED_VERSION_CODE, info.remoteVersionCode)
+                .putString(KEY_CACHED_CHANGELOG, info.changelog)
+                .putString(KEY_CACHED_APK_URL, info.apkUrl)
+                .putString(KEY_CACHED_PAGE_URL, info.releasePageUrl)
+                .apply()
+        }
+        fresh
+    }
+
     suspend fun checkForUpdates(): Result<AppUpdateInfo> = withContext(Dispatchers.IO) {
-        val currentVersion = BuildConfig.VERSION_NAME.ifBlank { "1.0" }
+        val currentVersion = BuildConfig.VERSION_NAME.ifBlank { "1.0.0" }
+        val localCode = BuildConfig.VERSION_CODE
+
         runCatching {
-            val response = service.getLatestRelease()
-            if (response.isSuccessful) {
+            // 1. Primary source: GitHub Releases API
+            val response = runCatching { service.getLatestRelease() }.getOrNull()
+            if (response != null && response.isSuccessful) {
                 val raw = response.body()?.string().orEmpty()
                 val obj = runCatching { NoctyHttp.json.parseToJsonElement(raw).jsonObject }.getOrNull()
                 if (obj != null) {
                     val tag = obj.str("tag_name").orEmpty().removePrefix("v").ifBlank { currentVersion }
                     val body = obj.str("body").orEmpty().ifBlank {
-                        "Pembaruan performa Liquid Glass, Media3 DSP, dan stabilitas Nocty Twin."
+                        "• Peningkatan UI iOS Liquid Glass & animasi spring\n" +
+                            "• Performa mesin audio Media3 & NOCTY AI Radio DJ\n" +
+                            "• Perbaikan bug serta stabilitas latar belakang"
                     }
-                    val htmlUrl = obj.str("html_url").orEmpty()
-                        .ifBlank { "https://github.com/imajeflix-png/Nocty-App/releases" }
-                    val hasUpdate = compareSemver(tag, currentVersion) > 0
+                    val htmlUrl = obj.str("html_url").orEmpty().ifBlank { DEFAULT_RELEASES_URL }
+                    val assets = obj.arr("assets")
+
+                    // Check if release attaches a version.json manifest for exact versionCode
+                    val versionManifestUrl = findAssetUrl(assets) { name ->
+                        name.equals("version.json", ignoreCase = true)
+                    }
+                    val manifestInfo = versionManifestUrl?.let { fetchVersionManifest(it) }
+
+                    val directApkUrl = manifestInfo?.apkUrl?.takeIf { it.isNotBlank() }
+                        ?: findAssetUrl(assets) { name ->
+                            name.endsWith(".apk", ignoreCase = true)
+                        }.orEmpty()
+
+                    val finalVersion = manifestInfo?.versionName?.takeIf { it.isNotBlank() } ?: tag
+                    val finalChangelog = manifestInfo?.changelog?.takeIf { it.isNotBlank() } ?: body
+
+                    val explicitCode = manifestInfo?.versionCode
+                        ?: parseVersionCodeFromBody(body)
+                    val semverNewer = compareSemver(finalVersion, currentVersion) > 0
+                    val remoteCode = when {
+                        explicitCode != null && explicitCode > 0 -> explicitCode
+                        semverNewer -> localCode + 1
+                        else -> localCode
+                    }
+                    val hasUpdate = remoteCode > localCode || semverNewer
+
                     return@runCatching AppUpdateInfo(
                         currentVersion = currentVersion,
-                        latestVersion = tag,
+                        currentVersionCode = localCode,
+                        latestVersion = finalVersion,
+                        remoteVersionCode = remoteCode,
                         isUpdateAvailable = hasUpdate,
-                        changelog = body,
-                        downloadUrl = htmlUrl
+                        changelog = finalChangelog,
+                        downloadUrl = directApkUrl.ifBlank { htmlUrl },
+                        apkUrl = directApkUrl,
+                        releasePageUrl = htmlUrl
                     )
                 }
             }
-            // Fallback when repository has no published GitHub Release tag yet
+
+            // 2. Secondary source: direct version.json manifest in repository
+            val fallbackManifest = fetchVersionManifest(FALLBACK_MANIFEST_URL)
+            if (fallbackManifest != null) {
+                val remoteVer = fallbackManifest.versionName.ifBlank { currentVersion }
+                val semverNewer = compareSemver(remoteVer, currentVersion) > 0
+                val remoteCode = fallbackManifest.versionCode.takeIf { it > 0 }
+                    ?: if (semverNewer) localCode + 1 else localCode
+                val hasUpdate = remoteCode > localCode || semverNewer
+                return@runCatching AppUpdateInfo(
+                    currentVersion = currentVersion,
+                    currentVersionCode = localCode,
+                    latestVersion = remoteVer,
+                    remoteVersionCode = remoteCode,
+                    isUpdateAvailable = hasUpdate,
+                    changelog = fallbackManifest.changelog.ifBlank {
+                        "• Pembaruan performa Liquid Glass & stabilitas pemutaran."
+                    },
+                    downloadUrl = fallbackManifest.apkUrl.ifBlank { DEFAULT_RELEASES_URL },
+                    apkUrl = fallbackManifest.apkUrl,
+                    releasePageUrl = DEFAULT_RELEASES_URL
+                )
+            }
+
+            // 3. Fallback when repository has no published GitHub Release tag or version.json yet
             AppUpdateInfo(
                 currentVersion = currentVersion,
+                currentVersionCode = localCode,
                 latestVersion = currentVersion,
+                remoteVersionCode = localCode,
                 isUpdateAvailable = false,
-                changelog = "• Mesin audio Media3 + Equalizer 5-Band\n• UI iOS 26 Liquid Glass Pitch Black\n• Deteksi HyperOS/ColorOS Dynamic Island\n• Sinkronisasi real-time Nocty Twin",
-                downloadUrl = "https://github.com/imajeflix-png/Nocty-App/releases"
+                changelog = "• Mesin audio Media3 + Equalizer 5-Band\n" +
+                    "• UI iOS 26 Liquid Glass Pitch Black\n" +
+                    "• NOCTY AI Radio DJ & Mini Podcast\n" +
+                    "• Sinkronisasi real-time Nocty Twin",
+                downloadUrl = DEFAULT_RELEASES_URL,
+                apkUrl = "",
+                releasePageUrl = DEFAULT_RELEASES_URL
             )
         }
+    }
+
+    private fun readCachedInfo(
+        prefs: android.content.SharedPreferences,
+        checkedAtMs: Long
+    ): AppUpdateInfo? {
+        val latest = prefs.getString(KEY_CACHED_VERSION, null) ?: return null
+        val remoteCode = prefs.getInt(KEY_CACHED_VERSION_CODE, BuildConfig.VERSION_CODE)
+        val localCode = BuildConfig.VERSION_CODE
+        val currentVersion = BuildConfig.VERSION_NAME.ifBlank { "1.0.0" }
+        val apkUrl = prefs.getString(KEY_CACHED_APK_URL, "").orEmpty()
+        val pageUrl = prefs.getString(KEY_CACHED_PAGE_URL, DEFAULT_RELEASES_URL)
+            .orEmpty()
+            .ifBlank { DEFAULT_RELEASES_URL }
+        val isAvailable = remoteCode > localCode || compareSemver(latest, currentVersion) > 0
+        return AppUpdateInfo(
+            currentVersion = currentVersion,
+            currentVersionCode = localCode,
+            latestVersion = latest,
+            remoteVersionCode = remoteCode,
+            isUpdateAvailable = isAvailable,
+            changelog = prefs.getString(KEY_CACHED_CHANGELOG, "").orEmpty(),
+            downloadUrl = apkUrl.ifBlank { pageUrl },
+            apkUrl = apkUrl,
+            releasePageUrl = pageUrl,
+            checkedAtMs = checkedAtMs
+        )
+    }
+
+    private fun findAssetUrl(
+        assets: JsonArray?,
+        namePredicate: (String) -> Boolean
+    ): String? {
+        if (assets == null) return null
+        for (el in assets) {
+            val obj = runCatching { el.jsonObject }.getOrNull() ?: continue
+            val name = obj.str("name").orEmpty()
+            if (namePredicate(name)) {
+                val dl = obj.str("browser_download_url").orEmpty()
+                if (dl.isNotBlank()) return dl
+            }
+        }
+        return null
+    }
+
+    private data class VersionManifestDto(
+        val versionCode: Int,
+        val versionName: String,
+        val changelog: String,
+        val apkUrl: String
+    )
+
+    private fun fetchVersionManifest(url: String): VersionManifestDto? {
+        return runCatching {
+            val req = Request.Builder()
+                .url(url)
+                .header("Accept", "application/json")
+                .header("User-Agent", "NOCTY-Android/${BuildConfig.VERSION_NAME}")
+                .build()
+            NoctyHttp.client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val raw = resp.body?.string().orEmpty()
+                val obj = NoctyHttp.json.parseToJsonElement(raw).jsonObject
+                VersionManifestDto(
+                    versionCode = obj.int("versionCode") ?: 0,
+                    versionName = obj.str("versionName").orEmpty().removePrefix("v"),
+                    changelog = obj.str("changelog").orEmpty(),
+                    apkUrl = obj.str("apkUrl").orEmpty()
+                )
+            }
+        }.getOrNull()
+    }
+
+    private fun parseVersionCodeFromBody(body: String): Int? {
+        val match = VERSION_CODE_BODY_REGEX.find(body) ?: return null
+        return match.groupValues.getOrNull(1)?.toIntOrNull()
     }
 
     private fun compareSemver(remote: String, local: String): Int {
@@ -88,5 +291,13 @@ object AppUpdateChecker {
     }
 }
 
+typealias AppUpdateChecker = NoctyUpdateChecker
+
 private fun JsonObject.str(key: String): String? =
     (this[key] as? JsonPrimitive)?.let { if (it.isString) it.content else null }
+
+private fun JsonObject.int(key: String): Int? =
+    (this[key] as? JsonPrimitive)?.content?.toIntOrNull()
+
+private fun JsonObject.arr(key: String): JsonArray? =
+    runCatching { this[key]?.jsonArray }.getOrNull()

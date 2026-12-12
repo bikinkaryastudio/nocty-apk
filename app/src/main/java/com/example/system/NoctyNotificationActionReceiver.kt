@@ -74,6 +74,19 @@ class NoctyNotificationActionReceiver : BroadcastReceiver() {
                         }
                         runCatching { appContext.startActivity(launchIntent) }
                     }
+
+                    ACTION_START_IN_APP_UPDATE -> {
+                        val apkUrl = intent.getStringExtra(EXTRA_UPDATE_APK_URL).orEmpty()
+                        val version = intent.getStringExtra(EXTRA_UPDATE_VERSION).orEmpty()
+                        val releaseUrl = intent.getStringExtra(EXTRA_UPDATE_RELEASE_URL).orEmpty()
+                        InAppApkInstaller.startUpdateFlow(
+                            context = appContext,
+                            apkUrl = apkUrl,
+                            latestVersion = version,
+                            releasePageUrl = releaseUrl,
+                            launchedFromBackgroundNotification = true
+                        )
+                    }
                 }
             } finally {
                 pendingResult.finish()
@@ -85,6 +98,7 @@ class NoctyNotificationActionReceiver : BroadcastReceiver() {
         const val ACTION_FOLLOW_BACK = "com.example.nocty.ACTION_FOLLOW_BACK"
         const val ACTION_PLAY_SHARED_TRACK = "com.example.nocty.ACTION_PLAY_SHARED_TRACK"
         const val ACTION_JOIN_TWIN = "com.example.nocty.ACTION_JOIN_TWIN"
+        const val ACTION_START_IN_APP_UPDATE = "com.example.nocty.ACTION_START_IN_APP_UPDATE"
 
         const val EXTRA_NOTIFICATION_ID = "extra_notif_id"
         const val EXTRA_SYSTEM_NOTIF_ID = "extra_sys_notif_id"
@@ -92,5 +106,8 @@ class NoctyNotificationActionReceiver : BroadcastReceiver() {
         const val EXTRA_TRACK_JSON = "extra_track_json"
         const val EXTRA_TWIN_CODE = "extra_twin_code"
         const val EXTRA_DEEP_LINK = "extra_deep_link"
+        const val EXTRA_UPDATE_APK_URL = "extra_update_apk_url"
+        const val EXTRA_UPDATE_VERSION = "extra_update_version"
+        const val EXTRA_UPDATE_RELEASE_URL = "extra_update_release_url"
     }
 }

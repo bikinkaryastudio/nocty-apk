@@ -379,15 +379,10 @@ fun Ios26UnifiedMorphingDock(
                     } else {
                         0f
                     }
-                    val miniTitleText = if (isResumePrompt) {
-                        if (isIndo) {
-                            "Lanjutkan: ${displayMiniTrack.title} — ${displayMiniTrack.artist}"
-                        } else {
-                            "Resume: ${displayMiniTrack.title} — ${displayMiniTrack.artist}"
-                        }
-                    } else {
-                        displayMiniTrack.title
-                    }
+                    val cleanMiniTitle = displayMiniTrack.title
+                        .trimStart(':', ' ', '-', '•')
+                        .ifBlank { displayMiniTrack.title }
+                    val miniTitleText = cleanMiniTitle
 
                     Ios26GlassPanel(
                         hazeState = hazeState,

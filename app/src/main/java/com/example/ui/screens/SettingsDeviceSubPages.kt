@@ -40,11 +40,14 @@ import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.PhonelinkLock
 import androidx.compose.material.icons.outlined.Subtitles
 import androidx.compose.material.icons.outlined.SystemUpdate
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -60,11 +63,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
 import com.example.data.local.LocalAudioScanner
 import com.example.data.model.LockScreenStyle
@@ -72,9 +77,11 @@ import com.example.data.model.NoctySettingsState
 import com.example.data.model.Track
 import com.example.i18n.LocalNoctyStrings
 import com.example.i18n.NoctyLanguage
+import com.example.system.ApkInstallStatus
 import com.example.system.AppUpdateInfo
 import com.example.system.DeviceCapabilityDetector
 import com.example.system.DeviceIslandInfo
+import com.example.system.InAppApkInstaller
 import com.example.system.NoctyPermissionStatus
 import com.example.system.PermissionCheckerHelper
 import com.example.ui.components.FullArtLiveNotificationCard
@@ -350,6 +357,7 @@ internal fun StorageAndUpdatesSubPage(
     var cacheClearedBanner by remember { mutableStateOf(false) }
     var showChangelogDialog by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
+    val apkInstallState by InAppApkInstaller.state.collectAsStateWithLifecycle()
 
     val audioPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
@@ -500,7 +508,7 @@ internal fun StorageAndUpdatesSubPage(
                             Text(
                                 text = when {
                                     appUpdateChecking -> strings.settingsCheckingUpdates
-                                    appUpdateInfo == null -> "GitHub: imajeflix-png/Nocty-App"
+                                    appUpdateInfo == null -> "GitHub: bikinkaryastudio/nocty-apk"
                                     appUpdateInfo.isUpdateAvailable -> "${strings.settingsUpdateAvailable}: v${appUpdateInfo.latestVersion}"
                                     else -> strings.settingsUpToDate
                                 },
@@ -533,7 +541,7 @@ internal fun StorageAndUpdatesSubPage(
                     ) {
                         Button(
                             onClick = onCheckForAppUpdates,
-                            enabled = !appUpdateChecking,
+                            enabled = !appUpdateChecking && apkInstallState.status != ApkInstallStatus.DOWNLOADING,
                             shape = CircleShape,
                             modifier = Modifier
                                 .weight(1f)
@@ -543,21 +551,95 @@ internal fun StorageAndUpdatesSubPage(
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(strings.settingsCheckUpdates, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        if (appUpdateInfo?.isUpdateAvailable == true) {
-                            OutlinedButton(
-                                onClick = {
-                                    runCatching {
-                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(appUpdateInfo.downloadUrl)))
-                                    }
-                                },
-                                shape = CircleShape,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(strings.settingsDownloadUpdate, maxLines = 1)
+                        when {
+                            apkInstallState.status == ApkInstallStatus.READY_TO_INSTALL -> {
+                                Button(
+                                    onClick = { InAppApkInstaller.installDownloadedApkIfAvailable(context) },
+                                    shape = CircleShape,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = NoctyPalette.SuccessMint,
+                                        contentColor = Color.Black
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("settings_install_update_button")
+                                ) {
+                                    Icon(Icons.Rounded.InstallMobile, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(if (isIndo) "Pasang Sekarang" else "Install Now", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            apkInstallState.status == ApkInstallStatus.DOWNLOADING -> {
+                                OutlinedButton(
+                                    onClick = { InAppApkInstaller.cancelDownload(context) },
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("settings_cancel_update_download_button")
+                                ) {
+                                    Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(if (isIndo) "Batalkan" else "Cancel", maxLines = 1)
+                                }
+                            }
+                            appUpdateInfo?.isUpdateAvailable == true -> {
+                                OutlinedButton(
+                                    onClick = { InAppApkInstaller.startUpdateFlow(context, appUpdateInfo) },
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("settings_update_now_button")
+                                ) {
+                                    Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (isIndo) "Update Sekarang" else "Update Now",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
+                    }
+
+                    if (apkInstallState.status == ApkInstallStatus.DOWNLOADING) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (isIndo) "Mengunduh NOCTY v${apkInstallState.targetVersion}..." else "Downloading NOCTY v${apkInstallState.targetVersion}...",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textSecondary
+                                )
+                                Text(
+                                    text = "${apkInstallState.progressPercent}%",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = NoctyPalette.CyanPrism
+                                )
+                            }
+                            LinearProgressIndicator(
+                                progress = { apkInstallState.progressPercent.coerceIn(0, 100) / 100f },
+                                color = NoctyPalette.CyanPrism,
+                                trackColor = Color.White.copy(alpha = 0.14f),
+                                strokeCap = StrokeCap.Round,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(5.dp)
+                                    .clip(CircleShape)
+                            )
+                        }
+                    } else if (apkInstallState.status == ApkInstallStatus.FAILED && !apkInstallState.errorMessage.isNullOrBlank()) {
+                        Text(
+                            text = apkInstallState.errorMessage.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = NoctyPalette.ErrorRose
+                        )
                     }
 
                 }
@@ -606,6 +688,22 @@ internal fun StorageAndUpdatesSubPage(
             ) {
                 Text("${strings.settingsChangelogTitle} v${appUpdateInfo.latestVersion}", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
                 Text(appUpdateInfo.changelog.ifBlank { "Perbaikan stabilitas & performa Liquid Glass." }, style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary)
+                if (appUpdateInfo.isUpdateAvailable) {
+                    Button(
+                        onClick = {
+                            showChangelogDialog = false
+                            InAppApkInstaller.startUpdateFlow(context, appUpdateInfo)
+                        },
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("changelog_update_now_button")
+                    ) {
+                        Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (isIndo) "Update Sekarang" else "Update Now")
+                    }
+                }
                 OutlinedButton(
                     onClick = { showChangelogDialog = false },
                     shape = CircleShape,

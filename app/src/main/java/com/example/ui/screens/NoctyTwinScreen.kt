@@ -1,11 +1,15 @@
 package com.example.ui.screens
 
 import android.content.Intent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -20,6 +24,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -31,6 +36,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
@@ -40,6 +46,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MusicNote
@@ -51,6 +58,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -59,7 +67,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -79,6 +86,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -147,6 +155,7 @@ fun NoctyTwinScreen(
     onToggleSnitchMode: (Boolean) -> Unit = {},
     onPlayTrack: (Track, List<Track>) -> Unit = { _, _ -> },
     hasIntegratedTopHeader: Boolean = false,
+    lobbyHeaderContent: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalNoctyStrings.current
@@ -165,7 +174,8 @@ fun NoctyTwinScreen(
                 onJoinRoom = onJoinRoom,
                 onRefreshPublicRooms = onRefreshPublicRooms,
                 onUpdateServerUrl = onUpdateServerUrl,
-                hasIntegratedTopHeader = hasIntegratedTopHeader
+                hasIntegratedTopHeader = hasIntegratedTopHeader,
+                lobbyHeaderContent = lobbyHeaderContent
             )
         } else {
             TwinActiveRoomContent(
@@ -203,6 +213,7 @@ fun NoctyTwinScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TwinLobbyContent(
     defaultNickname: String,
@@ -215,9 +226,11 @@ private fun TwinLobbyContent(
     onJoinRoom: (String, String) -> Unit,
     onRefreshPublicRooms: () -> Unit,
     onUpdateServerUrl: (String) -> Unit,
-    hasIntegratedTopHeader: Boolean = false
+    hasIntegratedTopHeader: Boolean = false,
+    lobbyHeaderContent: (@Composable () -> Unit)? = null
 ) {
     val strings = LocalNoctyStrings.current
+    val isIndo = strings.language == NoctyLanguage.INDONESIAN
     val colors = NoctyTheme.colors
     var nickname by remember(defaultNickname) { mutableStateOf(defaultNickname) }
     var roomName by remember { mutableStateOf("Nocty Lounge") }
@@ -225,175 +238,339 @@ private fun TwinLobbyContent(
     var isPublic by remember(defaultIsPublic) { mutableStateOf(defaultIsPublic) }
     var showServerField by remember { mutableStateOf(false) }
     var editedServerUrl by remember(twinServerUrl) { mutableStateOf(twinServerUrl) }
+    var showCreateRoomSheet by remember { mutableStateOf(false) }
+    var showJoinCodeSheet by remember { mutableStateOf(false) }
+
+    val safeBottomPadding = maxOf(bottomContentPadding + 28.dp, 116.dp)
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .then(if (hasIntegratedTopHeader) Modifier else Modifier.statusBarsPadding()),
         contentPadding = PaddingValues(
-            start = 20.dp,
-            end = 20.dp,
-            top = topOverlayPadding + 12.dp,
-            bottom = bottomContentPadding
+            start = 16.dp,
+            end = 16.dp,
+            top = topOverlayPadding + 4.dp,
+            bottom = safeBottomPadding
         ),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(strings.twinTitle, style = MaterialTheme.typography.displayMedium, color = colors.textPrimary)
-                    Text(strings.twinSubtitle, style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary)
-                }
-                IconButton(
-                    onClick = { showServerField = !showServerField },
-                    modifier = Modifier.minimumInteractiveComponentSize()
-                ) {
-                    Icon(Icons.Rounded.Settings, contentDescription = strings.twinServerUrlLabel, tint = colors.textSecondary)
-                }
-            }
-        }
-
-        if (showServerField) {
+        if (lobbyHeaderContent != null) {
             item {
-                LiquidGlassSurface(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = editedServerUrl,
-                            onValueChange = { editedServerUrl = it },
-                            label = { Text(strings.twinServerUrlLabel) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Button(
-                            onClick = {
-                                onUpdateServerUrl(editedServerUrl)
-                                showServerField = false
-                            },
-                            modifier = Modifier.align(Alignment.End)
-                        ) { Text(strings.save) }
-                    }
-                }
+                lobbyHeaderContent()
             }
         }
 
+        // Compact 2-Action Liquid Glass Pill Row: "+ Buat Ruang Twin" & "# Gabung Kode"
         item {
-            LiquidGlassSurface(
-                accentBorderColor = colors.textPrimary.copy(alpha = 0.35f),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedTextField(
-                        value = nickname,
-                        onValueChange = { nickname = it },
-                        label = { Text(strings.twinNicknameLabel) },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("twin_nickname_input")
-                    )
-                    OutlinedTextField(
-                        value = roomName,
-                        onValueChange = { roomName = it },
-                        label = { Text(strings.twinTitle) },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("twin_room_name_input")
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = strings.twinPublicToggle,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.textSecondary,
-                            modifier = Modifier.weight(1f)
-                        )
-                        NoctyGlassSwitch(checked = isPublic, onCheckedChange = { isPublic = it })
-                    }
-                    Button(
-                        onClick = { onCreateRoom(nickname, roomName, isPublic) },
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.accent,
-                            contentColor = colors.onAccent
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                            .testTag("twin_create_room_button")
-                    ) {
-                        Icon(Icons.Rounded.GroupAdd, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(strings.twinCreateRoom, style = MaterialTheme.typography.titleMedium)
-                    }
-                }
-            }
-        }
-
-        item {
-            LiquidGlassSurface(modifier = Modifier.fillMaxWidth()) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    OutlinedTextField(
-                        value = joinCode,
-                        onValueChange = { joinCode = it.uppercase().take(10) },
-                        placeholder = { Text(strings.twinRoomCodePlaceholder) },
-                        singleLine = true,
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            text = strings.twinTitle,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.textPrimary,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = "• ${if (isIndo) "Dengar bareng" else "Listen live"}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(
+                        onClick = { showServerField = !showServerField },
+                        modifier = Modifier
+                            .size(36.dp)
+                            .minimumInteractiveComponentSize()
+                            .testTag("twin_server_settings_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Settings,
+                            contentDescription = strings.twinServerUrlLabel,
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                AnimatedVisibility(visible = showServerField) {
+                    LiquidGlassSurface(
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            TwinGlassBorderlessField(
+                                label = strings.twinServerUrlLabel,
+                                value = editedServerUrl,
+                                onValueChange = { editedServerUrl = it },
+                                placeholder = "https://..."
+                            )
+                            Button(
+                                onClick = {
+                                    onUpdateServerUrl(editedServerUrl)
+                                    showServerField = false
+                                },
+                                shape = CircleShape,
+                                modifier = Modifier.align(Alignment.End)
+                            ) {
+                                Text(strings.save)
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    // Primary luminous glass pill: + Buat Ruang Twin
+                    val primaryPillBrush = if (colors.isDark) {
+                        Brush.horizontalGradient(
+                            listOf(
+                                Color.White.copy(alpha = 0.94f),
+                                Color(0xFFDCEBFF).copy(alpha = 0.92f)
+                            )
+                        )
+                    } else {
+                        Brush.horizontalGradient(
+                            listOf(
+                                Color(0xFF141724),
+                                Color(0xFF232842)
+                            )
+                        )
+                    }
+                    val primaryContentColor = if (colors.isDark) Color(0xFF0E1018) else Color.White
+
+                    Box(
                         modifier = Modifier
                             .weight(1f)
-                            .testTag("twin_join_code_input")
-                    )
-                    OutlinedButton(
-                        onClick = { onJoinRoom(joinCode, nickname) },
-                        enabled = joinCode.trim().length >= 4,
+                            .height(50.dp)
+                            .minimumInteractiveComponentSize()
+                            .clip(CircleShape)
+                            .background(primaryPillBrush)
+                            .border(
+                                width = 0.8.dp,
+                                color = Color.White.copy(alpha = if (colors.isDark) 0.72f else 0.25f),
+                                shape = CircleShape
+                            )
+                            .clickable { showCreateRoomSheet = true }
+                            .padding(horizontal = 14.dp)
+                            .testTag("twin_open_create_sheet_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = null,
+                                tint = primaryContentColor,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = strings.twinCreateRoom,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = primaryContentColor,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    // Secondary translucent glass pill: # Gabung Kode
+                    LiquidGlassSurface(
                         shape = CircleShape,
+                        elevated = true,
+                        accentBorderColor = Color.White.copy(alpha = 0.26f),
                         modifier = Modifier
-                            .height(52.dp)
-                            .testTag("twin_join_room_button")
-                    ) { Text(strings.twinJoinRoom) }
+                            .weight(1f)
+                            .height(50.dp)
+                            .minimumInteractiveComponentSize()
+                            .clickable { showJoinCodeSheet = true }
+                            .testTag("twin_open_join_sheet_button")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Tag,
+                                contentDescription = null,
+                                tint = NoctyPalette.CyanPrism,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = strings.twinJoinRoom,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
             }
         }
 
+        // Elevated Active Public Rooms Header
         item {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 2.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(strings.twinPublicRoomsTitle, style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
-                IconButton(onClick = onRefreshPublicRooms, modifier = Modifier.minimumInteractiveComponentSize()) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = strings.retryLoad, tint = colors.textSecondary)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(NoctyPalette.SuccessMint)
+                    )
+                    Text(
+                        text = strings.twinPublicRoomsTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textPrimary
+                    )
+                }
+                IconButton(
+                    onClick = onRefreshPublicRooms,
+                    modifier = Modifier
+                        .size(38.dp)
+                        .minimumInteractiveComponentSize()
+                        .testTag("twin_refresh_public_rooms_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = strings.retryLoad,
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(19.dp)
+                    )
                 }
             }
         }
 
         if (twinState.publicRooms.isEmpty()) {
             item {
-                LiquidGlassSurface(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = strings.twinNoPublicRooms,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.textSecondary,
-                        modifier = Modifier.padding(18.dp)
-                    )
+                LiquidGlassSurface(
+                    shape = RoundedCornerShape(24.dp),
+                    elevated = true,
+                    accentBorderColor = NoctyPalette.AuroraViolet.copy(alpha = 0.32f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("twin_public_rooms_empty_state")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 22.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(50.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    Brush.radialGradient(
+                                        listOf(
+                                            NoctyPalette.CyanPrism.copy(alpha = 0.28f),
+                                            NoctyPalette.AuroraViolet.copy(alpha = 0.14f)
+                                        )
+                                    )
+                                )
+                                .border(0.8.dp, Color.White.copy(alpha = 0.24f), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.GraphicEq,
+                                contentDescription = null,
+                                tint = NoctyPalette.CyanPrism,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                        Text(
+                            text = if (isIndo) "Belum ada ruang publik aktif" else "No active public rooms yet",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.textPrimary,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = strings.twinNoPublicRooms,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Surface(
+                            shape = CircleShape,
+                            color = NoctyPalette.CyanPrism.copy(alpha = 0.18f),
+                            border = BorderStroke(0.8.dp, NoctyPalette.CyanPrism.copy(alpha = 0.55f)),
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable { showCreateRoomSheet = true }
+                                .minimumInteractiveComponentSize()
+                                .testTag("twin_start_first_room_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = null,
+                                    tint = NoctyPalette.CyanPrism,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = if (isIndo) "Mulai Ruang Pertama" else "Start First Room",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
                 }
             }
         } else {
             items(twinState.publicRooms, key = { it.code }) { room ->
                 LiquidGlassSurface(
+                    shape = RoundedCornerShape(20.dp),
+                    elevated = true,
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable { onJoinRoom(room.code, nickname) }
@@ -405,34 +582,381 @@ private fun TwinLobbyContent(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(room.name, style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
                             Text(
-                                "${room.hostName} • ${room.participantCount}/${room.maxParticipants}",
+                                text = room.name,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${room.hostName} • ${room.participantCount}/${room.maxParticipants}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.textSecondary
                             )
                             if (!room.currentTrackTitle.isNullOrBlank()) {
                                 Text(
-                                    "${room.currentTrackTitle} - ${room.currentTrackArtist.orEmpty()}",
+                                    text = "${room.currentTrackTitle} - ${room.currentTrackArtist.orEmpty()}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = colors.textSecondary,
+                                    color = NoctyPalette.CyanPrism,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
-                        Surface(shape = CircleShape, color = colors.pillBackground) {
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Surface(
+                            shape = CircleShape,
+                            color = colors.pillBackground,
+                            border = BorderStroke(0.7.dp, Color.White.copy(alpha = 0.22f))
+                        ) {
                             Text(
                                 text = room.code,
                                 style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+                                fontWeight = FontWeight.SemiBold,
                                 color = colors.textPrimary,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                             )
                         }
                     }
                 }
             }
+        }
+    }
+
+    // Liquid Glass Modal Bottom Sheet: + Buat Ruang Twin
+    if (showCreateRoomSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        var sheetContentVisible by remember { mutableStateOf(false) }
+        LaunchedEffect(Unit) { sheetContentVisible = true }
+
+        ModalBottomSheet(
+            onDismissRequest = { showCreateRoomSheet = false },
+            sheetState = sheetState,
+            containerColor = if (colors.isDark) Color(0xF512141E) else Color(0xF8F7F9FC),
+            contentColor = colors.textPrimary,
+            shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp)
+        ) {
+            AnimatedVisibility(
+                visible = sheetContentVisible,
+                enter = fadeIn() + slideInVertically(
+                    initialOffsetY = { it / 5 },
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioLowBouncy,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                ),
+                exit = fadeOut()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .imePadding()
+                        .padding(horizontal = 22.dp, vertical = 10.dp)
+                        .testTag("twin_create_room_sheet"),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(NoctyPalette.AuroraViolet.copy(alpha = 0.22f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.GroupAdd,
+                                    contentDescription = null,
+                                    tint = NoctyPalette.CyanPrism,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                            Column {
+                                Text(
+                                    text = strings.twinCreateRoom,
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.textPrimary
+                                )
+                                Text(
+                                    text = if (isIndo) "Atur sesi dengar bersama privat atau publik" else "Configure a private or public listening session",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textSecondary
+                                )
+                            }
+                        }
+                    }
+
+                    TwinGlassBorderlessField(
+                        label = strings.twinNicknameLabel,
+                        value = nickname,
+                        onValueChange = { nickname = it },
+                        placeholder = if (isIndo) "Nama panggilanmu..." else "Your nickname...",
+                        fieldModifier = Modifier.testTag("twin_nickname_input")
+                    )
+
+                    TwinGlassBorderlessField(
+                        label = if (isIndo) "Nama Ruang" else "Room Name",
+                        value = roomName,
+                        onValueChange = { roomName = it },
+                        placeholder = "Nocty Lounge",
+                        fieldModifier = Modifier.testTag("twin_room_name_input")
+                    )
+
+                    LiquidGlassSurface(
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = strings.twinPublicToggle,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = colors.textPrimary,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 10.dp)
+                            )
+                            NoctyGlassSwitch(
+                                checked = isPublic,
+                                onCheckedChange = { isPublic = it },
+                                checkedBrush = Brush.horizontalGradient(
+                                    listOf(
+                                        Color(0xFF3B82F6),
+                                        NoctyPalette.AuroraViolet
+                                    )
+                                ),
+                                checkedBorderColor = Color(0xFF60A5FA).copy(alpha = 0.72f),
+                                modifier = Modifier.testTag("twin_public_toggle_switch")
+                            )
+                        }
+                    }
+
+                    Button(
+                        onClick = {
+                            showCreateRoomSheet = false
+                            onCreateRoom(nickname, roomName, isPublic)
+                        },
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color.Transparent,
+                            contentColor = Color.White
+                        ),
+                        contentPadding = PaddingValues(0.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .clip(CircleShape)
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(
+                                        Color(0xFF3B82F6),
+                                        NoctyPalette.AuroraViolet
+                                    )
+                                )
+                            )
+                            .border(0.8.dp, Color.White.copy(alpha = 0.35f), CircleShape)
+                            .testTag("twin_create_room_button")
+                    ) {
+                        Icon(Icons.Rounded.GroupAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = strings.twinCreateRoom,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                }
+            }
+        }
+    }
+
+    // Liquid Glass Modal Bottom Sheet: # Gabung Kode
+    if (showJoinCodeSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        var sheetContentVisible by remember { mutableStateOf(false) }
+        LaunchedEffect(Unit) { sheetContentVisible = true }
+
+        ModalBottomSheet(
+            onDismissRequest = { showJoinCodeSheet = false },
+            sheetState = sheetState,
+            containerColor = if (colors.isDark) Color(0xF512141E) else Color(0xF8F7F9FC),
+            contentColor = colors.textPrimary,
+            shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp)
+        ) {
+            AnimatedVisibility(
+                visible = sheetContentVisible,
+                enter = fadeIn() + slideInVertically(
+                    initialOffsetY = { it / 5 },
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioLowBouncy,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                ),
+                exit = fadeOut()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .imePadding()
+                        .padding(horizontal = 22.dp, vertical = 10.dp)
+                        .testTag("twin_join_code_sheet"),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(NoctyPalette.CyanPrism.copy(alpha = 0.20f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Tag,
+                                contentDescription = null,
+                                tint = NoctyPalette.CyanPrism,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                        Column {
+                            Text(
+                                text = strings.twinJoinRoom,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = if (isIndo) "Masukkan kode 6 digit ruang temanmu" else "Enter your friend's 6-character room code",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary
+                            )
+                        }
+                    }
+
+                    TwinGlassBorderlessField(
+                        label = if (isIndo) "Kode Ruang" else "Room Code",
+                        value = joinCode,
+                        onValueChange = { joinCode = it.uppercase().take(10) },
+                        placeholder = strings.twinRoomCodePlaceholder,
+                        isMonospace = true,
+                        fieldModifier = Modifier.testTag("twin_join_code_input")
+                    )
+
+                    TwinGlassBorderlessField(
+                        label = strings.twinNicknameLabel,
+                        value = nickname,
+                        onValueChange = { nickname = it },
+                        placeholder = if (isIndo) "Nama panggilanmu..." else "Your nickname..."
+                    )
+
+                    Button(
+                        onClick = {
+                            val code = joinCode.trim()
+                            if (code.length >= 4) {
+                                showJoinCodeSheet = false
+                                onJoinRoom(code, nickname)
+                            }
+                        },
+                        enabled = joinCode.trim().length >= 4,
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (colors.isDark) Color.White else Color(0xFF141724),
+                            contentColor = if (colors.isDark) Color.Black else Color.White
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("twin_join_room_button")
+                    ) {
+                        Text(
+                            text = if (isIndo) "Gabung" else "Join",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TwinGlassBorderlessField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    isMonospace: Boolean = false,
+    fieldModifier: Modifier = Modifier
+) {
+    val colors = NoctyTheme.colors
+    LiquidGlassSurface(
+        shape = RoundedCornerShape(18.dp),
+        accentBorderColor = Color.White.copy(alpha = 0.22f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = NoctyPalette.CyanPrism
+            )
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodyLarge.copy(
+                    color = colors.textPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = if (isMonospace) JetBrainsMonoFontFamily else MaterialTheme.typography.bodyLarge.fontFamily
+                ),
+                cursorBrush = SolidColor(NoctyPalette.CyanPrism),
+                decorationBox = { inner ->
+                    if (value.isEmpty()) {
+                        Text(
+                            text = placeholder,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontFamily = if (isMonospace) JetBrainsMonoFontFamily else MaterialTheme.typography.bodyMedium.fontFamily
+                            ),
+                            color = colors.textMuted
+                        )
+                    }
+                    inner()
+                },
+                modifier = fieldModifier.fillMaxWidth()
+            )
         }
     }
 }
@@ -473,10 +997,10 @@ private fun TwinActiveRoomContent(
             .fillMaxSize()
             .then(if (hasIntegratedTopHeader) Modifier else Modifier.statusBarsPadding()),
         contentPadding = PaddingValues(
-            start = 20.dp,
-            end = 20.dp,
-            top = topOverlayPadding + 12.dp,
-            bottom = bottomContentPadding
+            start = 16.dp,
+            end = 16.dp,
+            top = topOverlayPadding + 10.dp,
+            bottom = maxOf(bottomContentPadding + 28.dp, 116.dp)
         ),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {

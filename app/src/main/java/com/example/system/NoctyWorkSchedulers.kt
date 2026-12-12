@@ -29,7 +29,7 @@ class NoctyUpdateCheckWorker(
         val enabled = prefs.getBoolean(PreferencesRepository.KEY_UPDATE_NOTIFICATIONS, true)
         if (!enabled) return Result.success()
 
-        val result = AppUpdateChecker.checkForUpdates()
+        val result = NoctyUpdateChecker.checkForUpdatesIfDue(applicationContext, force = false)
         val info = result.getOrNull() ?: return Result.retry()
         if (info.isUpdateAvailable) {
             val socialStore = NoctySocialStore(applicationContext)
@@ -37,18 +37,20 @@ class NoctyUpdateCheckWorker(
                 InAppNotificationItem(
                     id = "notif_update_${info.latestVersion}",
                     typeCode = NoctyNotificationType.APP_UPDATE.code,
-                    title = "NOCTY v${info.latestVersion} Tersedia",
-                    body = info.changelog.lines().firstOrNull()?.take(110)
-                        ?: "Pembaruan terbaru NOCTY siap diunduh.",
+                    title = "Pembaruan NOCTY Tersedia",
+                    body = "NOCTY v${info.latestVersion} siap dipasang. ${
+                        info.changelog.lines().firstOrNull()?.take(90).orEmpty()
+                    }".trim(),
                     createdAtMs = System.currentTimeMillis(),
                     isRead = false,
-                    deepLinkUri = info.downloadUrl
+                    deepLinkUri = "nocty://update-prompt"
                 )
             )
             NoctySystemNotificationManager.showAppUpdateNotification(
                 context = applicationContext,
                 latestVersion = info.latestVersion,
-                downloadUrl = info.downloadUrl
+                downloadUrl = info.downloadUrl,
+                apkUrl = info.apkUrl
             )
         }
         return Result.success()
@@ -107,7 +109,7 @@ object NoctyWorkSchedulers {
     fun schedulePeriodicWorkers(context: Context) {
         val wm = runCatching { WorkManager.getInstance(context) }.getOrNull() ?: return
 
-        val updateRequest = PeriodicWorkRequestBuilder<NoctyUpdateCheckWorker>(12, TimeUnit.HOURS)
+        val updateRequest = PeriodicWorkRequestBuilder<NoctyUpdateCheckWorker>(6, TimeUnit.HOURS)
             .setConstraints(
                 Constraints.Builder()
                     .setRequiredNetworkType(NetworkType.CONNECTED)

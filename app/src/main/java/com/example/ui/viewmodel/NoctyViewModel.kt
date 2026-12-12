@@ -87,11 +87,14 @@ import com.example.player.PlaybackUiState
 import com.example.player.SmartContextMoodDetector
 import com.example.system.AppUpdateChecker
 import com.example.system.AppUpdateInfo
+import com.example.system.ApkInstallUiState
 import com.example.system.DeviceCapabilityDetector
 import com.example.system.DeviceIslandInfo
+import com.example.system.InAppApkInstaller
 import com.example.system.NoctyAppIconCatalog
 import com.example.system.NoctyNotificationActionReceiver
 import com.example.system.NoctySystemNotificationManager
+import com.example.system.NoctyUpdateChecker
 import com.example.ui.theme.NoctyThemeMode
 import io.github.jan.supabase.auth.status.SessionStatus
 import kotlinx.serialization.json.Json
@@ -306,6 +309,14 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _appUpdateInfo = MutableStateFlow<AppUpdateInfo?>(null)
     val appUpdateInfo: StateFlow<AppUpdateInfo?> = _appUpdateInfo.asStateFlow()
+
+    private val _showUpdatePromptDialog = MutableStateFlow(false)
+    val showUpdatePromptDialog: StateFlow<Boolean> = _showUpdatePromptDialog.asStateFlow()
+
+    val apkInstallState: StateFlow<ApkInstallUiState> = InAppApkInstaller.state
+
+    private var hasCheckedStartupUpdate = false
+    private var dismissedUpdateVersionInSession: String? = null
 
     // Nocty Twin state
     val twinState: StateFlow<TwinRoomUiState> = twinClient.state
@@ -748,6 +759,17 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 "ytmusic-callback" -> {
                     completeYtMusicCallback(uri)
+                }
+                "update-prompt" -> {
+                    if (_appUpdateInfo.value?.isUpdateAvailable == true) {
+                        _showUpdatePromptDialog.value = true
+                    } else {
+                        checkForAppUpdates(openDialogIfAvailable = true)
+                    }
+                }
+                "update-install" -> {
+                    // Opening app surfaces Unknown Sources permission guide or live download progress banner
+                    _isSearchOpen.value = false
                 }
             }
         }
@@ -1896,34 +1918,79 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         updateSettings { it.copy(activeAppIconKey = iconKey) }
     }
 
-    fun checkForAppUpdates() {
+    fun checkForAppUpdatesIfDue() {
+        if (hasCheckedStartupUpdate) return
+        hasCheckedStartupUpdate = true
         viewModelScope.launch {
-            _appUpdateChecking.value = true
-            AppUpdateChecker.checkForUpdates()
+            NoctyUpdateChecker.checkForUpdatesIfDue(getApplication(), force = false)
                 .onSuccess { info ->
                     _appUpdateInfo.value = info
-                    if (info.isUpdateAvailable && settings.value.updateNotificationsEnabled) {
-                        socialStore.addNotification(
-                            InAppNotificationItem(
-                                id = "notif_update_${info.latestVersion}",
-                                typeCode = NoctyNotificationType.APP_UPDATE.code,
-                                title = "NOCTY v${info.latestVersion} Tersedia",
-                                body = info.changelog.lines().firstOrNull()?.take(110)
-                                    ?: "Pembaruan terbaru NOCTY siap diunduh.",
-                                createdAtMs = System.currentTimeMillis(),
-                                isRead = false,
-                                deepLinkUri = info.downloadUrl
-                            )
-                        )
-                        NoctySystemNotificationManager.showAppUpdateNotification(
-                            context = getApplication(),
-                            latestVersion = info.latestVersion,
-                            downloadUrl = info.downloadUrl
-                        )
+                    if (info.isUpdateAvailable) {
+                        if (dismissedUpdateVersionInSession != info.latestVersion) {
+                            _showUpdatePromptDialog.value = true
+                        }
+                        if (settings.value.updateNotificationsEnabled) {
+                            dispatchUpdateNotifications(info)
+                        }
+                    }
+                }
+        }
+    }
+
+    fun checkForAppUpdates(openDialogIfAvailable: Boolean = true) {
+        viewModelScope.launch {
+            _appUpdateChecking.value = true
+            NoctyUpdateChecker.checkForUpdatesIfDue(getApplication(), force = true)
+                .onSuccess { info ->
+                    _appUpdateInfo.value = info
+                    if (info.isUpdateAvailable) {
+                        if (openDialogIfAvailable) {
+                            _showUpdatePromptDialog.value = true
+                        }
+                        if (settings.value.updateNotificationsEnabled) {
+                            dispatchUpdateNotifications(info)
+                        }
                     }
                 }
             _appUpdateChecking.value = false
         }
+    }
+
+    private suspend fun dispatchUpdateNotifications(info: AppUpdateInfo) {
+        socialStore.addNotification(
+            InAppNotificationItem(
+                id = "notif_update_${info.latestVersion}",
+                typeCode = NoctyNotificationType.APP_UPDATE.code,
+                title = "Pembaruan NOCTY Tersedia",
+                body = "NOCTY v${info.latestVersion} siap dipasang. ${
+                    info.changelog.lines().firstOrNull()?.take(90).orEmpty()
+                }".trim(),
+                createdAtMs = System.currentTimeMillis(),
+                isRead = false,
+                deepLinkUri = "nocty://update-prompt"
+            )
+        )
+        NoctySystemNotificationManager.showAppUpdateNotification(
+            context = getApplication(),
+            latestVersion = info.latestVersion,
+            downloadUrl = info.downloadUrl,
+            apkUrl = info.apkUrl
+        )
+    }
+
+    fun dismissUpdatePromptDialog() {
+        dismissedUpdateVersionInSession = _appUpdateInfo.value?.latestVersion
+        _showUpdatePromptDialog.value = false
+    }
+
+    fun startInAppUpdate() {
+        val info = _appUpdateInfo.value ?: return
+        _showUpdatePromptDialog.value = false
+        InAppApkInstaller.startUpdateFlow(
+            context = getApplication(),
+            updateInfo = info,
+            launchedFromBackgroundNotification = false
+        )
     }
 
     fun refreshCacheSize() {

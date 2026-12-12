@@ -89,6 +89,8 @@ import com.example.data.model.NoctyTab
 import com.example.data.model.TrackDownloadStatus
 import com.example.i18n.LocalNoctyStrings
 import com.example.i18n.stringsFor
+import com.example.system.ApkInstallStatus
+import com.example.system.InAppApkInstaller
 import com.example.system.PermissionCheckerHelper
 import com.example.ui.components.AtmosphericMeshGlow
 import com.example.ui.components.Ios26UnifiedMorphingDock
@@ -96,6 +98,9 @@ import com.example.ui.components.LiquidGlassSurface
 import com.example.ui.components.LocalBackgroundHazeState
 import com.example.ui.components.MoodQuickPickerSheet
 import com.example.ui.components.NoctyInAppTopHeaderBar
+import com.example.ui.components.NoctyUnknownSourcesGuideDialog
+import com.example.ui.components.NoctyUpdateAvailableGlassDialog
+import com.example.ui.components.NoctyUpdateDownloadProgressBanner
 import android.net.Uri
 import android.widget.Toast
 import androidx.compose.runtime.rememberCoroutineScope
@@ -236,6 +241,8 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
     val cacheSizeMb by viewModel.cacheSizeMb.collectAsStateWithLifecycle()
     val appUpdateChecking by viewModel.appUpdateChecking.collectAsStateWithLifecycle()
     val appUpdateInfo by viewModel.appUpdateInfo.collectAsStateWithLifecycle()
+    val showUpdatePromptDialog by viewModel.showUpdatePromptDialog.collectAsStateWithLifecycle()
+    val apkInstallState by viewModel.apkInstallState.collectAsStateWithLifecycle()
 
     val twinState by viewModel.twinState.collectAsStateWithLifecycle()
     val twinServerUrl by viewModel.twinServerUrl.collectAsStateWithLifecycle()
@@ -289,6 +296,12 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
         val msg = spotifyAuthToast ?: return@LaunchedEffect
         Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
         viewModel.clearSpotifyAuthToast()
+    }
+
+    LaunchedEffect(authState) {
+        if (authState is AuthState.Authenticated) {
+            viewModel.checkForAppUpdatesIfDue()
+        }
     }
 
     LaunchedEffect(pendingShortcutRoute, authState, userPlaylists) {
@@ -361,6 +374,7 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
             if (event == Lifecycle.Event.ON_RESUME) {
                 permRefreshTick++
                 viewModel.finalizePendingYtMusicSyncOnResume()
+                InAppApkInstaller.resumePendingUpdateIfPermitted(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -736,6 +750,7 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                                     radarMatches = radarMatches,
                                     socialFeed = socialFeed,
                                     mutualBlends = mutualBlendPreviews,
+                                    dmThreads = dmThreads,
                                     dmUnreadCount = dmUnreadCount,
                                     pendingProfileHandle = pendingSocialProfileHandle,
                                     onConsumePendingProfileHandle = viewModel::consumePendingSocialProfileHandle,
@@ -940,7 +955,7 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                         onApplyPerformancePreset = viewModel::applyPerformancePreset,
                         onSaveBenchmarkResult = viewModel::saveBenchmarkResult,
                         onTestNotificationMorph = viewModel::triggerNotificationMorphPreview,
-                        onCheckForAppUpdates = viewModel::checkForAppUpdates,
+                        onCheckForAppUpdates = { viewModel.checkForAppUpdates() },
                         onSetLanguage = viewModel::setLanguage,
                         onSetThemeMode = viewModel::setThemeMode,
                         onSetAudioQuality = viewModel::setAudioQuality,
@@ -1473,8 +1488,12 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                                 NoctyNotificationType.APP_UPDATE -> {
                                     val url = item.deepLinkUri
                                     if (!url.isNullOrBlank()) {
-                                        runCatching {
-                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                        if (url.startsWith("nocty://")) {
+                                            viewModel.handleLaunchIntent(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                        } else {
+                                            runCatching {
+                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                            }
                                         }
                                     }
                                 }
@@ -1534,6 +1553,54 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                             sessionPromptDismissed = true
                             viewModel.dismissPermissionPrompt()
                         }
+                    )
+                }
+
+                // Thin Non-Blocking In-App APK Download Progress Banner (0..100%)
+                NoctyUpdateDownloadProgressBanner(
+                    state = apkInstallState,
+                    isIndonesian = isIndo,
+                    hazeState = overlayHazeState,
+                    onInstallNow = { InAppApkInstaller.installDownloadedApkIfAvailable(context) },
+                    onCancelOrDismiss = {
+                        if (apkInstallState.status == ApkInstallStatus.DOWNLOADING) {
+                            InAppApkInstaller.cancelDownload(context)
+                        } else {
+                            InAppApkInstaller.clearErrorOrReset()
+                        }
+                    },
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(top = if (showInAppTopHeader) 62.dp else 10.dp)
+                )
+
+                // iOS Liquid Glass In-App Update Pop-Up
+                val availableUpdate = appUpdateInfo
+                if (showUpdatePromptDialog && availableUpdate?.isUpdateAvailable == true) {
+                    NoctyUpdateAvailableGlassDialog(
+                        updateInfo = availableUpdate,
+                        isIndonesian = isIndo,
+                        hazeState = overlayHazeState,
+                        onUpdateNow = viewModel::startInAppUpdate,
+                        onLater = viewModel::dismissUpdatePromptDialog
+                    )
+                }
+
+                // Android 8.0+ Unknown Sources Permission Guide Dialog
+                if (apkInstallState.status == ApkInstallStatus.NEEDS_UNKNOWN_SOURCES_PERMISSION) {
+                    NoctyUnknownSourcesGuideDialog(
+                        targetVersion = apkInstallState.targetVersion.ifBlank {
+                            appUpdateInfo?.latestVersion.orEmpty()
+                        },
+                        isIndonesian = isIndo,
+                        hazeState = overlayHazeState,
+                        onOpenSettings = {
+                            runCatching {
+                                context.startActivity(InAppApkInstaller.createManageUnknownSourcesIntent(context))
+                            }
+                        },
+                        onCancel = { InAppApkInstaller.dismissPermissionGuide(context) }
                     )
                 }
             }

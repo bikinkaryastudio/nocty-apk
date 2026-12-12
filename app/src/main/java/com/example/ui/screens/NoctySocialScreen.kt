@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -34,9 +36,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -80,9 +82,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil3.compose.AsyncImage
 import com.example.data.model.BlendPlaylistPreview
 import com.example.data.model.CritterCatalog
 import com.example.data.model.CritterEvolutionStage
+import com.example.data.model.DmFriendThread
 import com.example.data.model.RadarFrequencyMatch
 import com.example.data.model.SocialFeedItem
 import com.example.data.model.SocialUserProfile
@@ -114,6 +118,7 @@ fun NoctySocialScreen(
     radarMatches: List<RadarFrequencyMatch>,
     socialFeed: List<SocialFeedItem>,
     mutualBlends: List<BlendPlaylistPreview>,
+    dmThreads: List<DmFriendThread> = emptyList(),
     dmUnreadCount: Int,
     pendingProfileHandle: String?,
     onConsumePendingProfileHandle: () -> Unit,
@@ -215,61 +220,36 @@ fun NoctySocialScreen(
                 .align(Alignment.TopCenter)
         ) {
             // Segmented Liquid Glass Control: Feed & Radar <-> Twin & DM Lounge
-            Row(
+            // (Redundant paper-plane DM button & duplicate red unread badge removed so Nocty DM Mutual is the clean primary portal)
+            LiquidGlassSurface(
+                shape = RoundedCornerShape(999.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = horizontalPad, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = horizontalPad, vertical = 8.dp)
             ) {
-                LiquidGlassSurface(
-                    shape = RoundedCornerShape(999.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        SocialSegmentedPill(
-                            title = if (isIndo) "Feed & Radar" else "Feed & Radar",
-                            selected = selectedLayerTab == 0,
-                            onClick = { selectedLayerTab = 0 },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("social_tab_feed_radar")
-                        )
-                        SocialSegmentedPill(
-                            title = if (isIndo) "Twin & DM" else "Twin & DM",
-                            badgeCount = dmUnreadCount,
-                            selected = selectedLayerTab == 1,
-                            onClick = { selectedLayerTab = 1 },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("social_tab_twin_dm")
-                        )
-                    }
-                }
-
-                LiquidGlassSurface(
-                    shape = CircleShape,
+                Row(
                     modifier = Modifier
-                        .size(48.dp)
-                        .clickable {
-                            sendSongTargetFriend = socialUsers.firstOrNull { it.isMutual } ?: socialUsers.firstOrNull()
-                            showSendSongSheet = true
-                        }
-                        .testTag("social_quick_send_song_button")
+                        .fillMaxWidth()
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.Send,
-                            contentDescription = if (isIndo) "Titip lagu ke teman" else "Send song to friend",
-                            tint = NoctyPalette.CyanPrism,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
+                    SocialSegmentedPill(
+                        title = "Feed & Radar",
+                        selected = selectedLayerTab == 0,
+                        onClick = { selectedLayerTab = 0 },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("social_tab_feed_radar")
+                    )
+                    SocialSegmentedPill(
+                        title = "Twin & DM",
+                        showDot = selectedLayerTab == 0 && dmUnreadCount > 0,
+                        selected = selectedLayerTab == 1,
+                        onClick = { selectedLayerTab = 1 },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("social_tab_twin_dm")
+                    )
                 }
             }
 
@@ -292,7 +272,7 @@ fun NoctySocialScreen(
                             start = horizontalPad,
                             end = horizontalPad,
                             top = 4.dp,
-                            bottom = bottomContentPadding + 16.dp
+                            bottom = maxOf(bottomContentPadding + 24.dp, 112.dp)
                         ),
                         verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
@@ -533,13 +513,11 @@ fun NoctySocialScreen(
                         }
                     }
                 } else {
-                    // LAYER 3: Mutual Blends + DM Mutual Shortcut + Embedded NoctyTwinScreen
-                    Column(modifier = Modifier.fillMaxSize()) {
+                    // LAYER 3: Unified Scrollable Twin & DM Lounge (Mutual Blend Carousel + Nocty DM Mutual Portal + Twin Lobby/Room)
+                    val lobbyHeader: (@Composable () -> Unit) = {
                         Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = horizontalPad, vertical = 4.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             if (mutualBlends.isNotEmpty()) {
                                 Row(
@@ -571,138 +549,76 @@ fun NoctySocialScreen(
                                     )
                                 }
 
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    items(mutualBlends, key = { it.friendUserId }) { blend ->
-                                        LiquidGlassSurface(
-                                            shape = RoundedCornerShape(18.dp),
-                                            modifier = Modifier
-                                                .width(236.dp)
-                                                .clickable { activeBlendPreview = blend }
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(10.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                            ) {
-                                                NoctyCoverArt(
-                                                    coverUrl = blend.playlist.tracks.firstOrNull()?.coverUrl,
-                                                    contentDescription = blend.playlist.name,
-                                                    modifier = Modifier
-                                                        .size(44.dp)
-                                                        .clip(RoundedCornerShape(10.dp))
-                                                )
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
-                                                        text = blend.playlist.name,
-                                                        style = MaterialTheme.typography.labelLarge,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = colors.textPrimary,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                    Text(
-                                                        text = "${blend.matchScore}% Match • ${blend.playlist.tracks.size} lagu",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = NoctyPalette.SuccessMint,
-                                                        maxLines = 1
-                                                    )
-                                                }
-                                                IconButton(
-                                                    onClick = { onSaveBlendToLibrary(blend) },
-                                                    modifier = Modifier.size(34.dp)
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.BookmarkAdd,
-                                                        contentDescription = if (isIndo) "Simpan Blend" else "Save Blend",
-                                                        tint = NoctyPalette.CyanPrism,
-                                                        modifier = Modifier.size(18.dp)
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            LiquidGlassSurface(
-                                shape = RoundedCornerShape(18.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { onOpenDm() }
-                                    .testTag("social_open_dm_lounge_card")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.MarkChatUnread,
-                                        contentDescription = null,
-                                        tint = NoctyPalette.CyanPrism,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = if (isIndo) "Nocty DM Mutual" else "Mutual Friends DM",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = colors.textPrimary
-                                        )
-                                        Text(
-                                            text = if (dmUnreadCount > 0) {
-                                                if (isIndo) "$dmUnreadCount pesan baru & lagu titipan" else "$dmUnreadCount new messages & songs"
-                                            } else {
-                                                if (isIndo) "Chat lirik & kirim lagu privat" else "Private lyric chat & song sharing"
+                                    items(mutualBlends, key = { it.friendUserId }) { blend ->
+                                        val friendUser = socialUsers.firstOrNull { it.id == blend.friendUserId }
+                                        MutualBlendGlassCard(
+                                            blend = blend,
+                                            myProfile = profile,
+                                            myCritterId = activeCritterId,
+                                            friendUser = friendUser,
+                                            isIndo = isIndo,
+                                            fillSingleWidth = mutualBlends.size == 1,
+                                            onOpenPreview = { activeBlendPreview = blend },
+                                            onInstantPlay = {
+                                                val tracks = blend.playlist.tracks
+                                                if (tracks.isNotEmpty()) {
+                                                    onPlayTrack(tracks.first(), tracks)
+                                                } else {
+                                                    activeBlendPreview = blend
+                                                }
                                             },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = colors.textSecondary
+                                            modifier = if (mutualBlends.size == 1) {
+                                                Modifier.fillParentMaxWidth()
+                                            } else {
+                                                Modifier.width(292.dp)
+                                            }
                                         )
-                                    }
-                                    if (dmUnreadCount > 0) {
-                                        Surface(shape = CircleShape, color = Color(0xFFFF3B30)) {
-                                            Text(
-                                                text = dmUnreadCount.toString(),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                color = Color.White,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                            )
-                                        }
                                     }
                                 }
                             }
-                        }
 
-                        NoctyTwinScreen(
-                            profile = profile,
-                            twinState = twinState,
-                            twinServerUrl = twinServerUrl,
-                            defaultIsPublic = defaultIsPublic,
-                            currentTrack = currentTrack,
-                            isPlaying = isPlaying,
-                            topOverlayPadding = 0.dp,
-                            bottomContentPadding = bottomContentPadding,
-                            hasIntegratedTopHeader = true,
-                            onCreateRoom = onCreateTwinRoom,
-                            onJoinRoom = onJoinTwinRoom,
-                            onLeaveOrEndRoom = onLeaveOrEndTwinRoom,
-                            onRefreshPublicRooms = onRefreshPublicRooms,
-                            onUpdateServerUrl = onUpdateServerUrl,
-                            onSendChat = onSendTwinChat,
-                            onSendPulse = onSendTwinPulse,
-                            onQueueCurrent = onQueueCurrentToTwin,
-                            onSyncNow = onSyncPlaybackToTwin,
-                            onTogglePlayPause = onTogglePlayPause,
-                            onApproveQueue = onApproveTwinQueue,
-                            onRejectQueue = onRejectTwinQueue,
-                            onUpdatePresence = onUpdateTwinPresence,
-                            snitchModeEnabled = snitchModeEnabled,
-                            onToggleSnitchMode = onToggleSnitchMode,
-                            onPlayTrack = onPlayTrack,
-                            modifier = Modifier.weight(1f)
-                        )
+                            NoctyDmMutualPortalCard(
+                                dmThreads = dmThreads,
+                                dmUnreadCount = dmUnreadCount,
+                                isIndo = isIndo,
+                                onClick = onOpenDm
+                            )
+                        }
                     }
+
+                    NoctyTwinScreen(
+                        profile = profile,
+                        twinState = twinState,
+                        twinServerUrl = twinServerUrl,
+                        defaultIsPublic = defaultIsPublic,
+                        currentTrack = currentTrack,
+                        isPlaying = isPlaying,
+                        topOverlayPadding = 0.dp,
+                        bottomContentPadding = bottomContentPadding,
+                        hasIntegratedTopHeader = true,
+                        lobbyHeaderContent = lobbyHeader,
+                        onCreateRoom = onCreateTwinRoom,
+                        onJoinRoom = onJoinTwinRoom,
+                        onLeaveOrEndRoom = onLeaveOrEndTwinRoom,
+                        onRefreshPublicRooms = onRefreshPublicRooms,
+                        onUpdateServerUrl = onUpdateServerUrl,
+                        onSendChat = onSendTwinChat,
+                        onSendPulse = onSendTwinPulse,
+                        onQueueCurrent = onQueueCurrentToTwin,
+                        onSyncNow = onSyncPlaybackToTwin,
+                        onTogglePlayPause = onTogglePlayPause,
+                        onApproveQueue = onApproveTwinQueue,
+                        onRejectQueue = onRejectTwinQueue,
+                        onUpdatePresence = onUpdateTwinPresence,
+                        snitchModeEnabled = snitchModeEnabled,
+                        onToggleSnitchMode = onToggleSnitchMode,
+                        onPlayTrack = onPlayTrack,
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
             }
         }
@@ -764,7 +680,7 @@ private fun SocialSegmentedPill(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    badgeCount: Int = 0
+    showDot: Boolean = false
 ) {
     val colors = NoctyTheme.colors
     Surface(
@@ -789,18 +705,380 @@ private fun SocialSegmentedPill(
                 color = if (selected) colors.textPrimary else colors.textSecondary,
                 maxLines = 1
             )
-            if (badgeCount > 0) {
+            if (showDot) {
                 Spacer(Modifier.width(6.dp))
-                Surface(shape = CircleShape, color = Color(0xFFFF3B30)) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(NoctyPalette.CyanPrism)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MutualBlendGlassCard(
+    blend: BlendPlaylistPreview,
+    myProfile: UserProfile,
+    myCritterId: String,
+    friendUser: SocialUserProfile?,
+    isIndo: Boolean,
+    fillSingleWidth: Boolean,
+    onOpenPreview: () -> Unit,
+    onInstantPlay: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = NoctyTheme.colors
+    val myAvatarModel = myProfile.localAvatarUri?.takeIf { it.isNotBlank() } ?: myProfile.avatarUrl
+    val (myCritterRes, _) = remember(myCritterId) {
+        CritterCatalog.resolvePoseDrawable(myCritterId, isPlaying = false, isBuffering = false, isNight = false)
+    }
+    val friendAvatarModel = friendUser?.avatarUrl?.takeIf { it.isNotBlank() }
+    val (friendCritterRes, _) = remember(friendUser?.critterId) {
+        CritterCatalog.resolvePoseDrawable(
+            friendUser?.critterId ?: "kapibara",
+            isPlaying = true,
+            isBuffering = false,
+            isNight = false
+        )
+    }
+
+    LiquidGlassSurface(
+        shape = RoundedCornerShape(22.dp),
+        elevated = true,
+        accentBorderColor = NoctyPalette.CyanPrism.copy(alpha = 0.36f),
+        modifier = modifier
+            .clickable(onClick = onOpenPreview)
+            .testTag("mutual_blend_card_${blend.friendUserId}")
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(
+                            Color.White.copy(alpha = 0.05f),
+                            NoctyPalette.AuroraViolet.copy(alpha = 0.11f),
+                            NoctyPalette.CyanPrism.copy(alpha = 0.08f)
+                        )
+                    )
+                )
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // Overlapping circular dual avatars
+                Box(
+                    modifier = Modifier
+                        .width(62.dp)
+                        .height(40.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF1A1C26))
+                            .border(1.8.dp, Color(0xFF0E1018), CircleShape)
+                    ) {
+                        if (!myAvatarModel.isNullOrBlank()) {
+                            AsyncImage(
+                                model = myAvatarModel,
+                                contentDescription = myProfile.displayName,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Image(
+                                painter = painterResource(id = myCritterRes),
+                                contentDescription = myProfile.displayName,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .offset(x = 22.dp)
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF1A1C26))
+                            .border(1.8.dp, NoctyPalette.CyanPrism.copy(alpha = 0.72f), CircleShape)
+                    ) {
+                        if (!friendAvatarModel.isNullOrBlank()) {
+                            AsyncImage(
+                                model = friendAvatarModel,
+                                contentDescription = blend.friendDisplayName,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Image(
+                                painter = painterResource(id = friendCritterRes),
+                                contentDescription = blend.friendDisplayName,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    }
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    val displayTitle = if (fillSingleWidth) {
+                        blend.playlist.name
+                    } else {
+                        "${if (isIndo) "Kamu" else "You"} & ${blend.friendDisplayName.substringBefore(" ")}"
+                    }
                     Text(
-                        text = badgeCount.toString(),
-                        style = MaterialTheme.typography.labelSmall,
+                        text = displayTitle,
+                        style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = NoctyPalette.SuccessMint.copy(alpha = 0.18f),
+                            border = BorderStroke(0.7.dp, NoctyPalette.SuccessMint.copy(alpha = 0.55f))
+                        ) {
+                            Text(
+                                text = "${blend.matchScore}% Match",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = NoctyPalette.SuccessMint,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
+                        Text(
+                            text = "${blend.playlist.tracks.size} ${if (isIndo) "lagu" else "tracks"}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textSecondary,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = CircleShape,
+                    color = if (colors.isDark) Color.White else NoctyPalette.CyanPrism,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .minimumInteractiveComponentSize()
+                        .clip(CircleShape)
+                        .clickable(onClick = onInstantPlay)
+                        .testTag("mutual_blend_play_${blend.friendUserId}")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = if (isIndo) "Putar Blend" else "Play Blend",
+                            tint = if (colors.isDark) Color.Black else Color.White,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NoctyDmMutualPortalCard(
+    dmThreads: List<DmFriendThread>,
+    dmUnreadCount: Int,
+    isIndo: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = NoctyTheme.colors
+    val previewThread = remember(dmThreads) {
+        dmThreads.maxByOrNull { thread ->
+            val lastTs = thread.messages.lastOrNull()?.timestampMs ?: 0L
+            (if (thread.unreadCount > 0) 1_000_000_000_000L else 0L) + lastTs
+        }
+    }
+    val latestMessage = previewThread?.messages?.lastOrNull()
+    val (critterRes, _) = remember(previewThread?.critterId) {
+        CritterCatalog.resolvePoseDrawable(
+            critterId = previewThread?.critterId ?: "kapibara",
+            isPlaying = previewThread?.nowPlayingTrack != null,
+            isBuffering = false,
+            isNight = false
+        )
+    }
+
+    val snippetText = remember(previewThread, latestMessage, dmUnreadCount, isIndo) {
+        when {
+            latestMessage?.attachedTrack != null -> {
+                val track = latestMessage.attachedTrack
+                val sender = if (latestMessage.senderIsMe) {
+                    if (isIndo) "Kamu" else "You"
+                } else {
+                    previewThread.friendName.substringBefore(" ")
+                }
+                "$sender: 🎵 ${track.title} — ${track.artist}"
+            }
+            latestMessage != null -> {
+                val sender = if (latestMessage.senderIsMe) {
+                    if (isIndo) "Kamu" else "You"
+                } else {
+                    previewThread.friendName.substringBefore(" ")
+                }
+                "$sender: ${latestMessage.text}"
+            }
+            previewThread?.nowPlayingTrack != null -> {
+                val tr = previewThread.nowPlayingTrack
+                "${previewThread.friendName.substringBefore(" ")} • 🎧 ${tr.title}"
+            }
+            dmUnreadCount > 0 -> {
+                if (isIndo) "$dmUnreadCount pesan baru & lagu titipan" else "$dmUnreadCount new messages & songs"
+            }
+            else -> {
+                if (isIndo) "Chat lirik & kirim lagu privat" else "Private lyric chat & song sharing"
+            }
+        }
+    }
+
+    LiquidGlassSurface(
+        shape = RoundedCornerShape(20.dp),
+        elevated = true,
+        accentBorderColor = if (dmUnreadCount > 0) NoctyPalette.CyanPrism.copy(alpha = 0.48f) else null,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .testTag("social_open_dm_lounge_card")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Sender preview avatar with subtle active badge
+            Box(modifier = Modifier.size(44.dp)) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(CircleShape)
+                        .background(Color(0xFF1A1C26))
+                        .border(
+                            width = 1.2.dp,
+                            color = if (dmUnreadCount > 0) NoctyPalette.CyanPrism.copy(alpha = 0.72f)
+                            else Color.White.copy(alpha = 0.28f),
+                            shape = CircleShape
+                        )
+                ) {
+                    val avatarUrl = previewThread?.friendAvatarUrl?.takeIf { it.isNotBlank() }
+                    if (avatarUrl != null) {
+                        AsyncImage(
+                            model = avatarUrl,
+                            contentDescription = previewThread.friendName,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else if (previewThread != null) {
+                        Image(
+                            painter = painterResource(id = critterRes),
+                            contentDescription = previewThread.friendName,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.MarkChatUnread,
+                                contentDescription = null,
+                                tint = NoctyPalette.CyanPrism,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+                if (previewThread != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(11.dp)
+                            .align(Alignment.BottomEnd)
+                            .clip(CircleShape)
+                            .background(NoctyPalette.SuccessMint)
+                            .border(1.5.dp, Color(0xFF0E1018), CircleShape)
                     )
                 }
             }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = if (isIndo) "Nocty DM Mutual" else "Mutual Friends DM",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textPrimary,
+                        maxLines = 1
+                    )
+                    if (previewThread != null) {
+                        Text(
+                            text = "• @${previewThread.friendHandle}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = NoctyPalette.CyanPrism,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                IosEmojiText(
+                    text = snippetText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (dmUnreadCount > 0) colors.textPrimary else colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (dmUnreadCount > 0) {
+                Surface(shape = CircleShape, color = Color(0xFFFF3B30)) {
+                    Text(
+                        text = dmUnreadCount.toString(),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                    )
+                }
+            }
+
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = if (isIndo) "Buka DM" else "Open DM",
+                tint = colors.textSecondary,
+                modifier = Modifier.size(18.dp)
+            )
         }
     }
 }

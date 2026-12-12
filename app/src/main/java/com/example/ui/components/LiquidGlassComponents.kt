@@ -29,6 +29,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -530,10 +531,14 @@ fun NoctyInAppTopHeaderBar(
         label = "headerStatusDot"
     )
 
+    val cleanTrackTitle = displayTrack?.title?.trimStart(':', ' ', '-', '•').orEmpty()
+        .ifBlank { displayTrack?.title.orEmpty() }
+
     val pillText = remember(
         roastReaction?.id,
         incomingNotification?.id,
         displayTrack?.id,
+        cleanTrackTitle,
         timeLabel,
         isIndo
     ) {
@@ -543,9 +548,9 @@ fun NoctyInAppTopHeaderBar(
             incomingNotification != null ->
                 "${incomingNotification.sender}: ${incomingNotification.message}"
             displayTrack != null && timeLabel.isNotBlank() ->
-                "$timeLabel • ${displayTrack.title} — ${displayTrack.artist}"
+                "$cleanTrackTitle • ${displayTrack.artist} ($timeLabel)"
             displayTrack != null ->
-                "${displayTrack.title} — ${displayTrack.artist}"
+                "$cleanTrackTitle — ${displayTrack.artist}"
             else -> "NOCTY • Hi-Fi"
         }
     }
@@ -588,15 +593,15 @@ fun NoctyInAppTopHeaderBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             // Left: Bold NOCTY Wordmark
             Text(
                 text = "NOCTY",
                 style = MaterialTheme.typography.titleMedium.copy(
-                    fontSize = 18.sp,
+                    fontSize = 17.sp,
                     fontWeight = FontWeight.ExtraBold,
                     letterSpacing = (-0.5).sp
                 ),
@@ -610,7 +615,7 @@ fun NoctyInAppTopHeaderBar(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(horizontal = 2.dp),
+                    .padding(horizontal = 1.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Row(
@@ -620,7 +625,7 @@ fun NoctyInAppTopHeaderBar(
                         .clip(pillShape)
                         .then(pillGlassModifier)
                         .border(
-                            width = 0.5.dp,
+                            width = 0.6.dp,
                             color = if (roastReaction != null) {
                                 Color(0xFFFF5E7E).copy(alpha = 0.55f)
                             } else {
@@ -636,10 +641,10 @@ fun NoctyInAppTopHeaderBar(
                                 onTapStatusPill()
                             }
                         }
-                        .padding(horizontal = 9.dp)
+                        .padding(horizontal = 8.dp)
                         .testTag("top_header_live_status_pill"),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Box(
                         modifier = Modifier
@@ -652,17 +657,17 @@ fun NoctyInAppTopHeaderBar(
                         coverUrl = displayTrack?.coverUrl,
                         contentDescription = displayTrack?.title ?: "NOCTY",
                         modifier = Modifier
-                            .size(24.dp)
-                            .clip(RoundedCornerShape(7.dp))
+                            .size(22.dp)
+                            .clip(RoundedCornerShape(6.dp))
                     )
 
-                    if (displayTrack != null) {
+                    if (displayTrack != null && isPlaying) {
                         AnimatedAudioWaveform(
-                            isPlaying = isPlaying,
-                            barColor = if (isPlaying) Color(0xFF34C759) else Color.White.copy(alpha = 0.55f),
+                            isPlaying = true,
+                            barColor = Color(0xFF34C759),
                             modifier = Modifier
-                                .width(13.dp)
-                                .height(13.dp)
+                                .width(12.dp)
+                                .height(12.dp)
                         )
                     }
 
@@ -675,13 +680,20 @@ fun NoctyInAppTopHeaderBar(
                         ),
                         color = Color.White,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
+                        softWrap = false,
+                        overflow = TextOverflow.Clip,
+                        modifier = Modifier
+                            .weight(1f)
+                            .basicMarquee(
+                                iterations = Int.MAX_VALUE,
+                                velocity = 28.dp
+                            )
                     )
 
                     val compactMoodLabel = if (isIndo) moodState.shortLabelId else moodState.shortLabelEn
                     Box(
                         modifier = Modifier
+                            .widthIn(max = 82.dp)
                             .clip(CircleShape)
                             .background(
                                 if (moodState.isLockedManually) {
@@ -703,19 +715,20 @@ fun NoctyInAppTopHeaderBar(
                                 if (hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onTapMoodPill()
                             }
-                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                            .padding(horizontal = 6.dp, vertical = 2.5.dp)
                             .testTag("top_header_mood_chip"),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = compactMoodLabel,
                             style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 10.sp,
+                                fontSize = 9.5.sp,
                                 fontWeight = FontWeight.Bold
                             ),
                             color = Color.White,
                             maxLines = 1,
-                            softWrap = false
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -724,11 +737,11 @@ fun NoctyInAppTopHeaderBar(
             // Right: Two crisp white quick action buttons (Search & Notifications)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                horizontalArrangement = Arrangement.spacedBy(0.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(38.dp)
                         .minimumInteractiveComponentSize()
                         .clip(CircleShape)
                         .clickable {
@@ -742,13 +755,13 @@ fun NoctyInAppTopHeaderBar(
                         imageVector = Icons.Rounded.Search,
                         contentDescription = if (isIndo) "Cari" else "Search",
                         tint = Color.White,
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier.size(21.dp)
                     )
                 }
 
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(38.dp)
                         .minimumInteractiveComponentSize()
                         .clip(CircleShape)
                         .clickable {
@@ -1703,7 +1716,9 @@ fun NoctyGlassSwitch(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    checkedBrush: Brush? = null,
+    checkedBorderColor: Color? = null
 ) {
     val haptics = LocalHapticFeedback.current
     val hapticsEnabled = NoctyTheme.hapticsEnabled
@@ -1720,9 +1735,19 @@ fun NoctyGlassSwitch(
     )
     val uncheckedBg = if (colors.isDark) Color.White.copy(alpha = trackAlpha) else Color(0xFFE5E5EA)
     val borderColor = when {
-        checked -> Color(0xFF34C759).copy(alpha = 0.55f)
+        checked -> checkedBorderColor ?: Color(0xFF34C759).copy(alpha = 0.55f)
         colors.isDark -> Color.White.copy(alpha = 0.18f)
         else -> Color(0xFFD1D1D6)
+    }
+
+    val trackBackgroundModifier = if (checked) {
+        if (checkedBrush != null) {
+            Modifier.background(checkedBrush)
+        } else {
+            Modifier.background(Color(0xFF34C759).copy(alpha = trackAlpha))
+        }
+    } else {
+        Modifier.background(uncheckedBg)
     }
 
     Box(
@@ -1731,10 +1756,7 @@ fun NoctyGlassSwitch(
             .width(52.dp)
             .height(30.dp)
             .clip(CircleShape)
-            .background(
-                if (checked) Color(0xFF34C759).copy(alpha = trackAlpha)
-                else uncheckedBg
-            )
+            .then(trackBackgroundModifier)
             .border(
                 width = 1.dp,
                 color = borderColor,

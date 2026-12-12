@@ -17,7 +17,7 @@ android {
     applicationId = "com.aistudio.nocty.xkqmvp"
     minSdk = 24
     targetSdk = 36
-    versionCode = 5
+    versionCode = 150
     versionName = "1.5.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

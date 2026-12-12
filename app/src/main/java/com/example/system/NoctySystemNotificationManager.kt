@@ -24,6 +24,7 @@ object NoctySystemNotificationManager {
     const val CHANNEL_STREAK = "nocty_streak"
 
     private const val NOTIF_ID_APP_UPDATE = 4201
+    private const val NOTIF_ID_APP_UPDATE_PROGRESS = 4204
     private const val NOTIF_ID_STREAK = 4202
     private const val NOTIF_ID_SOCIAL_BASE = 4300
 
@@ -40,7 +41,7 @@ object NoctySystemNotificationManager {
                     "Pembaruan Aplikasi & Blend",
                     NotificationManager.IMPORTANCE_DEFAULT
                 ).apply {
-                    description = "Info versi terbaru NOCTY dan pembaruan playlist Blend bersama teman."
+                    description = "Info versi terbaru NOCTY, progres unduhan APK, dan pembaruan playlist Blend."
                 }
             )
         }
@@ -77,32 +78,165 @@ object NoctySystemNotificationManager {
     fun showAppUpdateNotification(
         context: Context,
         latestVersion: String,
-        downloadUrl: String
+        downloadUrl: String,
+        apkUrl: String = ""
     ) {
         if (!canPostNotifications(context)) return
         ensureChannels(context)
 
-        val openUrlIntent = Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl)).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        val openAppIntent = Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse("nocty://update-prompt"),
+            context,
+            MainActivity::class.java
+        ).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
         val contentIntent = PendingIntent.getActivity(
             context,
             NOTIF_ID_APP_UPDATE,
-            openUrlIntent,
+            openAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val updateNowIntent = Intent(context, NoctyNotificationActionReceiver::class.java).apply {
+            action = NoctyNotificationActionReceiver.ACTION_START_IN_APP_UPDATE
+            putExtra(NoctyNotificationActionReceiver.EXTRA_SYSTEM_NOTIF_ID, NOTIF_ID_APP_UPDATE)
+            putExtra(NoctyNotificationActionReceiver.EXTRA_UPDATE_APK_URL, apkUrl)
+            putExtra(NoctyNotificationActionReceiver.EXTRA_UPDATE_VERSION, latestVersion)
+            putExtra(NoctyNotificationActionReceiver.EXTRA_UPDATE_RELEASE_URL, downloadUrl)
+        }
+        val updateNowPending = PendingIntent.getBroadcast(
+            context,
+            NOTIF_ID_APP_UPDATE + 1,
+            updateNowIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
         val notification = NotificationCompat.Builder(context, CHANNEL_UPDATES)
             .setSmallIcon(R.drawable.ic_nocty_notif)
-            .setContentTitle("NOCTY v$latestVersion Tersedia")
-            .setContentText("Ketuk untuk melihat pembaruan & rilis terbaru NOCTY.")
+            .setContentTitle("Pembaruan NOCTY Tersedia")
+            .setContentText("NOCTY v$latestVersion siap diunduh dan dipasang langsung.")
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setContentIntent(contentIntent)
+            .addAction(0, "Update Sekarang", updateNowPending)
             .setAutoCancel(true)
             .build()
 
         runCatching {
             NotificationManagerCompat.from(context).notify(NOTIF_ID_APP_UPDATE, notification)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun showAppUpdateProgressNotification(
+        context: Context,
+        latestVersion: String,
+        progressPercent: Int
+    ) {
+        if (!canPostNotifications(context)) return
+        ensureChannels(context)
+
+        val indeterminate = progressPercent < 0
+        val pct = progressPercent.coerceIn(0, 100)
+        val openAppIntent = Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse("nocty://update-prompt"),
+            context,
+            MainActivity::class.java
+        ).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val contentIntent = PendingIntent.getActivity(
+            context,
+            NOTIF_ID_APP_UPDATE_PROGRESS,
+            openAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_UPDATES)
+            .setSmallIcon(R.drawable.ic_nocty_notif)
+            .setContentTitle("Mengunduh NOCTY v$latestVersion")
+            .setContentText(if (indeterminate) "Menyiapkan paket pembaruan..." else "$pct% selesai")
+            .setProgress(100, pct, indeterminate)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setContentIntent(contentIntent)
+            .build()
+
+        runCatching {
+            NotificationManagerCompat.from(context).notify(NOTIF_ID_APP_UPDATE_PROGRESS, notification)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun showAppUpdateReadyNotification(
+        context: Context,
+        latestVersion: String,
+        apkFile: java.io.File
+    ) {
+        if (!canPostNotifications(context)) return
+        ensureChannels(context)
+
+        val installPending = runCatching {
+            val uri = androidx.core.content.FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                apkFile
+            )
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            PendingIntent.getActivity(
+                context,
+                NOTIF_ID_APP_UPDATE_PROGRESS + 1,
+                installIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }.getOrNull()
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_UPDATES)
+            .setSmallIcon(R.drawable.ic_nocty_notif)
+            .setContentTitle("NOCTY v$latestVersion Siap Dipasang")
+            .setContentText("Unduhan 100% selesai. Ketuk untuk memasang pembaruan.")
+            .setProgress(0, 0, false)
+            .setOngoing(false)
+            .setAutoCancel(true)
+            .apply { if (installPending != null) setContentIntent(installPending) }
+            .build()
+
+        runCatching {
+            NotificationManagerCompat.from(context).notify(NOTIF_ID_APP_UPDATE_PROGRESS, notification)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun showAppUpdateFailedNotification(
+        context: Context,
+        message: String
+    ) {
+        if (!canPostNotifications(context)) return
+        ensureChannels(context)
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_UPDATES)
+            .setSmallIcon(R.drawable.ic_nocty_notif)
+            .setContentTitle("Unduhan Pembaruan Gagal")
+            .setContentText(message)
+            .setProgress(0, 0, false)
+            .setOngoing(false)
+            .setAutoCancel(true)
+            .build()
+
+        runCatching {
+            NotificationManagerCompat.from(context).notify(NOTIF_ID_APP_UPDATE_PROGRESS, notification)
+        }
+    }
+
+    fun cancelUpdateProgressNotification(context: Context) {
+        runCatching {
+            NotificationManagerCompat.from(context).cancel(NOTIF_ID_APP_UPDATE_PROGRESS)
         }
     }
 
