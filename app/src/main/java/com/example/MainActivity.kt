@@ -86,6 +86,7 @@ import com.example.data.model.AuthState
 import com.example.data.model.ConnectedMusicService
 import com.example.data.model.LibraryFilter
 import com.example.data.model.NoctyTab
+import com.example.data.model.SettingsCategory
 import com.example.data.model.TrackDownloadStatus
 import com.example.i18n.LocalNoctyStrings
 import com.example.i18n.stringsFor
@@ -277,6 +278,8 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
     var openDspOnSheet by remember { mutableStateOf(false) }
     var openQualityOnSheet by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
+    var requestedSettingsCategory by remember { mutableStateOf<SettingsCategory?>(null) }
+    var settingsCategoryTick by remember { mutableIntStateOf(0) }
     var showStudio by remember { mutableStateOf(false) }
     var showRecap by rememberSaveable { mutableStateOf(false) }
     var studioInitialSection by remember { mutableStateOf<StudioSection?>(null) }
@@ -294,6 +297,7 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val pendingShortcutRoute by viewModel.pendingShortcutRoute.collectAsStateWithLifecycle()
+    val pendingSettingsCategory by viewModel.pendingSettingsCategory.collectAsStateWithLifecycle()
     val spotifyAuthToast by viewModel.spotifyAuthToast.collectAsStateWithLifecycle()
     val requestedDmFriendId by viewModel.requestedDmFriendId.collectAsStateWithLifecycle()
 
@@ -301,6 +305,21 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
         if (!requestedDmFriendId.isNullOrBlank()) {
             showDmScreen = true
         }
+    }
+
+    LaunchedEffect(pendingSettingsCategory, authState) {
+        val category = pendingSettingsCategory ?: return@LaunchedEffect
+        if (authState !is AuthState.Authenticated) return@LaunchedEffect
+        viewModel.closeSearch()
+        viewModel.closeNowPlaying()
+        showStudio = false
+        showRecap = false
+        showEditProfile = false
+        showDmScreen = false
+        requestedSettingsCategory = category
+        settingsCategoryTick += 1
+        showSettings = true
+        viewModel.consumePendingSettingsCategory()
     }
 
     LaunchedEffect(spotifyAuthToast) {
@@ -441,6 +460,9 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                 permRefreshTick++
                 viewModel.syncDynamicIslandOverlayService()
                 InAppApkInstaller.resumePendingUpdateIfPermitted(context)
+                if (viewModel.authState.value is AuthState.Authenticated) {
+                    viewModel.checkForAppUpdatesOnResume()
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -1084,10 +1106,16 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                         onSelectAppIcon = viewModel::setActiveAppIcon,
                         onClearCache = viewModel::clearAllCaches,
                         onSignOut = {
+                            requestedSettingsCategory = null
                             showSettings = false
                             viewModel.signOut()
                         },
-                        onClose = { showSettings = false }
+                        onClose = {
+                            requestedSettingsCategory = null
+                            showSettings = false
+                        },
+                        initialCategory = requestedSettingsCategory,
+                        categoryNavTick = settingsCategoryTick
                     )
                 }
 
@@ -1606,14 +1634,14 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                             when (item.type) {
                                 NoctyNotificationType.APP_UPDATE -> {
                                     val url = item.deepLinkUri
-                                    if (!url.isNullOrBlank()) {
-                                        if (url.startsWith("nocty://")) {
-                                            viewModel.handleLaunchIntent(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                                        } else {
-                                            runCatching {
-                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                                            }
-                                        }
+                                        ?.takeIf { it.isNotBlank() }
+                                        ?: "nocty://update-prompt"
+                                    if (url.startsWith("nocty://")) {
+                                        viewModel.handleLaunchIntent(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                    } else {
+                                        viewModel.handleLaunchIntent(
+                                            Intent(Intent.ACTION_VIEW, Uri.parse("nocty://update-prompt"))
+                                        )
                                     }
                                 }
                                 NoctyNotificationType.TWIN_INVITE -> {

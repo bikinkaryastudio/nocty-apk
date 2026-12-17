@@ -29,18 +29,17 @@ class NoctyUpdateCheckWorker(
         val enabled = prefs.getBoolean(PreferencesRepository.KEY_UPDATE_NOTIFICATIONS, true)
         if (!enabled) return Result.success()
 
-        val result = NoctyUpdateChecker.checkForUpdatesIfDue(applicationContext, force = false)
+        val result = NoctyUpdateChecker.checkForUpdates()
         val info = result.getOrNull() ?: return Result.retry()
-        if (info.isUpdateAvailable) {
+        if (NoctyUpdateChecker.shouldNotifyNewRelease(applicationContext, info)) {
+            val summary = NoctySystemNotificationManager.summarizeUpdateChangelog(info.changelog)
             val socialStore = NoctySocialStore(applicationContext)
             socialStore.addNotification(
                 InAppNotificationItem(
-                    id = "notif_update_${info.latestVersion}",
+                    id = "notif_update_${info.remoteVersionCode}_${info.latestVersion}",
                     typeCode = NoctyNotificationType.APP_UPDATE.code,
-                    title = "Pembaruan NOCTY Tersedia",
-                    body = "NOCTY v${info.latestVersion} siap dipasang. ${
-                        info.changelog.lines().firstOrNull()?.take(90).orEmpty()
-                    }".trim(),
+                    title = "NOCTY v${info.latestVersion} sudah tersedia!",
+                    body = summary,
                     createdAtMs = System.currentTimeMillis(),
                     isRead = false,
                     deepLinkUri = "nocty://update-prompt"
@@ -50,8 +49,10 @@ class NoctyUpdateCheckWorker(
                 context = applicationContext,
                 latestVersion = info.latestVersion,
                 downloadUrl = info.downloadUrl,
-                apkUrl = info.apkUrl
+                apkUrl = info.apkUrl,
+                changelog = info.changelog
             )
+            NoctyUpdateChecker.markVersionNotified(applicationContext, info.remoteVersionCode)
         }
         return Result.success()
     }
@@ -109,7 +110,7 @@ object NoctyWorkSchedulers {
     fun schedulePeriodicWorkers(context: Context) {
         val wm = runCatching { WorkManager.getInstance(context) }.getOrNull() ?: return
 
-        val updateRequest = PeriodicWorkRequestBuilder<NoctyUpdateCheckWorker>(6, TimeUnit.HOURS)
+        val updateRequest = PeriodicWorkRequestBuilder<NoctyUpdateCheckWorker>(15, TimeUnit.MINUTES)
             .setConstraints(
                 Constraints.Builder()
                     .setRequiredNetworkType(NetworkType.CONNECTED)
@@ -122,7 +123,7 @@ object NoctyWorkSchedulers {
 
         wm.enqueueUniquePeriodicWork(
             UPDATE_WORK_NAME,
-            ExistingPeriodicWorkPolicy.KEEP,
+            ExistingPeriodicWorkPolicy.UPDATE,
             updateRequest
         )
         wm.enqueueUniquePeriodicWork(

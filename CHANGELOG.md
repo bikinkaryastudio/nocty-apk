@@ -2,6 +2,12 @@
 
 Semua pembaruan resmi aplikasi **NOCTY** dicatat di sini. Saat nomor `versionName` di `app/build.gradle.kts` dinaikkan dan di-push ke branch `main`, GitHub Actions akan otomatis merilis APK baru beserta catatan rilis versi terkait.
 
+## [1.5.5] - 2026-12-17
+### Yang Baru
+- **Perbaikan Unduhan In-App Updater:** Dukungan redirect GitHub Releases otomatis (`followRedirects`), header `Accept: application/octet-stream`, pembersihan cache `.apk`/`.part` korup otomatis, validasi ukuran aktual terhadap `asset.size` & magic header ZIP `PK\x03\x04`, pemeriksaan `PackageArchiveInfo`, serta pesan error detail bila terjadi kegagalan.
+- **Notifikasi Pembaruan Otomatis Real-Time:** Pengecekan pembaruan otomatis saat aplikasi kembali ke foreground (`ON_RESUME`) dan berkala tiap **15 menit** melalui `WorkManager` pada saluran `nocty_updates` (`IMPORTANCE_HIGH`), lengkap dengan deduplikasi `lastNotifiedVersionCode`, lencana merah Pusat Notifikasi In-App, serta deep link `nocty://update-prompt` langsung ke halaman **Penyimpanan & Pembaruan**.
+- **Perbaikan Label Tombol Kartu Pembaruan di Pengaturan:** Label tombol aksi pada kartu pembaruan (`Cek Update`, `Update`, `Pasang`, `Batal`) kini tampil utuh dalam satu baris tanpa terpotong.
+
 ## [1.5.4] - 2026-12-17
 ### Yang Baru
 - **Perbaikan Pemutar Audio & Rolling Buffer:** Perbaikan pemutar audio yang tertahan di *"Menghubungkan jalur audio..."* dengan timeout tegas 8 detik, rotasi fallback berurutan, *rolling buffer* pra-muat mulus, serta pesan error yang jelas beserta aksi coba ulang.

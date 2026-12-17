@@ -26,6 +26,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.security.MessageDigest
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -53,10 +54,10 @@ data class ApkInstallUiState(
 
 /**
  * Handles direct in-app APK downloading into `cacheDir/updates/nocty_update.apk` via OkHttp
- * streaming with `Accept-Encoding: identity`, HTTP `Range` resumable `.part` persistence across
- * transient drops, optional SHA-256 & `PackageManager.getPackageArchiveInfo` APK integrity validation,
- * clean job/call cancellation with explicit partial-file deletion on Cancel, `REQUEST_INSTALL_PACKAGES`
- * checks on Android 8.0+, and automatic [FileProvider] installation at 100%.
+ * streaming with redirect following, `Accept: application/octet-stream`, `Accept-Encoding: identity`,
+ * HTTP `Range` resumable `.part` persistence with clean auto-reset on non-206/416/corrupt cache,
+ * ZIP/APK magic-byte (`PK\x03\x04`), exact `asset.size` comparison, optional SHA-256 &
+ * `PackageManager.getPackageArchiveInfo` validation, and automatic [FileProvider] installation.
  */
 object InAppApkInstaller {
 
@@ -75,6 +76,7 @@ object InAppApkInstaller {
 
     private const val UPDATES_SUBDIR = "updates"
     private const val APK_FILE_NAME = "nocty_update.apk"
+    private const val MIN_VALID_APK_BYTES = 100_000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var downloadJob: Job? = null
@@ -84,7 +86,7 @@ object InAppApkInstaller {
 
     private val downloadClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(20, TimeUnit.SECONDS)
+            .connectTimeout(25, TimeUnit.SECONDS)
             .readTimeout(2, TimeUnit.MINUTES)
             .writeTimeout(30, TimeUnit.SECONDS)
             .followRedirects(true)
@@ -162,7 +164,9 @@ object InAppApkInstaller {
         val appContext = context.applicationContext
         val cleanApkUrl = apkUrl.trim()
         val hasDirectApk = cleanApkUrl.isNotBlank() &&
-            (cleanApkUrl.endsWith(".apk", ignoreCase = true) || cleanApkUrl.contains(".apk?", ignoreCase = true))
+            (cleanApkUrl.endsWith(".apk", ignoreCase = true) ||
+                cleanApkUrl.contains(".apk?", ignoreCase = true) ||
+                cleanApkUrl.contains("/releases/assets/", ignoreCase = true))
 
         if (!hasDirectApk) {
             val fallbackUrl = releasePageUrl.ifBlank { "https://github.com/bikinkaryastudio/nocty-apk/releases" }
@@ -225,21 +229,14 @@ object InAppApkInstaller {
     fun retryDownload(context: Context) {
         val cur = _state.value
         val appContext = context.applicationContext
-        val url = cur.pendingApkUrl.ifBlank {
-            appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .getString(KEY_PARTIAL_URL, "").orEmpty()
-        }
+        val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val url = cur.pendingApkUrl.ifBlank { prefs.getString(KEY_PARTIAL_URL, "").orEmpty() }
         if (url.isBlank()) {
             _state.value = ApkInstallUiState()
             return
         }
-        val version = cur.targetVersion.ifBlank {
-            appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .getString(KEY_PARTIAL_VERSION, "").orEmpty()
-        }
-        val total = cur.totalBytes.takeIf { it > 0L }
-            ?: appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .getLong(KEY_PARTIAL_TOTAL_BYTES, 0L)
+        val version = cur.targetVersion.ifBlank { prefs.getString(KEY_PARTIAL_VERSION, "").orEmpty() }
+        val total = cur.totalBytes.takeIf { it > 0L } ?: prefs.getLong(KEY_PARTIAL_TOTAL_BYTES, 0L)
         startUpdateFlow(
             context = appContext,
             apkUrl = url,
@@ -256,7 +253,7 @@ object InAppApkInstaller {
         runCatching {
             val intent = Intent(
                 Intent.ACTION_VIEW,
-                Uri.parse("nocty://update-install"),
+                Uri.parse("nocty://update-prompt"),
                 appContext,
                 MainActivity::class.java
             ).apply {
@@ -292,8 +289,8 @@ object InAppApkInstaller {
         ) {
             clearPendingInstall(appContext)
             val existingApk = getUpdateApkFile(appContext)
-            if (existingApk.exists() && existingApk.length() >= 10_000L &&
-                (expectedSize <= 0L || existingApk.length() >= expectedSize) &&
+            if (existingApk.exists() && existingApk.length() >= MIN_VALID_APK_BYTES &&
+                (expectedSize <= 0L || existingApk.length() == expectedSize) &&
                 verifyApkArchiveAndChecksum(appContext, existingApk, expectedSha) == null
             ) {
                 _state.value = ApkInstallUiState(
@@ -309,6 +306,8 @@ object InAppApkInstaller {
                 launchApkInstaller(appContext, existingApk)
                 return
             }
+            // Purge stale/incomplete APK before restarting
+            runCatching { if (existingApk.exists()) existingApk.delete() }
             startUpdateFlow(
                 context = appContext,
                 apkUrl = apkUrl,
@@ -351,18 +350,19 @@ object InAppApkInstaller {
     fun installDownloadedApkIfAvailable(context: Context): Boolean {
         val appContext = context.applicationContext
         val apkFile = getUpdateApkFile(appContext)
-        if (!apkFile.exists() || apkFile.length() < 10_000L) {
+        if (!apkFile.exists() || apkFile.length() < MIN_VALID_APK_BYTES) {
+            deletePartialUpdateFiles(appContext)
             _state.update {
                 it.copy(
                     status = ApkInstallStatus.FAILED,
-                    errorMessage = "File APK tidak ditemukan atau rusak."
+                    errorMessage = "File APK tidak ditemukan atau terpotong (${formatMbShort(apkFile.length())} MB)."
                 )
             }
             return false
         }
         val integrityError = verifyApkArchiveAndChecksum(appContext, apkFile, _state.value.expectedSha256)
         if (integrityError != null) {
-            runCatching { apkFile.delete() }
+            deletePartialUpdateFiles(appContext)
             _state.update {
                 it.copy(
                     status = ApkInstallStatus.FAILED,
@@ -412,24 +412,30 @@ object InAppApkInstaller {
         val partFile = File(updatesDir, "$APK_FILE_NAME.part")
         val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-        // Reuse valid partial `.part` file when resuming the exact same URL & version
+        // Always delete any previous final APK before downloading a fresh build
+        runCatching { if (finalApk.exists()) finalApk.delete() }
+
         val savedPartialUrl = prefs.getString(KEY_PARTIAL_URL, "").orEmpty()
         val savedPartialVer = prefs.getString(KEY_PARTIAL_VERSION, "").orEmpty()
         val savedPartialEtag = prefs.getString(KEY_PARTIAL_ETAG, "").orEmpty()
         val savedPartialTotal = prefs.getLong(KEY_PARTIAL_TOTAL_BYTES, 0L).coerceAtLeast(0L)
+        val knownExpectedSize = expectedSizeBytes.takeIf { it > 0L } ?: savedPartialTotal
 
-        val canAttemptResume = partFile.exists() &&
-            partFile.length() > 0L &&
+        val isPartValidForResume = partFile.exists() &&
+            partFile.length() >= 4L &&
             savedPartialUrl == apkUrl &&
-            savedPartialVer == latestVersion
+            savedPartialVer == latestVersion &&
+            hasZipMagicHeader(partFile) &&
+            (knownExpectedSize <= 0L || partFile.length() <= knownExpectedSize)
 
-        var resumeOffset = if (canAttemptResume) partFile.length() else 0L
-        if (!canAttemptResume) {
-            runCatching { if (partFile.exists()) partFile.delete() }
+        var resumeOffset = if (isPartValidForResume) partFile.length() else 0L
+        if (!isPartValidForResume && partFile.exists()) {
+            Log.w(TAG, "Deleting stale or corrupt partial update file (${partFile.length()} bytes)")
+            runCatching { partFile.delete() }
+            clearPartialMetadata(appContext)
         }
-        runCatching { if (finalApk.exists()) finalApk.delete() }
 
-        val initialTotal = expectedSizeBytes.takeIf { it > 0L } ?: savedPartialTotal
+        val initialTotal = knownExpectedSize.coerceAtLeast(0L)
         val initialPct = if (initialTotal > 0L && resumeOffset > 0L) {
             ((resumeOffset * 100L) / initialTotal).toInt().coerceIn(0, 99)
         } else 0
@@ -454,129 +460,166 @@ object InAppApkInstaller {
             totalBytes = initialTotal
         )
 
+        var isCorruptFailure = false
         try {
-            val requestBuilder = Request.Builder()
-                .url(apkUrl)
-                .header("Accept", "application/vnd.android.package-archive, application/octet-stream, */*")
-                .header("Accept-Encoding", "identity")
-                .header("User-Agent", "NOCTY-Android-Updater")
+            // Up to 2 attempts: if Range returns 416 or non-206, wipe `.part` and immediately fetch cleanly from byte 0
+            var attempt = 0
+            var downloadCompleted = false
+            var responseExpectedTotal = initialTotal
+            while (attempt < 2 && !downloadCompleted) {
+                attempt++
+                val useRange = attempt == 1 && resumeOffset > 0L
+                val requestBuilder = Request.Builder()
+                    .url(apkUrl)
+                    .header("Accept", "application/octet-stream, application/vnd.android.package-archive, */*")
+                    .header("Accept-Encoding", "identity")
+                    .header("User-Agent", "NOCTY-Android-Updater")
 
-            if (resumeOffset > 0L) {
-                requestBuilder.header("Range", "bytes=$resumeOffset-")
-                if (savedPartialEtag.isNotBlank()) {
-                    requestBuilder.header("If-Range", savedPartialEtag)
-                }
-            }
-
-            val call = downloadClient.newCall(requestBuilder.build())
-            activeCall = call
-
-            var alreadyComplete416 = false
-            call.execute().use { response ->
-                if (response.code == 416 && resumeOffset > 0L &&
-                    expectedSizeBytes > 0L && resumeOffset >= expectedSizeBytes
-                ) {
-                    alreadyComplete416 = true
-                    return@use
-                }
-                if (response.code == 416) {
-                    // Stale offset: restart clean from 0
-                    resumeOffset = 0L
-                    runCatching { if (partFile.exists()) partFile.delete() }
-                    clearPartialMetadata(appContext)
-                    throw IllegalStateException("Posisi unduhan kedaluwarsa, silakan coba lagi")
-                }
-                if (!response.isSuccessful) {
-                    throw IllegalStateException("HTTP ${response.code}")
+                if (useRange) {
+                    requestBuilder.header("Range", "bytes=$resumeOffset-")
+                    if (savedPartialEtag.isNotBlank()) {
+                        requestBuilder.header("If-Range", savedPartialEtag)
+                    }
                 }
 
-                val isPartial206 = response.code == 206
-                val body = response.body ?: throw IllegalStateException("Empty APK body")
+                val call = downloadClient.newCall(requestBuilder.build())
+                activeCall = call
 
-                val appendMode = isPartial206 && resumeOffset > 0L
-                val startOffset = if (appendMode) resumeOffset else 0L
-                if (!appendMode && partFile.exists()) {
-                    runCatching { partFile.delete() }
-                }
+                var needFreshCleanRetry = false
+                call.execute().use { response ->
+                    val code = response.code
+                    val contentType = response.header("Content-Type").orEmpty()
 
-                val contentRangeTotal = parseContentRangeTotal(response.header("Content-Range"))
-                val bodyLen = body.contentLength()
-                val resolvedTotalBytes = when {
-                    contentRangeTotal > 0L -> contentRangeTotal
-                    bodyLen > 0L -> startOffset + bodyLen
-                    initialTotal > 0L -> initialTotal
-                    else -> -1L
-                }
-                val etag = response.header("ETag").orEmpty().ifBlank { savedPartialEtag }
-                prefs.edit()
-                    .putString(KEY_PARTIAL_URL, apkUrl)
-                    .putString(KEY_PARTIAL_VERSION, latestVersion)
-                    .putString(KEY_PARTIAL_ETAG, etag)
-                    .putLong(KEY_PARTIAL_TOTAL_BYTES, resolvedTotalBytes.coerceAtLeast(0L))
-                    .apply()
+                    if (useRange && code == 416) {
+                        if (expectedSizeBytes > 0L && partFile.exists() && partFile.length() == expectedSizeBytes && hasZipMagicHeader(partFile)) {
+                            responseExpectedTotal = expectedSizeBytes
+                            downloadCompleted = true
+                            return@use
+                        }
+                        Log.w(TAG, "HTTP 416 on Range=$resumeOffset; wiping partial file and retrying from byte 0")
+                        runCatching { partFile.delete() }
+                        clearPartialMetadata(appContext)
+                        resumeOffset = 0L
+                        needFreshCleanRetry = true
+                        return@use
+                    }
 
-                if (resolvedTotalBytes > 0L && _state.value.totalBytes != resolvedTotalBytes) {
+                    if (!response.isSuccessful) {
+                        val detail = response.message.takeIf { it.isNotBlank() }?.let { " $it" }.orEmpty()
+                        throw IllegalStateException("HTTP $code$detail")
+                    }
+
+                    if (contentType.contains("text/html", ignoreCase = true)) {
+                        isCorruptFailure = true
+                        throw IllegalStateException("Server mengembalikan halaman HTML, bukan APK (HTTP $code)")
+                    }
+
+                    // If we asked for Range, only append on 206 Partial Content; any 200 OK resets cleanly from byte 0
+                    val appendMode = useRange && code == 206
+                    if (useRange && !appendMode) {
+                        Log.w(TAG, "Expected HTTP 206 for Range resume, got HTTP $code; restarting from byte 0")
+                        runCatching { partFile.delete() }
+                        clearPartialMetadata(appContext)
+                        resumeOffset = 0L
+                    }
+
+                    val body = response.body ?: throw IllegalStateException("Body respons kosong (HTTP $code)")
+                    val startOffset = if (appendMode) resumeOffset else 0L
+                    val contentRangeTotal = parseContentRangeTotal(response.header("Content-Range"))
+                    val headerContentLength = body.contentLength()
+                    val resolvedTotalBytes = when {
+                        contentRangeTotal > 0L -> contentRangeTotal
+                        headerContentLength > 0L -> startOffset + headerContentLength
+                        expectedSizeBytes > 0L -> expectedSizeBytes
+                        initialTotal > 0L -> initialTotal
+                        else -> -1L
+                    }
+                    responseExpectedTotal = resolvedTotalBytes
+
+                    val etag = response.header("ETag").orEmpty().ifBlank { savedPartialEtag }
+                    prefs.edit()
+                        .putString(KEY_PARTIAL_URL, apkUrl)
+                        .putString(KEY_PARTIAL_VERSION, latestVersion)
+                        .putString(KEY_PARTIAL_ETAG, etag)
+                        .putLong(KEY_PARTIAL_TOTAL_BYTES, resolvedTotalBytes.coerceAtLeast(0L))
+                        .apply()
+
                     _state.update {
                         it.copy(
-                            totalBytes = resolvedTotalBytes,
+                            status = ApkInstallStatus.DOWNLOADING,
                             downloadedBytes = startOffset,
+                            totalBytes = resolvedTotalBytes.coerceAtLeast(0L),
+                            progressPercent = if (resolvedTotalBytes > 0L) {
+                                ((startOffset * 100L) / resolvedTotalBytes).toInt().coerceIn(0, 99)
+                            } else 0,
                             isResuming = appendMode
                         )
                     }
-                }
 
-                var downloadedBytes = startOffset
-                var lastUiUpdateMs = 0L
-                var lastNotifTimeMs = 0L
-                var lastNotifPct = -1
+                    var downloadedBytes = startOffset
+                    var lastUiUpdateMs = 0L
+                    var lastNotifTimeMs = 0L
+                    var lastNotifPct = -1
 
-                body.byteStream().use { input ->
-                    FileOutputStream(partFile, appendMode).use { output ->
-                        val buffer = ByteArray(16 * 1024)
-                        while (coroutineContextSafeIsActive(downloadJob) && !cancelRequested.get()) {
-                            val read = input.read(buffer)
-                            if (read == -1) break
-                            output.write(buffer, 0, read)
-                            downloadedBytes += read
+                    body.byteStream().use { input ->
+                        FileOutputStream(partFile, appendMode).use { output ->
+                            val buffer = ByteArray(16 * 1024)
+                            while (coroutineContextSafeIsActive(downloadJob) && !cancelRequested.get()) {
+                                val read = input.read(buffer)
+                                if (read == -1) break
+                                output.write(buffer, 0, read)
+                                downloadedBytes += read
 
-                            val pct = if (resolvedTotalBytes > 0L) {
-                                ((downloadedBytes * 100L) / resolvedTotalBytes).toInt().coerceIn(0, 99)
-                            } else {
-                                -1
-                            }
+                                val pct = if (resolvedTotalBytes > 0L) {
+                                    ((downloadedBytes * 100L) / resolvedTotalBytes).toInt().coerceIn(0, 99)
+                                } else {
+                                    -1
+                                }
 
-                            val now = System.currentTimeMillis()
-                            if (now - lastUiUpdateMs >= 80L || lastUiUpdateMs == 0L) {
-                                lastUiUpdateMs = now
-                                val displayPct = pct.coerceAtLeast(0)
-                                _state.update {
-                                    it.copy(
-                                        status = ApkInstallStatus.DOWNLOADING,
-                                        progressPercent = displayPct,
+                                val now = System.currentTimeMillis()
+                                if (now - lastUiUpdateMs >= 80L || lastUiUpdateMs == 0L) {
+                                    lastUiUpdateMs = now
+                                    val displayPct = pct.coerceAtLeast(0)
+                                    _state.update {
+                                        it.copy(
+                                            status = ApkInstallStatus.DOWNLOADING,
+                                            progressPercent = displayPct,
+                                            downloadedBytes = downloadedBytes,
+                                            totalBytes = resolvedTotalBytes.coerceAtLeast(0L),
+                                            isResuming = appendMode
+                                        )
+                                    }
+                                }
+
+                                if ((pct != lastNotifPct && now - lastNotifTimeMs >= 350L) ||
+                                    now - lastNotifTimeMs >= 500L
+                                ) {
+                                    lastNotifPct = pct
+                                    lastNotifTimeMs = now
+                                    NoctySystemNotificationManager.showAppUpdateProgressNotification(
+                                        context = appContext,
+                                        latestVersion = latestVersion,
+                                        progressPercent = pct,
                                         downloadedBytes = downloadedBytes,
-                                        totalBytes = resolvedTotalBytes.coerceAtLeast(0L),
-                                        isResuming = appendMode
+                                        totalBytes = resolvedTotalBytes.coerceAtLeast(0L)
                                     )
                                 }
                             }
-
-                            if ((pct != lastNotifPct && now - lastNotifTimeMs >= 350L) ||
-                                now - lastNotifTimeMs >= 500L
-                            ) {
-                                lastNotifPct = pct
-                                lastNotifTimeMs = now
-                                NoctySystemNotificationManager.showAppUpdateProgressNotification(
-                                    context = appContext,
-                                    latestVersion = latestVersion,
-                                    progressPercent = pct,
-                                    downloadedBytes = downloadedBytes,
-                                    totalBytes = resolvedTotalBytes.coerceAtLeast(0L)
-                                )
-                            }
+                            output.flush()
                         }
-                        output.flush()
+                    }
+
+                    if (!cancelRequested.get() && coroutineContextSafeIsActive(downloadJob)) {
+                        // Validate against explicit stream expectation if server gave exact Content-Length
+                        if (!appendMode && headerContentLength > 0L && partFile.length() < headerContentLength) {
+                            throw IllegalStateException(
+                                "ukuran ${formatMbShort(partFile.length())} MB dari ${formatMbShort(headerContentLength)} MB"
+                            )
+                        }
+                        downloadCompleted = true
                     }
                 }
+                if (!needFreshCleanRetry && !downloadCompleted) break
             }
 
             activeCall = null
@@ -584,8 +627,26 @@ object InAppApkInstaller {
                 throw CancellationException("Download cancelled by user")
             }
 
-            if (!alreadyComplete416 && partFile.length() < 10_000L) {
-                throw IllegalStateException("File APK tidak lengkap")
+            val actualFileSize = partFile.length()
+            val expectedExactSize = expectedSizeBytes.takeIf { it > 0L }
+                ?: responseExpectedTotal.takeIf { it > 0L }
+                ?: -1L
+
+            if (expectedExactSize > 0L && actualFileSize != expectedExactSize) {
+                isCorruptFailure = actualFileSize > expectedExactSize
+                throw IllegalStateException(
+                    "ukuran ${formatMbShort(actualFileSize)} MB dari ${formatMbShort(expectedExactSize)} MB"
+                )
+            }
+            if (actualFileSize < MIN_VALID_APK_BYTES) {
+                isCorruptFailure = true
+                throw IllegalStateException(
+                    "file bukan APK valid (ukuran hanya ${formatMbShort(actualFileSize)} MB)"
+                )
+            }
+            if (!hasZipMagicHeader(partFile)) {
+                isCorruptFailure = true
+                throw IllegalStateException("file bukan APK valid (header PK\\x03\\x04 tidak ditemukan)")
             }
 
             if (!partFile.renameTo(finalApk)) {
@@ -596,6 +657,7 @@ object InAppApkInstaller {
 
             val integrityError = verifyApkArchiveAndChecksum(appContext, finalApk, expectedSha256)
             if (integrityError != null) {
+                isCorruptFailure = true
                 runCatching { finalApk.delete() }
                 throw IllegalStateException(integrityError)
             }
@@ -644,25 +706,48 @@ object InAppApkInstaller {
                 !coroutineContextSafeIsActive(downloadJob)
             if (wasCancelled) {
                 clearPartialMetadata(appContext)
-                runCatching { if (partFile.exists()) partFile.delete() }
-                runCatching { if (finalApk.exists()) finalApk.delete() }
+                deletePartialUpdateFiles(appContext)
                 NoctySystemNotificationManager.cancelUpdateProgressNotification(appContext)
                 _state.value = ApkInstallUiState()
                 return
             }
-            // Keep `.part` on transient failure so retry can resume via HTTP Range!
-            Log.e(TAG, "In-app APK download failed: ${e.message}", e)
-            val msg = "Gagal mengunduh pembaruan (${e.message ?: "kesalahan jaringan"})"
+            if (isCorruptFailure || (partFile.exists() && !hasZipMagicHeader(partFile))) {
+                clearPartialMetadata(appContext)
+                deletePartialUpdateFiles(appContext)
+            }
+            val detailReason = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+            Log.e(TAG, "In-app APK download failed ($apkUrl): $detailReason", e)
+            val msg = "Gagal mengunduh pembaruan ($detailReason)"
             NoctySystemNotificationManager.showAppUpdateFailedNotification(appContext, msg)
             _state.update {
                 it.copy(
                     status = ApkInstallStatus.FAILED,
-                    downloadedBytes = if (partFile.exists()) partFile.length() else it.downloadedBytes,
+                    downloadedBytes = if (partFile.exists()) partFile.length() else 0L,
                     isResuming = false,
                     errorMessage = msg
                 )
             }
         }
+    }
+
+    private fun hasZipMagicHeader(file: File): Boolean {
+        if (!file.exists() || file.length() < 4L) return false
+        return runCatching {
+            FileInputStream(file).use { input ->
+                val header = ByteArray(4)
+                val read = input.read(header)
+                read == 4 &&
+                    header[0] == 0x50.toByte() &&
+                    header[1] == 0x4B.toByte() &&
+                    header[2] == 0x03.toByte() &&
+                    header[3] == 0x04.toByte()
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun formatMbShort(bytes: Long): String {
+        val mb = bytes.coerceAtLeast(0L).toDouble() / (1024.0 * 1024.0)
+        return String.format(Locale.forLanguageTag("id-ID"), "%.1f", mb)
     }
 
     private fun parseContentRangeTotal(header: String?): Long {
@@ -677,10 +762,13 @@ object InAppApkInstaller {
         apkFile: File,
         expectedSha256: String
     ): String? {
+        if (!hasZipMagicHeader(apkFile)) {
+            return "file bukan APK valid (magic bytes ZIP/APK tidak valid)"
+        }
         if (expectedSha256.isNotBlank()) {
             val actualSha = runCatching { computeFileSha256(apkFile) }.getOrNull()
             if (actualSha.isNullOrBlank() || !actualSha.equals(expectedSha256.trim(), ignoreCase = true)) {
-                return "Checksum SHA-256 APK tidak cocok"
+                return "checksum SHA-256 tidak cocok"
             }
         }
         val pkgInfo = runCatching {
@@ -688,10 +776,10 @@ object InAppApkInstaller {
             context.packageManager.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_META_DATA)
         }.getOrNull()
         if (pkgInfo == null) {
-            return "File APK rusak atau tidak valid"
+            return "file bukan APK valid (PackageArchiveInfo null)"
         }
         if (pkgInfo.packageName != context.packageName) {
-            return "Paket APK tidak cocok dengan aplikasi NOCTY"
+            return "paket APK tidak cocok (${pkgInfo.packageName})"
         }
         return null
     }

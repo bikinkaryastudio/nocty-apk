@@ -69,11 +69,12 @@ object NoctyUpdateChecker {
     private const val KEY_CACHED_PACK_SHA256 = "cached_pack_sha256"
     private const val KEY_CACHED_PACK_FROM_CODE = "cached_pack_from_code"
     private const val KEY_CACHED_PAGE_URL = "cached_page_url"
+    private const val KEY_LAST_NOTIFIED_VERSION_CODE = "last_notified_version_code"
     private const val FALLBACK_MANIFEST_URL =
         "https://raw.githubusercontent.com/bikinkaryastudio/nocty-apk/main/version.json"
     private const val DEFAULT_RELEASES_URL = "https://github.com/bikinkaryastudio/nocty-apk/releases"
 
-    private val CHECK_INTERVAL_MS = TimeUnit.HOURS.toMillis(6)
+    private val CHECK_INTERVAL_MS = TimeUnit.MINUTES.toMillis(5)
     private val VERSION_CODE_BODY_REGEX = Regex(
         pattern = "(?:versionCode|version_code)\\s*[:=]\\s*(\\d+)",
         option = RegexOption.IGNORE_CASE
@@ -125,6 +126,27 @@ object NoctyUpdateChecker {
                 .apply()
         }
         fresh
+    }
+
+    fun getLastNotifiedVersionCode(context: Context): Int =
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getInt(KEY_LAST_NOTIFIED_VERSION_CODE, 0)
+
+    fun markVersionNotified(context: Context, versionCode: Int) {
+        if (versionCode <= 0) return
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putInt(KEY_LAST_NOTIFIED_VERSION_CODE, versionCode)
+            .apply()
+    }
+
+    fun shouldNotifyNewRelease(context: Context, info: AppUpdateInfo): Boolean {
+        if (!info.isUpdateAvailable) return false
+        val localCode = BuildConfig.VERSION_CODE
+        if (info.remoteVersionCode <= localCode) return false
+        return info.remoteVersionCode > getLastNotifiedVersionCode(context)
     }
 
     suspend fun checkForUpdates(): Result<AppUpdateInfo> = withContext(Dispatchers.IO) {

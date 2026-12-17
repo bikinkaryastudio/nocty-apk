@@ -70,6 +70,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -160,10 +161,19 @@ fun SettingsScreen(
     onClearCache: () -> Unit,
     onSignOut: () -> Unit,
     onClose: () -> Unit,
+    initialCategory: SettingsCategory? = null,
+    categoryNavTick: Int = 0,
     modifier: Modifier = Modifier
 ) {
-    var activeCategory by remember { mutableStateOf<SettingsCategory?>(null) }
+    var activeCategory by remember { mutableStateOf(initialCategory) }
     var showPermissionGuide by remember { mutableStateOf(false) }
+
+    LaunchedEffect(initialCategory, categoryNavTick) {
+        if (initialCategory != null) {
+            showPermissionGuide = false
+            activeCategory = initialCategory
+        }
+    }
 
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current

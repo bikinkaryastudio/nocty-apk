@@ -38,10 +38,12 @@ object NoctySystemNotificationManager {
             nm.createNotificationChannel(
                 NotificationChannel(
                     CHANNEL_UPDATES,
-                    "Pembaruan Aplikasi & Blend",
-                    NotificationManager.IMPORTANCE_DEFAULT
+                    "Pembaruan Aplikasi NOCTY",
+                    NotificationManager.IMPORTANCE_HIGH
                 ).apply {
-                    description = "Info versi terbaru NOCTY, progres unduhan APK, dan pembaruan playlist Blend."
+                    description = "Notifikasi rilis versi terbaru NOCTY serta progres unduhan APK."
+                    enableVibration(true)
+                    setShowBadge(true)
                 }
             )
         }
@@ -74,12 +76,32 @@ object NoctySystemNotificationManager {
     fun canPostNotifications(context: Context): Boolean =
         PermissionCheckerHelper.isNotificationGranted(context)
 
+    fun summarizeUpdateChangelog(changelog: String): String {
+        val cleaned = changelog
+            .lineSequence()
+            .map { it.trim().trimStart('-', '*', '•', '#').trim() }
+            .filter {
+                it.isNotBlank() &&
+                    !it.startsWith("versionCode", ignoreCase = true) &&
+                    !it.startsWith("version_code", ignoreCase = true) &&
+                    !it.startsWith("sha256", ignoreCase = true)
+            }
+            .take(2)
+            .joinToString(" • ")
+        return if (cleaned.isNotBlank()) {
+            cleaned.take(150)
+        } else {
+            "Ketuk untuk melihat pembaruan dan pasang langsung di aplikasi."
+        }
+    }
+
     @SuppressLint("MissingPermission")
     fun showAppUpdateNotification(
         context: Context,
         latestVersion: String,
         downloadUrl: String,
-        apkUrl: String = ""
+        apkUrl: String = "",
+        changelog: String = ""
     ) {
         if (!canPostNotifications(context)) return
         ensureChannels(context)
@@ -113,11 +135,13 @@ object NoctySystemNotificationManager {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val summary = summarizeUpdateChangelog(changelog)
         val notification = NotificationCompat.Builder(context, CHANNEL_UPDATES)
             .setSmallIcon(R.drawable.ic_nocty_notif)
-            .setContentTitle("Pembaruan NOCTY Tersedia")
-            .setContentText("NOCTY v$latestVersion siap diunduh dan dipasang langsung.")
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setContentTitle("NOCTY v$latestVersion sudah tersedia!")
+            .setContentText(summary)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(summary))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setContentIntent(contentIntent)
             .addAction(0, "Update Sekarang", updateNowPending)
             .setAutoCancel(true)
@@ -177,6 +201,7 @@ object NoctySystemNotificationManager {
             .setProgress(100, pct, indeterminate)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentIntent(contentIntent)
             .build()

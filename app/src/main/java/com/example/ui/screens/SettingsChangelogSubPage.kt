@@ -80,11 +80,32 @@ internal fun SettingsChangelogSubPage(
     val releases = remember {
         listOf(
             ChangelogReleaseNote(
+                version = "v1.5.5",
+                dateLabel = "Desember 2026",
+                headlineId = "Perbaikan Unduhan Updater, Notifikasi Rilis Real-Time 15m & Tombol Pengaturan Rapi",
+                headlineEn = "Updater Download Fix, 15m Real-Time Update Alerts & Clean Settings Buttons",
+                isLatest = true,
+                entries = listOf(
+                    ChangelogTagType.FIX to (
+                        "Perbaikan unduhan In-App Updater (dukungan redirect GitHub Releases, pembersihan cache .apk/.part korup otomatis, validasi ukuran terhadap asset.size & magic header ZIP PK\\x03\\x04, serta pesan error detail)" to
+                            "Fixed In-App Updater downloads (GitHub Releases redirect support, automatic corrupt .apk/.part cleanup, asset.size & ZIP PK\\x03\\x04 validation, and detailed errors)"
+                        ),
+                    ChangelogTagType.FEATURE to (
+                        "Notifikasi pembaruan otomatis real-time saat aplikasi dibuka (ON_RESUME) dan berkala tiap 15 menit via WorkManager, lengkap dengan deduplikasi lastNotifiedVersionCode dan deep link nocty://update-prompt ke Penyimpanan & Pembaruan" to
+                            "Added real-time ON_RESUME and 15-minute WorkManager update alerts with lastNotifiedVersionCode deduplication and nocty://update-prompt deep linking"
+                        ),
+                    ChangelogTagType.UI_MOTION to (
+                        "Perbaikan label tombol aksi pada kartu pembaruan di Pengaturan (Cek Update, Update, Pasang, Batal) agar tampil utuh tanpa terpotong" to
+                            "Fixed Settings update card action button labels (Check Update, Update, Install, Cancel) so they fit cleanly without truncation"
+                        )
+                )
+            ),
+            ChangelogReleaseNote(
                 version = "v1.5.4",
                 dateLabel = "Desember 2026",
                 headlineId = "Stabilitas Audio 8s, Seek Bar Bersih, Menu Konteks iOS & Updater Resumable",
                 headlineEn = "8s Audio Fallback, Clean Seek Bars, iOS Context Menu & Resumable Updater",
-                isLatest = true,
+                isLatest = false,
                 entries = listOf(
                     ChangelogTagType.FIX to (
                         "Perbaikan pemutar audio yang tertahan di \"Menghubungkan jalur audio...\" (timeout 8 detik, rotasi fallback berurutan, rolling buffer, dan pesan error jelas)" to

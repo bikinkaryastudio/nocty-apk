@@ -836,19 +836,26 @@ internal fun StorageAndUpdatesSubPage(
                             onClick = onCheckForAppUpdates,
                             enabled = !appUpdateChecking && apkInstallState.status != ApkInstallStatus.DOWNLOADING,
                             shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("settings_check_updates_button")
                         ) {
                             Icon(Icons.Outlined.SystemUpdate, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(strings.settingsCheckUpdates, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                text = if (isIndo) "Cek Update" else "Check Update",
+                                maxLines = 1,
+                                softWrap = false,
+                                style = MaterialTheme.typography.labelLarge
+                            )
                         }
                         when {
                             apkInstallState.status == ApkInstallStatus.READY_TO_INSTALL -> {
                                 Button(
                                     onClick = { InAppApkInstaller.installDownloadedApkIfAvailable(context) },
                                     shape = CircleShape,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = NoctyPalette.SuccessMint,
                                         contentColor = Color.Black
@@ -859,26 +866,38 @@ internal fun StorageAndUpdatesSubPage(
                                 ) {
                                     Icon(Icons.Rounded.InstallMobile, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text(if (isIndo) "Pasang Sekarang" else "Install Now", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        text = if (isIndo) "Pasang" else "Install",
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
                                 }
                             }
                             apkInstallState.status == ApkInstallStatus.DOWNLOADING -> {
                                 OutlinedButton(
                                     onClick = { InAppApkInstaller.cancelDownload(context) },
                                     shape = CircleShape,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                     modifier = Modifier
                                         .weight(1f)
                                         .testTag("settings_cancel_update_download_button")
                                 ) {
                                     Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text(if (isIndo) "Batalkan" else "Cancel", maxLines = 1)
+                                    Text(
+                                        text = if (isIndo) "Batal" else "Cancel",
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
                                 }
                             }
                             appUpdateInfo?.isUpdateAvailable == true -> {
                                 OutlinedButton(
                                     onClick = { InAppApkInstaller.startUpdateFlow(context, appUpdateInfo) },
                                     shape = CircleShape,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                     modifier = Modifier
                                         .weight(1f)
                                         .testTag("settings_update_now_button")
@@ -886,9 +905,10 @@ internal fun StorageAndUpdatesSubPage(
                                     Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = if (isIndo) "Update Sekarang" else "Update Now",
+                                        text = "Update",
                                         maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        softWrap = false,
+                                        style = MaterialTheme.typography.labelLarge
                                     )
                                 }
                             }

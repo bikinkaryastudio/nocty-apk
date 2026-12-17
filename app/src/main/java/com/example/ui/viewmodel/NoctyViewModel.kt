@@ -52,6 +52,7 @@ import com.example.data.model.RecentTrackEntry
 import com.example.data.model.RoastTriggerType
 import com.example.data.model.ServiceConnectionState
 import com.example.data.model.ServicePlaylist
+import com.example.data.model.SettingsCategory
 import com.example.data.model.ShazamHistoryItem
 import com.example.data.model.SmartMoodContextState
 import com.example.data.model.SocialFeedItem
@@ -322,10 +323,17 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
     private val _showUpdatePromptDialog = MutableStateFlow(false)
     val showUpdatePromptDialog: StateFlow<Boolean> = _showUpdatePromptDialog.asStateFlow()
 
+    private val _pendingSettingsCategory = MutableStateFlow<SettingsCategory?>(null)
+    val pendingSettingsCategory: StateFlow<SettingsCategory?> = _pendingSettingsCategory.asStateFlow()
+
     val apkInstallState: StateFlow<ApkInstallUiState> = InAppApkInstaller.state
 
     private var hasCheckedStartupUpdate = false
     private var dismissedUpdateVersionInSession: String? = null
+
+    fun consumePendingSettingsCategory() {
+        _pendingSettingsCategory.value = null
+    }
 
     // Nocty Twin state
     val twinState: StateFlow<TwinRoomUiState> = twinClient.state
@@ -811,7 +819,9 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                 "ytmusic-callback" -> {
                     completeYtMusicCallback(uri)
                 }
-                "update-prompt" -> {
+                "update-prompt", "settings-updates" -> {
+                    _isSearchOpen.value = false
+                    _pendingSettingsCategory.value = SettingsCategory.STORAGE_UPDATES
                     if (_appUpdateInfo.value?.isUpdateAvailable == true) {
                         _showUpdatePromptDialog.value = true
                     } else {
@@ -2008,6 +2018,18 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun checkForAppUpdatesOnResume() {
+        viewModelScope.launch {
+            NoctyUpdateChecker.checkForUpdatesIfDue(getApplication(), force = false)
+                .onSuccess { info ->
+                    _appUpdateInfo.value = info
+                    if (info.isUpdateAvailable && settings.value.updateNotificationsEnabled) {
+                        dispatchUpdateNotifications(info)
+                    }
+                }
+        }
+    }
+
     fun checkForAppUpdates(openDialogIfAvailable: Boolean = true) {
         viewModelScope.launch {
             _appUpdateChecking.value = true
@@ -2028,14 +2050,14 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun dispatchUpdateNotifications(info: AppUpdateInfo) {
+        if (!NoctyUpdateChecker.shouldNotifyNewRelease(getApplication(), info)) return
+        val summary = NoctySystemNotificationManager.summarizeUpdateChangelog(info.changelog)
         socialStore.addNotification(
             InAppNotificationItem(
-                id = "notif_update_${info.latestVersion}",
+                id = "notif_update_${info.remoteVersionCode}_${info.latestVersion}",
                 typeCode = NoctyNotificationType.APP_UPDATE.code,
-                title = "Pembaruan NOCTY Tersedia",
-                body = "NOCTY v${info.latestVersion} siap dipasang. ${
-                    info.changelog.lines().firstOrNull()?.take(90).orEmpty()
-                }".trim(),
+                title = "NOCTY v${info.latestVersion} sudah tersedia!",
+                body = summary,
                 createdAtMs = System.currentTimeMillis(),
                 isRead = false,
                 deepLinkUri = "nocty://update-prompt"
@@ -2045,8 +2067,10 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
             context = getApplication(),
             latestVersion = info.latestVersion,
             downloadUrl = info.downloadUrl,
-            apkUrl = info.apkUrl
+            apkUrl = info.apkUrl,
+            changelog = info.changelog
         )
+        NoctyUpdateChecker.markVersionNotified(getApplication(), info.remoteVersionCode)
     }
 
     fun dismissUpdatePromptDialog() {
