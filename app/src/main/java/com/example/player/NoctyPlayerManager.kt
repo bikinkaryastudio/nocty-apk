@@ -584,14 +584,7 @@ class NoctyPlayerManager(
     }
 
     private fun extractPlayerErrorSummary(error: PlaybackException): String {
-        val cause = error.cause
-        return when (cause) {
-            is HttpDataSource.InvalidResponseCodeException ->
-                "HTTP ${cause.responseCode} (${error.errorCodeName})"
-            is HttpDataSource.HttpDataSourceException ->
-                "Jaringan gagal (${cause.cause?.javaClass?.simpleName ?: error.errorCodeName})"
-            else -> "${error.errorCodeName}: ${error.message ?: "Error pemutar"}"
-        }
+        return "${error.errorCodeName} | ${error.cause?.javaClass?.simpleName ?: "Unknown"}: ${error.cause?.message ?: "-"}"
     }
 
     private val playerListener = object : Player.Listener {
@@ -648,7 +641,8 @@ class NoctyPlayerManager(
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            val errorDetail = extractPlayerErrorSummary(error)
+            Log.e("NOCTY_PLAYER", "code=${error.errorCodeName} cause=${error.cause?.javaClass?.simpleName}: ${error.cause?.message}", error)
+            val errorDetail = "${error.errorCodeName} | ${error.cause?.javaClass?.simpleName ?: "Unknown"}: ${error.cause?.message ?: "-"}"
             Log.e("NoctyAudio", "ExoPlayer onPlayerError: $errorDetail", error)
             NoctyMediaCache.evictCachedUrl(context, currentActiveUrl)
             val cur = _state.value
@@ -710,7 +704,7 @@ class NoctyPlayerManager(
                     isConnecting = false,
                     isPlaying = false,
                     relayStatusMessage = null,
-                    playbackError = "Gagal memutar ($errorDetail) — Ketuk Coba Lagi"
+                    playbackError = errorDetail
                 )
             }
         }
@@ -945,7 +939,7 @@ class NoctyPlayerManager(
                         isConnecting = false,
                         isPlaying = false,
                         relayStatusMessage = null,
-                        playbackError = "Gagal memutar ($initialErrorReason) — Ketuk Coba Lagi"
+                        playbackError = initialErrorReason
                     )
                 }
             }

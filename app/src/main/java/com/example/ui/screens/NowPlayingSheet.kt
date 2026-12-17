@@ -874,7 +874,7 @@ fun NowPlayingSheet(
                                     text = playbackState.playbackError,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Color.White.copy(alpha = 0.72f),
-                                    maxLines = 2,
+                                    maxLines = 3,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
@@ -1798,6 +1798,7 @@ private fun OfficialMvVideoStage(
     DisposableEffect(videoPlayer, track.id) {
         val listener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
+                android.util.Log.e("NOCTY_PLAYER", "code=${error.errorCodeName} cause=${error.cause?.javaClass?.simpleName}: ${error.cause?.message}", error)
                 if (latestTotal > 1 && autoFallbackCount < latestTotal - 1) {
                     autoFallbackCount += 1
                     latestOnAutoFallback()

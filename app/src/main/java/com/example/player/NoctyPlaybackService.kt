@@ -700,6 +700,7 @@ class NoctyPlaybackService : MediaSessionService() {
                 }
 
                 override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                    android.util.Log.e("NOCTY_PLAYER", "code=${error.errorCodeName} cause=${error.cause?.javaClass?.simpleName}: ${error.cause?.message}", error)
                     if (deck == standbyDeck) {
                         android.util.Log.w("NoctyAudio", "Standby deck precue error: ${error.errorCodeName}")
                         standbyReadyTrackId = null
