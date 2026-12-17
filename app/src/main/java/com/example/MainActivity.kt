@@ -101,6 +101,7 @@ import com.example.ui.components.NoctyInAppTopHeaderBar
 import com.example.ui.components.NoctyUnknownSourcesGuideDialog
 import com.example.ui.components.NoctyUpdateAvailableGlassDialog
 import com.example.ui.components.NoctyUpdateDownloadProgressBanner
+import com.example.ui.components.NoctyUpdateDownloadProgressModal
 import android.net.Uri
 import android.widget.Toast
 import androidx.compose.runtime.rememberCoroutineScope
@@ -110,6 +111,9 @@ import com.example.i18n.NoctyLanguage
 import com.example.ui.components.IosEmojiText
 import android.accounts.AccountManager
 import android.app.Activity
+import androidx.activity.result.IntentSenderRequest
+import com.example.data.remote.YtMusicAuthStep
+import com.example.data.remote.YtMusicOAuthManager
 import com.example.ui.screens.ArtistProfileDialog
 import com.example.ui.screens.EditProfileScreen
 import com.example.ui.screens.ExploreScreen
@@ -124,12 +128,9 @@ import com.example.ui.screens.NowPlayingSheet
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.SearchOverlayScreen
 import com.example.ui.screens.ServiceImportBottomSheet
-import com.example.ui.screens.ServiceInstantSyncGuideDialog
 import com.example.ui.screens.ServiceManageDialog
 import com.example.ui.screens.SettingsScreen
-import com.example.ui.screens.createGoogleAccountPickerIntent
 import com.example.ui.screens.launchServiceAuthFlow
-import com.example.ui.screens.launchYtMusicCustomTab
 import com.example.ui.screens.renderLiveRoastBitmap9x16
 import com.example.ui.screens.saveSocialCardBitmapToGallery
 import com.example.ui.screens.shareSocialCardBitmap
@@ -280,7 +281,6 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
     var showDmScreen by rememberSaveable { mutableStateOf(false) }
     var showNotificationCenter by rememberSaveable { mutableStateOf(false) }
     var activeImportService by remember { mutableStateOf<ConnectedMusicService?>(null) }
-    var instantGuideService by remember { mutableStateOf<ConnectedMusicService?>(null) }
     var instantLinkGuideActive by remember { mutableStateOf(false) }
     var showServiceImportSheet by remember { mutableStateOf(false) }
     var manageDialogService by remember { mutableStateOf<ConnectedMusicService?>(null) }
@@ -351,21 +351,61 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
     }
     var sessionPromptDismissed by rememberSaveable { mutableStateOf(false) }
 
-    val googleAccountPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
+    val ytMusicOAuthManager = remember { YtMusicOAuthManager() }
+    val ytMusicAuthLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
-            val chosenEmail = result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)?.trim().orEmpty()
-            if (chosenEmail.isNotBlank()) {
-                viewModel.beginYtMusicGoogleAccountSync(chosenEmail)
-                launchYtMusicCustomTab(context, chosenEmail)
-            } else {
-                activeImportService = ConnectedMusicService.YOUTUBE_MUSIC
-                showServiceImportSheet = true
-            }
+            ytMusicOAuthManager.parseAuthorizationResultFromIntent(context, result.data)
+                .onSuccess { accessToken ->
+                    viewModel.completeYtMusicOAuthAuthorization(accessToken)
+                    activeImportService = ConnectedMusicService.YOUTUBE_MUSIC
+                    showServiceImportSheet = true
+                }
+                .onFailure { err ->
+                    viewModel.reportYtMusicAuthFailure(
+                        err.message ?: "Gagal membaca izin akun Google YouTube Music."
+                    )
+                    activeImportService = ConnectedMusicService.YOUTUBE_MUSIC
+                    showServiceImportSheet = true
+                }
         } else {
             activeImportService = ConnectedMusicService.YOUTUBE_MUSIC
             showServiceImportSheet = true
+        }
+    }
+
+    val startYtMusicOAuth: () -> Unit = {
+        val activity = context as? Activity
+        if (activity == null) {
+            activeImportService = ConnectedMusicService.YOUTUBE_MUSIC
+            showServiceImportSheet = true
+        } else {
+            ytMusicOAuthManager.startAuthorization(activity) { step ->
+                when (step) {
+                    is YtMusicAuthStep.Authorized -> {
+                        viewModel.completeYtMusicOAuthAuthorization(step.accessToken)
+                        activeImportService = ConnectedMusicService.YOUTUBE_MUSIC
+                        showServiceImportSheet = true
+                    }
+                    is YtMusicAuthStep.NeedsResolution -> {
+                        runCatching {
+                            ytMusicAuthLauncher.launch(IntentSenderRequest.Builder(step.intentSender).build())
+                        }.onFailure { err ->
+                            viewModel.reportYtMusicAuthFailure(
+                                err.message ?: "Tidak dapat membuka layar persetujuan Google OAuth."
+                            )
+                            activeImportService = ConnectedMusicService.YOUTUBE_MUSIC
+                            showServiceImportSheet = true
+                        }
+                    }
+                    is YtMusicAuthStep.Failed -> {
+                        viewModel.reportYtMusicAuthFailure(step.message)
+                        activeImportService = ConnectedMusicService.YOUTUBE_MUSIC
+                        showServiceImportSheet = true
+                    }
+                }
+            }
         }
     }
 
@@ -373,7 +413,7 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 permRefreshTick++
-                viewModel.finalizePendingYtMusicSyncOnResume()
+                viewModel.syncDynamicIslandOverlayService()
                 InAppApkInstaller.resumePendingUpdateIfPermitted(context)
             }
         }
@@ -834,16 +874,11 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                                         launchServiceAuthFlow(
                                             context = context,
                                             service = svc,
-                                            onRequestGoogleAccountPicker = {
-                                                runCatching {
-                                                    googleAccountPickerLauncher.launch(createGoogleAccountPickerIntent())
-                                                }.onFailure {
-                                                    viewModel.beginYtMusicGoogleAccountSync("Google Account")
-                                                    launchYtMusicCustomTab(context, null)
-                                                }
-                                            },
+                                            onRequestGoogleAccountPicker = startYtMusicOAuth,
                                             onShowSpotifyInstantSyncGuide = {
-                                                instantGuideService = ConnectedMusicService.SPOTIFY
+                                                activeImportService = ConnectedMusicService.SPOTIFY
+                                                instantLinkGuideActive = true
+                                                showServiceImportSheet = true
                                             }
                                         )
                                     },
@@ -937,16 +972,11 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                             launchServiceAuthFlow(
                                 context = context,
                                 service = svc,
-                                onRequestGoogleAccountPicker = {
-                                    runCatching {
-                                        googleAccountPickerLauncher.launch(createGoogleAccountPickerIntent())
-                                    }.onFailure {
-                                        viewModel.beginYtMusicGoogleAccountSync("Google Account")
-                                        launchYtMusicCustomTab(context, null)
-                                    }
-                                },
+                                onRequestGoogleAccountPicker = startYtMusicOAuth,
                                 onShowSpotifyInstantSyncGuide = {
-                                    instantGuideService = ConnectedMusicService.SPOTIFY
+                                    activeImportService = ConnectedMusicService.SPOTIFY
+                                    instantLinkGuideActive = true
+                                    showServiceImportSheet = true
                                 }
                             )
                         },
@@ -1372,7 +1402,7 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                     }
                 }
 
-                // 1-Click Spotify & YouTube Music Playlist Importer Bottom Sheet
+                // Spotify Unlimited Sync & YouTube Music OAuth Playlist Importer Bottom Sheet
                 if (showServiceImportSheet) {
                     val connState = when (activeImportService) {
                         ConnectedMusicService.SPOTIFY -> spotifyConnection
@@ -1388,15 +1418,9 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                             launchServiceAuthFlow(
                                 context = context,
                                 service = svc,
-                                onRequestGoogleAccountPicker = {
-                                    runCatching {
-                                        googleAccountPickerLauncher.launch(createGoogleAccountPickerIntent())
-                                    }.onFailure {
-                                        viewModel.beginYtMusicGoogleAccountSync("Google Account")
-                                        launchYtMusicCustomTab(context, null)
-                                    }
-                                },
+                                onRequestGoogleAccountPicker = startYtMusicOAuth,
                                 onShowSpotifyInstantSyncGuide = {
+                                    activeImportService = ConnectedMusicService.SPOTIFY
                                     instantLinkGuideActive = true
                                 }
                             )
@@ -1416,21 +1440,8 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                             showServiceImportSheet = false
                         },
                         onImportBackupJson = { rawJson -> viewModel.importNoctyBackupJson(rawJson) },
-                        instantLinkGuideActive = instantLinkGuideActive
-                    )
-                }
-
-                // Non-WebView Instant Link Sync Guidance Dialog (shown if SPOTIFY_CLIENT_ID is unconfigured)
-                instantGuideService?.let { guideSvc ->
-                    ServiceInstantSyncGuideDialog(
-                        service = guideSvc,
-                        onActivateInstantLinkSync = {
-                            instantGuideService = null
-                            activeImportService = guideSvc
-                            instantLinkGuideActive = true
-                            showServiceImportSheet = true
-                        },
-                        onDismiss = { instantGuideService = null }
+                        instantLinkGuideActive = instantLinkGuideActive,
+                        onResyncService = { svc -> viewModel.resyncMusicService(svc) }
                     )
                 }
 
@@ -1446,7 +1457,8 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                             showServiceImportSheet = true
                         },
                         onDisconnect = { viewModel.disconnectMusicService(svc) },
-                        onDismiss = { manageDialogService = null }
+                        onDismiss = { manageDialogService = null },
+                        onResync = { viewModel.resyncMusicService(svc) }
                     )
                 }
 
@@ -1573,6 +1585,14 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                         .align(Alignment.TopCenter)
                         .statusBarsPadding()
                         .padding(top = if (showInAppTopHeader) 62.dp else 10.dp)
+                )
+
+                // Centered Dark Liquid Glass Modal during active APK download
+                NoctyUpdateDownloadProgressModal(
+                    state = apkInstallState,
+                    isIndonesian = isIndo,
+                    hazeState = overlayHazeState,
+                    onCancel = { InAppApkInstaller.cancelDownload(context) }
                 )
 
                 // iOS Liquid Glass In-App Update Pop-Up

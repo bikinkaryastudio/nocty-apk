@@ -312,112 +312,151 @@ private fun NoctyDmInboxView(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
             )
 
-            // iOS Inset Grouped Inbox Container
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = Color(0xC0181A22),
-                border = BorderStroke(0.9.dp, Color.White.copy(alpha = 0.16f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    threads.forEachIndexed { idx, thread ->
-                        val friendTier = SonicTier.entries.firstOrNull { it.tierNumber == thread.friendTierNumber }
-                            ?: SonicTier.SONIC_CURATOR
-                        val lastMsg = thread.messages.lastOrNull()
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onSelectThread(thread.friendId) }
-                                .padding(horizontal = 14.dp, vertical = 12.dp)
-                                .testTag("dm_thread_row_${thread.friendId}"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            SonicTierAvatarRing(
-                                tier = friendTier,
-                                size = 50.dp,
-                                ringWidth = 3.dp,
-                                innerGap = 2.dp
+            // iOS Inset Grouped Inbox Container or Empty State
+            if (threads.isEmpty()) {
+                LiquidGlassSurface(
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("dm_inbox_empty_card")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 28.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Group,
+                            contentDescription = null,
+                            tint = Color(0xFF40C8FF),
+                            modifier = Modifier.size(30.dp)
+                        )
+                        Text(
+                            text = if (isIndonesian) "Belum ada DM Mutual" else "No Mutual DMs yet",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                        Text(
+                            text = if (isIndonesian) {
+                                "Saling follow teman di tab Social untuk mulai titip lagu dan ngobrol privat."
+                            } else {
+                                "Mutually follow friends in the Social tab to share songs and chat privately."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.68f)
+                        )
+                    }
+                }
+            } else {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = Color(0xC0181A22),
+                    border = BorderStroke(0.9.dp, Color.White.copy(alpha = 0.16f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        threads.forEachIndexed { idx, thread ->
+                            val friendTier = SonicTier.entries.firstOrNull { it.tierNumber == thread.friendTierNumber }
+                                ?: SonicTier.SONIC_CURATOR
+                            val lastMsg = thread.messages.lastOrNull()
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSelectThread(thread.friendId) }
+                                    .padding(horizontal = 14.dp, vertical = 12.dp)
+                                    .testTag("dm_thread_row_${thread.friendId}"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                Text(
-                                    text = thread.friendName.take(1).uppercase(),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White
-                                )
-                            }
+                                SonicTierAvatarRing(
+                                    tier = friendTier,
+                                    size = 50.dp,
+                                    ringWidth = 3.dp,
+                                    innerGap = 2.dp
+                                ) {
+                                    Text(
+                                        text = thread.friendName.take(1).uppercase(),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White
+                                    )
+                                }
 
-                            Column(modifier = Modifier.weight(1f)) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = thread.friendName,
+                                            style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Color.White,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        SonicTierCompactPill(tier = friendTier, isIndonesian = isIndonesian)
+                                    }
+                                    Text(
+                                        text = if (isIndonesian) {
+                                            "Sedang memutar: ${thread.nowPlayingText}"
+                                        } else {
+                                            "Listening to: ${thread.nowPlayingText}"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFF40C8FF),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    IosEmojiText(
+                                        text = lastMsg?.text ?: if (isIndonesian) "Ketuk untuk menyapa" else "Tap to say hi",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color.White.copy(alpha = 0.68f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Text(
-                                        text = thread.friendName,
-                                        style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = Color.White,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    SonicTierCompactPill(tier = friendTier, isIndonesian = isIndonesian)
-                                }
-                                Text(
-                                    text = if (isIndonesian) {
-                                        "Sedang memutar: ${thread.nowPlayingText}"
-                                    } else {
-                                        "Listening to: ${thread.nowPlayingText}"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color(0xFF40C8FF),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                IosEmojiText(
-                                    text = lastMsg?.text ?: if (isIndonesian) "Ketuk untuk menyapa" else "Tap to say hi",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = Color.White.copy(alpha = 0.68f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                if (thread.unreadCount > 0) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(20.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(0xFF0A84FF)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = thread.unreadCount.toString(),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = Color.White
-                                        )
+                                    if (thread.unreadCount > 0) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(20.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0xFF0A84FF)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = thread.unreadCount.toString(),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color.White
+                                            )
+                                        }
                                     }
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                        contentDescription = null,
+                                        tint = Color.White.copy(alpha = 0.42f),
+                                        modifier = Modifier.size(18.dp)
+                                    )
                                 }
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                    contentDescription = null,
-                                    tint = Color.White.copy(alpha = 0.42f),
-                                    modifier = Modifier.size(18.dp)
+                            }
+
+                            if (idx < threads.lastIndex) {
+                                HorizontalDivider(
+                                    thickness = 0.5.dp,
+                                    color = Color.White.copy(alpha = 0.12f),
+                                    modifier = Modifier.padding(start = 76.dp)
                                 )
                             }
-                        }
-
-                        if (idx < threads.lastIndex) {
-                            HorizontalDivider(
-                                thickness = 0.5.dp,
-                                color = Color.White.copy(alpha = 0.12f),
-                                modifier = Modifier.padding(start = 76.dp)
-                            )
                         }
                     }
                 }

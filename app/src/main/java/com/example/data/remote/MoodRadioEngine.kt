@@ -167,9 +167,11 @@ class MoodRadioEngine(
             addAll(itunesDeferred.await())
         }
 
+        val seedHint = "${primarySeed.title} ${primarySeed.artist}"
         combined.filter { tr ->
             val artistKey = primaryArtistNormalized(tr.artist)
-            tr.durationMs !in 1L..55_000L &&
+            musicCatalogApi.isCleanMusicTrack(tr, queryHint = seedHint) &&
+                tr.durationMs !in 1L..55_000L &&
                 tr.durationMs <= 900_000L &&
                 (avoidArtists.isEmpty() || artistKey !in avoidArtists)
         }
@@ -187,7 +189,9 @@ class MoodRadioEngine(
         val seenVids = excludedVideoIds.toMutableSet()
         val deduped = mutableListOf<Track>()
 
+        val seedHint = "${seedTrack.title} ${seedTrack.artist}"
         val scoredCandidates = candidates
+            .filter { musicCatalogApi.isCleanMusicTrack(it, queryHint = seedHint) }
             .sortedByDescending { scoreCandidateForMood(it, seedTrack, mood) }
 
         for (cand in scoredCandidates) {

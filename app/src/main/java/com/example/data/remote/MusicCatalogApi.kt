@@ -487,8 +487,8 @@ class MusicCatalogApi {
                         .orEmpty()
                     val durMs = parseDurationMsFromText(durText) ?: 205_000L
                     if (durMs in 1L..60_000L || durMs > 900_000L) continue
-                    if (isNonMusicCategory(null, seedTrack.artist, title, artist)) continue
-                    if (isDisallowedUnofficialVersion("$title $artist", title, artist)) continue
+                    if (isNonMusicCategory(null, "${seedTrack.title} ${seedTrack.artist}", title, artist)) continue
+                    if (isDisallowedUnofficialVersion("$title $artist", seedTrack.title, seedTrack.artist)) continue
 
                     val thumbs = renderer["thumbnail"].asObj()?.get("thumbnails").asArr()
                     val rawCover = thumbs?.lastOrNull()?.asObj()?.get("url").asStr().forceHttps()
@@ -514,8 +514,8 @@ class MusicCatalogApi {
                     if (vid == seedVideoId) continue
                     val meta = parseInnerTubeRendererMeta(renderer, vid) ?: continue
                     if (meta.durationMs in 1L..60_000L || meta.durationMs > 900_000L) continue
-                    if (isNonMusicCategory(null, seedTrack.artist, meta.title, meta.artist)) continue
-                    if (isDisallowedUnofficialVersion("${meta.title} ${meta.artist}", meta.title, meta.artist)) continue
+                    if (isNonMusicCategory(null, "${seedTrack.title} ${seedTrack.artist}", meta.title, meta.artist)) continue
+                    if (isDisallowedUnofficialVersion("${meta.title} ${meta.artist}", seedTrack.title, seedTrack.artist)) continue
                     val thumb = extractInnerTubeThumbnail(renderer) ?: "https://i.ytimg.com/vi/$vid/hqdefault.jpg"
                     val palette = paletteForIndex(idx + meta.title.length)
                     parsed += Track(
@@ -1785,8 +1785,16 @@ class MusicCatalogApi {
         if ((t.contains("#shorts") || t.contains("youtube shorts")) && !q.contains("shorts")) {
             return true
         }
+        val badPhraseHits = listOf(
+            "ai cover", "ai voice", "sped up", "sped-up", "slowed + reverb",
+            "slowed reverb", "minus one", "no vocal", "without vocal",
+            "lagu anak", "anak-anak", "nursery rhyme", "cocomelon", "baby shark", "8d audio"
+        )
+        if (badPhraseHits.any { phrase -> t.contains(phrase) && !q.contains(phrase) }) {
+            return true
+        }
         val badPattern = Regex(
-            "\\b(shorts|karaoke|instrumental|no vocal|without vocal|minus one|cover|acoustic|remix|dj|koplo|sped up|slowed|reverb|8d|nightcore|live)\\b",
+            "\\b(shorts|karaoke|instrumental|cover|acoustic|remix|dj|koplo|slowed|reverb|8d|nightcore|live|kids|children)\\b",
             RegexOption.IGNORE_CASE
         )
         return badPattern.findAll(t).any { m ->
@@ -2680,9 +2688,16 @@ class MusicCatalogApi {
         } else trimmed
     }
 
+    fun isCleanMusicTrack(track: Track, queryHint: String = ""): Boolean {
+        if (track.durationMs in 1L..45_000L || track.durationMs > 900_000L) return false
+        if (isNonMusicCategory(track.genre, queryHint, track.title, track.artist)) return false
+        if (isDisallowedUnofficialVersion("${track.title} ${track.artist} ${track.album}", queryHint, "")) return false
+        return true
+    }
+
     /**
      * Filters out non-music audio categories (podcasts, audiobooks, spoken word, ringtones, ASMR,
-     * sleep noise, comedy sketches) and spam remixes unless explicitly queried.
+     * kids songs, sleep noise, comedy sketches) and spam remixes/AI covers unless explicitly queried.
      */
     private fun isNonMusicCategory(
         genre: String?,
@@ -2691,20 +2706,24 @@ class MusicCatalogApi {
         artist: String
     ): Boolean {
         val g = genre?.lowercase().orEmpty()
+        val q = userQuery.lowercase()
         val nonMusicGenres = listOf(
             "podcast", "audiobook", "spoken word", "comedy", "news",
-            "education", "religion", "sports", "audiobooks", "sound effects", "ringtone"
+            "education", "religion", "sports", "audiobooks", "sound effects",
+            "ringtone", "children's music", "children", "kids"
         )
-        if (nonMusicGenres.any { g.contains(it) }) return true
+        if (nonMusicGenres.any { g.contains(it) && !q.contains(it) }) return true
 
         val hay = "$title $artist".lowercase()
-        val q = userQuery.lowercase()
         val excludedTerms = listOf(
             "podcast", "audiobook", "episode", "ep.", "asmr", "white noise",
             "brown noise", "rain sounds", "guided meditation", "ringtone",
             "koplo", "dangdut", "campursari", "jaranan", "remix", "rimek",
             "jedag", "jedug", "full bass", "breakbeat", "karaoke", "minus one",
-            "sped up", "slowed", "reverb", "8d audio", "nightcore", "organ tunggal"
+            "sped up", "sped-up", "slowed", "reverb", "8d audio", "nightcore", "organ tunggal",
+            "ai cover", "ai voice", "lagu anak", "anak-anak", "nursery rhyme",
+            "cocomelon", "baby shark", "pinkfong", "super simple songs", "little baby bum",
+            "dongeng", "lullaby baby", "tribute to"
         )
         return excludedTerms.any { kw -> hay.contains(kw) && !q.contains(kw) }
     }

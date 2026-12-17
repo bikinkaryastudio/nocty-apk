@@ -26,7 +26,9 @@ data class EncryptedServiceSessionPayload(
     val playlists: List<ServicePlaylist> = emptyList(),
     val refreshToken: String? = null,
     val expiresAtMs: Long = 0L,
-    val authMode: String = "web_session"
+    val authMode: String = "web_session",
+    val avatarUrl: String? = null,
+    val targetUrl: String? = null
 )
 
 /**
@@ -53,7 +55,9 @@ class NoctyEncryptedSessionStore(context: Context) {
         playlists: List<ServicePlaylist>,
         refreshToken: String? = null,
         expiresAtMs: Long = 0L,
-        authMode: String = "web_session"
+        authMode: String = "web_session",
+        avatarUrl: String? = null,
+        targetUrl: String? = null
     ) {
         val payload = EncryptedServiceSessionPayload(
             serviceCode = service.code,
@@ -63,7 +67,9 @@ class NoctyEncryptedSessionStore(context: Context) {
             playlists = playlists,
             refreshToken = refreshToken,
             expiresAtMs = expiresAtMs,
-            authMode = authMode
+            authMode = authMode,
+            avatarUrl = avatarUrl?.takeIf { it.isNotBlank() },
+            targetUrl = targetUrl?.takeIf { it.isNotBlank() }
         )
         val encoded = json.encodeToString(payload)
         val encrypted = encryptString(encoded)
@@ -79,7 +85,9 @@ class NoctyEncryptedSessionStore(context: Context) {
             playlists = playlists,
             refreshToken = existing.refreshToken,
             expiresAtMs = existing.expiresAtMs,
-            authMode = existing.authMode
+            authMode = existing.authMode,
+            avatarUrl = existing.avatarUrl,
+            targetUrl = existing.targetUrl
         )
     }
 
@@ -97,7 +105,9 @@ class NoctyEncryptedSessionStore(context: Context) {
             playlists = existing.playlists,
             refreshToken = refreshToken ?: existing.refreshToken,
             expiresAtMs = expiresAtMs,
-            authMode = existing.authMode
+            authMode = existing.authMode,
+            avatarUrl = existing.avatarUrl,
+            targetUrl = existing.targetUrl
         )
     }
 
@@ -109,7 +119,9 @@ class NoctyEncryptedSessionStore(context: Context) {
             isConnected = true,
             accountLabel = payload.accountLabel,
             lastSyncedAtMs = payload.connectedAtMs,
-            playlists = payload.playlists
+            playlists = payload.playlists,
+            avatarUrl = payload.avatarUrl,
+            targetUrl = payload.targetUrl
         )
     }
 
@@ -124,6 +136,12 @@ class NoctyEncryptedSessionStore(context: Context) {
 
     fun loadAuthMode(service: ConnectedMusicService): String =
         loadRawPayload(service)?.authMode ?: "web_session"
+
+    fun loadAvatarUrl(service: ConnectedMusicService): String? =
+        loadRawPayload(service)?.avatarUrl
+
+    fun loadTargetUrl(service: ConnectedMusicService): String? =
+        loadRawPayload(service)?.targetUrl
 
     fun clearSession(service: ConnectedMusicService) {
         prefs.edit().remove(keyFor(service)).apply()

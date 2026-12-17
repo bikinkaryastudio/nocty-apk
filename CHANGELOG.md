@@ -2,6 +2,13 @@
 
 Semua pembaruan resmi aplikasi **NOCTY** dicatat di sini. Saat nomor `versionName` di `app/build.gradle.kts` dinaikkan dan di-push ke branch `main`, GitHub Actions akan otomatis merilis APK baru beserta catatan rilis versi terkait.
 
+## [1.5.1] - 2026-12-16
+### Yang Baru
+- **Modal Progres Unduhan In-App (Dark Liquid Glass):** Dialog modal kaca gelap modern saat mengunduh pembaruan dengan bilah progres halus real-time, format ukuran lokal Indonesia (mis. `8,3 dari 62,4 MB`), dan tombol **Batal** yang langsung menghentikan proses serta membersihkan file sementara.
+- **Streaming APK Langsung & Pemasangan FileProvider:** Unduhan OkHttp dengan progres akurat sejak paket pertama, sinkronisasi notifikasi status bar, serta peluncuran pemasang APK otomatis via `FileProvider` dengan penanganan izin sumber tidak dikenal.
+- **Spotify Unlimited Sync & YouTube Music OAuth:** Sinkronisasi profil/playlist Spotify publik tanpa batas akun dan koneksi YouTube Music melalui Google OAuth (`youtube.readonly`) + YouTube Data API v3.
+- **Social & Radio Polish:** Tata letak *Social* tanpa duplikasi tombol DM, empty state bersih berbasis data nyata, filter radio lebih akurat, dan penyesuaian inset *System Dynamic Island*.
+
 ## [1.5.0] - 2026-12-12
 ### Yang Baru
 - **In-App Auto-Updater & Pemasangan Langsung:** Cek pembaruan otomatis dari GitHub Releases, pop-up iOS Liquid Glass interaktif, unduhan latar belakang dengan progres real-time (0%–100%), serta pemasangan APK langsung di dalam aplikasi tanpa uninstall versi lama.

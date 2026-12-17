@@ -72,6 +72,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
 import com.example.data.local.LocalAudioScanner
+import com.example.data.model.DynamicIslandMaterial
+import com.example.data.model.DynamicIslandModel
 import com.example.data.model.LockScreenStyle
 import com.example.data.model.NoctySettingsState
 import com.example.data.model.Track
@@ -91,6 +93,7 @@ import com.example.ui.components.IosInsetGroupedNavRow
 import com.example.ui.components.IosInsetGroupedToggleRow
 import com.example.ui.components.IosSectionHeader
 import com.example.ui.components.NoctyWaveLogo
+import com.example.ui.components.formatApkDownloadSizeText
 import com.example.ui.theme.NoctyPalette
 import com.example.ui.theme.NoctyTheme
 import kotlin.math.roundToInt
@@ -158,6 +161,192 @@ internal fun DynamicIslandLockSubPage(
                         showDivider = false,
                         testTag = "settings_test_island_morph_btn"
                     )
+                }
+            }
+        }
+
+        item {
+            val overlayGranted = PermissionCheckerHelper.isOverlayPermissionGranted(context)
+            IosSectionHeader(if (isIndo) "System Dynamic Island (Overlay)" else "System Dynamic Island (Overlay)")
+            IosInsetGroupedContainer {
+                IosInsetGroupedToggleRow(
+                    icon = Icons.Outlined.NotificationsActive,
+                    title = if (isIndo) "Dynamic Island Sistem" else "System Dynamic Island",
+                    checked = settings.floatingDynamicIslandEnabled && overlayGranted,
+                    badgeText = if (overlayGranted) strings.permStatusAllowedBadge else strings.permStatusNeededBadge,
+                    badgeGranted = overlayGranted,
+                    onCheckedChange = { checked ->
+                        if (checked && !overlayGranted) {
+                            onUpdateSettings {
+                                it.copy(
+                                    floatingDynamicIslandEnabled = true,
+                                    hasUserSetDynamicIsland = true
+                                )
+                            }
+                            PermissionCheckerHelper.openOverlayPermissionSettings(context)
+                        } else {
+                            onUpdateSettings {
+                                it.copy(
+                                    floatingDynamicIslandEnabled = checked,
+                                    hasUserSetDynamicIsland = true
+                                )
+                            }
+                        }
+                    },
+                    showDivider = true,
+                    testTag = "settings_toggle_floating_island"
+                )
+                IosInsetGroupedNavRow(
+                    icon = Icons.Outlined.PhonelinkLock,
+                    title = if (isIndo) "Izin Tampil di Atas Aplikasi" else "Display Over Other Apps",
+                    valueText = if (overlayGranted) {
+                        if (isIndo) "Aktif" else "Granted"
+                    } else {
+                        if (isIndo) "Izinkan" else "Grant"
+                    },
+                    onClick = { PermissionCheckerHelper.openOverlayPermissionSettings(context) },
+                    showDivider = true,
+                    testTag = "settings_overlay_permission_btn"
+                )
+
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = if (isIndo) "Gaya & Material Kapsul" else "Capsule Style & Material",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.textSecondary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(
+                            DynamicIslandMaterial.LIQUID_GLASS_BLUR to if (isIndo) "Liquid Glass" else "Liquid Glass",
+                            DynamicIslandMaterial.OLED_BLACK to "OLED Black"
+                        ).forEach { (mat, label) ->
+                            val selected = settings.dynamicIslandMaterial == mat
+                            Surface(
+                                shape = CircleShape,
+                                color = if (selected) NoctyPalette.CyanPrism.copy(alpha = 0.22f) else colors.pillBackground,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (selected) NoctyPalette.CyanPrism else colors.glassBorderMid
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        onUpdateSettings { it.copy(dynamicIslandMaterial = mat) }
+                                    }
+                                    .testTag("settings_island_material_${mat.code}")
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(vertical = 12.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (selected) NoctyPalette.CyanPrism else colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(
+                            DynamicIslandModel.CAPSULE to "Capsule",
+                            DynamicIslandModel.MINI_LYRICS to if (isIndo) "Mini Lirik" else "Lyrics",
+                            DynamicIslandModel.COMPACT_MINIMAL to if (isIndo) "Minimal" else "Minimal"
+                        ).forEach { (model, label) ->
+                            val selected = settings.dynamicIslandModel == model
+                            Surface(
+                                shape = CircleShape,
+                                color = if (selected) Color.White.copy(alpha = 0.16f) else colors.pillBackground,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (selected) Color.White.copy(alpha = 0.55f) else colors.glassBorderMid
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        onUpdateSettings { it.copy(dynamicIslandModel = model) }
+                                    }
+                                    .testTag("settings_island_model_${model.code}")
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(vertical = 12.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (selected) colors.textPrimary else colors.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = if (isIndo) {
+                                "Posisi Horizontal (${settings.dynamicIslandOffsetX}dp)"
+                            } else {
+                                "Horizontal Offset (${settings.dynamicIslandOffsetX}dp)"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.textSecondary
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    onUpdateSettings {
+                                        it.copy(dynamicIslandOffsetX = (it.dynamicIslandOffsetX - 8).coerceIn(-64, 64))
+                                    }
+                                },
+                                shape = CircleShape,
+                                modifier = Modifier.testTag("settings_island_offset_left")
+                            ) {
+                                Text("-8")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    onUpdateSettings { it.copy(dynamicIslandOffsetX = 0) }
+                                },
+                                shape = CircleShape,
+                                modifier = Modifier.testTag("settings_island_offset_reset")
+                            ) {
+                                Text("0")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    onUpdateSettings {
+                                        it.copy(dynamicIslandOffsetX = (it.dynamicIslandOffsetX + 8).coerceIn(-64, 64))
+                                    }
+                                },
+                                shape = CircleShape,
+                                modifier = Modifier.testTag("settings_island_offset_right")
+                            ) {
+                                Text("+8")
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -613,12 +802,16 @@ internal fun StorageAndUpdatesSubPage(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = if (isIndo) "Mengunduh NOCTY v${apkInstallState.targetVersion}..." else "Downloading NOCTY v${apkInstallState.targetVersion}...",
+                                    text = if (isIndo) "Mengunduh pembaruan..." else "Downloading update...",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = colors.textSecondary
                                 )
                                 Text(
-                                    text = "${apkInstallState.progressPercent}%",
+                                    text = formatApkDownloadSizeText(
+                                        downloadedBytes = apkInstallState.downloadedBytes,
+                                        totalBytes = apkInstallState.totalBytes,
+                                        isIndonesian = isIndo
+                                    ),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = NoctyPalette.CyanPrism
                                 )

@@ -166,20 +166,48 @@ private fun ServiceMiniGlassCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Image(
-                    painter = painterResource(
-                        id = if (service == ConnectedMusicService.SPOTIFY) {
-                            R.drawable.ic_spotify_squircle
-                        } else {
-                            R.drawable.ic_yt_music_squircle
-                        }
-                    ),
-                    contentDescription = service.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(percent = 24))
-                )
+                Box(modifier = Modifier.size(42.dp)) {
+                    if (state.isConnected && !state.avatarUrl.isNullOrBlank()) {
+                        coil3.compose.AsyncImage(
+                            model = state.avatarUrl,
+                            contentDescription = state.accountLabel.ifBlank { service.title },
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(percent = 24))
+                        )
+                        Image(
+                            painter = painterResource(
+                                id = if (service == ConnectedMusicService.SPOTIFY) {
+                                    R.drawable.ic_spotify_squircle
+                                } else {
+                                    R.drawable.ic_yt_music_squircle
+                                }
+                            ),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(18.dp)
+                                .align(Alignment.BottomEnd)
+                                .clip(RoundedCornerShape(percent = 28))
+                        )
+                    } else {
+                        Image(
+                            painter = painterResource(
+                                id = if (service == ConnectedMusicService.SPOTIFY) {
+                                    R.drawable.ic_spotify_squircle
+                                } else {
+                                    R.drawable.ic_yt_music_squircle
+                                }
+                            ),
+                            contentDescription = service.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(percent = 24))
+                        )
+                    }
+                }
                 if (state.isConnected) {
                     Icon(
                         imageVector = Icons.Rounded.CheckCircle,
@@ -250,31 +278,24 @@ fun createGoogleAccountPickerIntent(): Intent =
         null
     )
 
+fun openSpotifyAppToCopyLink(context: Context) {
+    val launchIntent = runCatching {
+        context.packageManager.getLaunchIntentForPackage(SpotifyImportManager.SPOTIFY_PACKAGE_NAME)
+            ?.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+    }.getOrNull()
+    if (launchIntent != null) {
+        val opened = runCatching { context.startActivity(launchIntent) }.isSuccess
+        if (opened) return
+    }
+    launchCustomTabUri(context, Uri.parse("https://open.spotify.com/"))
+}
+
 fun launchSpotifyAuthFlow(
     context: Context,
     onShowInstantLinkSyncGuide: () -> Unit
 ) {
-    val manager = SpotifyImportManager()
-    if (!manager.isOAuthPkceConfigured()) {
-        onShowInstantLinkSyncGuide()
-        return
-    }
-    val authUri = manager.buildAuthorizationUri(context)
-    // If native Spotify app is installed and accepts the authorize intent directly, let it handle 1-tap approval
-    if (SpotifyImportManager.isSpotifyAppInstalled(context)) {
-        val nativeSpotifyIntent = Intent(Intent.ACTION_VIEW, authUri).apply {
-            setPackage(SpotifyImportManager.SPOTIFY_PACKAGE_NAME)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        val canHandleDirectly = runCatching {
-            context.packageManager.queryIntentActivities(nativeSpotifyIntent, 0).isNotEmpty()
-        }.getOrDefault(false)
-        if (canHandleDirectly) {
-            val launched = runCatching { context.startActivity(nativeSpotifyIntent) }.isSuccess
-            if (launched) return
-        }
-    }
-    launchCustomTabUri(context, authUri)
+    // Spotify Unlimited Sync is open to all public users without the 25-user Dev Mode OAuth limit.
+    onShowInstantLinkSyncGuide()
 }
 
 fun launchYtMusicCustomTab(context: Context, chosenEmail: String? = null) {
@@ -297,14 +318,14 @@ fun launchServiceAuthFlow(
     onShowSpotifyInstantSyncGuide: () -> Unit = {}
 ) {
     when (service) {
-        ConnectedMusicService.SPOTIFY -> launchSpotifyAuthFlow(context, onShowSpotifyInstantSyncGuide)
+        ConnectedMusicService.SPOTIFY -> onShowSpotifyInstantSyncGuide()
         ConnectedMusicService.YOUTUBE_MUSIC -> onRequestGoogleAccountPicker()
     }
 }
 
 fun launchServiceCustomTab(context: Context, service: ConnectedMusicService) {
     when (service) {
-        ConnectedMusicService.SPOTIFY -> launchSpotifyAuthFlow(context) {}
+        ConnectedMusicService.SPOTIFY -> openSpotifyAppToCopyLink(context)
         ConnectedMusicService.YOUTUBE_MUSIC -> launchYtMusicCustomTab(context, null)
     }
 }
@@ -341,7 +362,8 @@ fun ServiceManageDialog(
     isHardwareVaultReady: Boolean,
     onOpenPlaylists: () -> Unit,
     onDisconnect: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onResync: () -> Unit = {}
 ) {
     val isIndo = LocalNoctyStrings.current.language == NoctyLanguage.INDONESIAN
     Dialog(onDismissRequest = onDismiss) {
@@ -359,12 +381,27 @@ fun ServiceManageDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = state.service.title,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (!state.avatarUrl.isNullOrBlank()) {
+                            coil3.compose.AsyncImage(
+                                model = state.avatarUrl,
+                                contentDescription = state.accountLabel,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                            )
+                        }
+                        Text(
+                            text = state.service.title,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                    }
                     IconButton(onClick = onDismiss) {
                         Icon(Icons.Rounded.Close, contentDescription = "Close", tint = Color.White)
                     }
@@ -410,6 +447,23 @@ fun ServiceManageDialog(
 
                 OutlinedButton(
                     onClick = {
+                        onResync()
+                        onDismiss()
+                    },
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, Color(0xFF40C8FF).copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("service_manage_resync_btn")
+                ) {
+                    Text(
+                        text = if (isIndo) "Sinkronkan Sekarang" else "Resync Now",
+                        color = Color(0xFF40C8FF)
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = {
                         onDisconnect()
                         onDismiss()
                     },
@@ -442,14 +496,17 @@ fun ServiceImportBottomSheet(
     onClearProgress: () -> Unit,
     onDismiss: () -> Unit,
     onImportBackupJson: (String) -> Unit = {},
-    instantLinkGuideActive: Boolean = false
+    instantLinkGuideActive: Boolean = false,
+    onResyncService: (ConnectedMusicService) -> Unit = {}
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val colors = NoctyTheme.colors
     val isIndo = LocalNoctyStrings.current.language == NoctyLanguage.INDONESIAN
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val clipboard = LocalClipboardManager.current
-    var linkDraft by remember { mutableStateOf("") }
+    var linkDraft by remember(serviceConnection?.targetUrl) {
+        mutableStateOf(serviceConnection?.targetUrl.orEmpty())
+    }
     val jsonBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -539,41 +596,93 @@ fun ServiceImportBottomSheet(
                 }
             }
 
-            if (instantLinkGuideActive || (initialService == ConnectedMusicService.SPOTIFY && !SpotifyImportManager().isOAuthPkceConfigured())) {
+            if (serviceConnection != null && serviceConnection.isConnected) {
                 LiquidGlassSurface(
-                    shape = RoundedCornerShape(16.dp),
-                    accentBorderColor = Color(0xFF1DB954).copy(alpha = 0.55f),
+                    shape = RoundedCornerShape(18.dp),
+                    accentBorderColor = (if (serviceConnection.service == ConnectedMusicService.SPOTIFY) Color(0xFF1DB954) else Color(0xFFFF3B5C)).copy(alpha = 0.55f),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("spotify_instant_link_guide_card")
+                        .testTag("service_connected_profile_banner")
                 ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(
-                            text = if (isIndo) "Mode Sinkronisasi Link Instan Aktif" else "Instant Link Sync Mode Active",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFF1DB954)
-                        )
-                        Text(
-                            text = if (isIndo) {
-                                "SPOTIFY_CLIENT_ID belum disetel untuk OAuth 1-ketukan. Tempel Link Profil (open.spotify.com/user/...) atau Link Playlist (open.spotify.com/playlist/...) di bawah untuk langsung menyinkronkan semua playlist publik & 100+ lagu!"
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            if (!serviceConnection.avatarUrl.isNullOrBlank()) {
+                                coil3.compose.AsyncImage(
+                                    model = serviceConnection.avatarUrl,
+                                    contentDescription = serviceConnection.accountLabel,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                )
                             } else {
-                                "SPOTIFY_CLIENT_ID is not set for 1-tap OAuth. Paste your Profile Link (open.spotify.com/user/...) or Playlist Link below to sync all public playlists & 100+ tracks immediately!"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White.copy(alpha = 0.82f)
-                        )
+                                Image(
+                                    painter = painterResource(
+                                        id = if (serviceConnection.service == ConnectedMusicService.SPOTIFY) {
+                                            R.drawable.ic_spotify_squircle
+                                        } else {
+                                            R.drawable.ic_yt_music_squircle
+                                        }
+                                    ),
+                                    contentDescription = serviceConnection.service.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(RoundedCornerShape(percent = 24))
+                                )
+                            }
+                            Column {
+                                Text(
+                                    text = serviceConnection.accountLabel.ifBlank { serviceConnection.service.title },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (isIndo) {
+                                        "${serviceConnection.playlists.size} playlist tersinkron"
+                                    } else {
+                                        "${serviceConnection.playlists.size} synced playlists"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFF34C759)
+                                )
+                            }
+                        }
+                        TextButton(
+                            onClick = { onResyncService(serviceConnection.service) },
+                            modifier = Modifier.testTag("service_sheet_resync_btn")
+                        ) {
+                            Text(
+                                text = if (isIndo) "Sinkronkan" else "Resync",
+                                color = Color(0xFF40C8FF),
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                 }
             }
 
-            // Jalur Utama: Sinkronisasi Link Instan (Profil & Playlist 100+ Lagu tanpa Login)
+            // Spotify Unlimited Sync / Playlist Link Sync Card
             LiquidGlassSurface(
                 shape = RoundedCornerShape(20.dp),
-                accentBorderColor = Color(0xFF40C8FF).copy(alpha = 0.45f),
+                accentBorderColor = if (initialService == ConnectedMusicService.SPOTIFY) {
+                    Color(0xFF1DB954).copy(alpha = 0.55f)
+                } else {
+                    Color(0xFF40C8FF).copy(alpha = 0.45f)
+                },
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -609,7 +718,11 @@ fun ServiceImportBottomSheet(
                                 Icon(Icons.Rounded.Link, contentDescription = null, tint = Color(0xFF40C8FF), modifier = Modifier.size(18.dp))
                             }
                             Text(
-                                text = if (isIndo) "Sinkronisasi Link Instan (Tanpa Login)" else "Instant Link Sync (No Login)",
+                                text = if (initialService == ConnectedMusicService.SPOTIFY) {
+                                    if (isIndo) "Spotify Unlimited Sync" else "Spotify Unlimited Sync"
+                                } else {
+                                    if (isIndo) "Sinkronisasi Link Playlist" else "Sync Playlist Link"
+                                },
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = Color.White
@@ -620,13 +733,20 @@ fun ServiceImportBottomSheet(
                                 val clipText = clipboard.getText()?.text?.trim().orEmpty()
                                 if (clipText.isNotBlank()) {
                                     linkDraft = clipText
+                                } else {
+                                    Toast.makeText(
+                                        context,
+                                        if (isIndo) "Clipboard kosong" else "Clipboard is empty",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
                                 }
-                            }
+                            },
+                            modifier = Modifier.testTag("spotify_paste_clipboard_btn")
                         ) {
                             Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(15.dp), tint = Color(0xFF40C8FF))
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = if (isIndo) "Tempel" else "Paste",
+                                text = if (isIndo) "Tempel dari Clipboard" else "Paste Clipboard",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = Color(0xFF40C8FF)
                             )
@@ -634,21 +754,53 @@ fun ServiceImportBottomSheet(
                     }
 
                     Text(
-                        text = if (isIndo) {
-                            "Tempel link Profil Spotify (open.spotify.com/user/...), Playlist Spotify (open.spotify.com/playlist/...), atau Playlist YouTube Music (music.youtube.com/playlist?list=...) untuk menarik 100+ lagu otomatis."
+                        text = if (initialService == ConnectedMusicService.SPOTIFY) {
+                            if (isIndo) {
+                                "Terbuka untuk semua pengguna tanpa batas kuota! Tempel Link Profil Spotify (open.spotify.com/user/...) atau Link Playlist (open.spotify.com/playlist/...) kamu."
+                            } else {
+                                "Open to everyone without account quotas! Paste your Spotify Profile Link (open.spotify.com/user/...) or Playlist Link."
+                            }
                         } else {
-                            "Paste a Spotify Profile (open.spotify.com/user/...), Spotify Playlist, or YouTube Music Playlist link (music.youtube.com/playlist?list=...) to sync 100+ tracks automatically."
+                            if (isIndo) {
+                                "Tempel link Profil/Playlist Spotify atau Playlist YouTube Music (music.youtube.com/playlist?list=...) untuk menarik playlist secara otomatis."
+                            } else {
+                                "Paste a Spotify Profile/Playlist or YouTube Music Playlist link (music.youtube.com/playlist?list=...) to sync playlists automatically."
+                            }
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary
                     )
+
+                    if (initialService == ConnectedMusicService.SPOTIFY || detectedService == ConnectedMusicService.SPOTIFY) {
+                        OutlinedButton(
+                            onClick = { openSpotifyAppToCopyLink(context) },
+                            shape = CircleShape,
+                            border = BorderStroke(1.dp, Color(0xFF1DB954).copy(alpha = 0.5f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("open_spotify_copy_profile_btn")
+                        ) {
+                            Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color(0xFF1DB954))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (isIndo) "Buka Spotify untuk Salin Link Profil" else "Open Spotify to Copy Profile Link",
+                                color = Color(0xFF1DB954),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
 
                     OutlinedTextField(
                         value = linkDraft,
                         onValueChange = { linkDraft = it },
                         placeholder = {
                             Text(
-                                "open.spotify.com/user/... atau playlist/... atau music.youtube.com/playlist?list=...",
+                                if (initialService == ConnectedMusicService.SPOTIFY) {
+                                    "https://open.spotify.com/user/... atau /playlist/..."
+                                } else {
+                                    "open.spotify.com/user/... atau music.youtube.com/playlist?list=..."
+                                },
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -662,13 +814,20 @@ fun ServiceImportBottomSheet(
                         onClick = { onSubmitPlaylistLink(linkDraft.trim()) },
                         enabled = linkDraft.isNotBlank() && !importProgress.isImporting,
                         shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF40C8FF), contentColor = Color(0xFF0A0D14)),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (initialService == ConnectedMusicService.SPOTIFY) Color(0xFF1DB954) else Color(0xFF40C8FF),
+                            contentColor = Color(0xFF0A0D14)
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("playlist_link_import_submit")
                     ) {
                         Text(
-                            text = if (isIndo) "Sinkronkan Link (100+ Lagu)" else "Sync Link (100+ Tracks)",
+                            text = if (initialService == ConnectedMusicService.SPOTIFY) {
+                                if (isIndo) "Sinkronkan Profil / Playlist Spotify" else "Sync Spotify Profile / Playlist"
+                            } else {
+                                if (isIndo) "Sinkronkan Link Playlist" else "Sync Playlist Link"
+                            },
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -833,55 +992,46 @@ fun ServiceImportBottomSheet(
                 }
             }
 
-            // Secondary Direct App / Chrome Custom Tabs / Google Account Picker Shortcut
             if (initialService != null) {
                 if (serviceConnection == null || !serviceConnection.isConnected) {
-                    LiquidGlassSurface(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = when (initialService) {
-                                    ConnectedMusicService.SPOTIFY -> if (isIndo) {
-                                        "Terhubung 1 ketukan via aplikasi Spotify atau Chrome Custom Tabs tanpa mengetik ulang sandi."
-                                    } else {
-                                        "1-tap connect via Spotify app or Chrome Custom Tabs without re-entering credentials."
-                                    }
-                                    ConnectedMusicService.YOUTUBE_MUSIC -> if (isIndo) {
-                                        "Pilih akun Google bawaan HP dalam 1 ketukan, lalu sinkronkan YouTube Music melalui Chrome Custom Tabs."
-                                    } else {
-                                        "Choose your device's Google account in 1 tap, then sync YouTube Music via Chrome Custom Tabs."
-                                    }
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.textSecondary
-                            )
-                            OutlinedButton(
-                                onClick = { onRequestLogin(initialService) },
-                                shape = CircleShape,
-                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("service_open_custom_tab_btn")
+                    if (initialService == ConnectedMusicService.YOUTUBE_MUSIC) {
+                        LiquidGlassSurface(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color.White)
-                                Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = when (initialService) {
-                                        ConnectedMusicService.SPOTIFY -> if (isIndo) "Hubungkan Spotify (1 Ketukan)" else "Connect Spotify (1-Tap)"
-                                        ConnectedMusicService.YOUTUBE_MUSIC -> if (isIndo) "Pilih Akun Google & Sinkronkan" else "Pick Google Account & Sync"
+                                    text = if (isIndo) {
+                                        "Hubungkan akun Google dengan izin youtube.readonly untuk mengimpor seluruh playlist YouTube Music pribadi dan publik secara langsung."
+                                    } else {
+                                        "Connect your Google account with youtube.readonly scope to import your personal and public YouTube Music playlists directly."
                                     },
-                                    color = Color.White
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary
                                 )
+                                OutlinedButton(
+                                    onClick = { onRequestLogin(ConnectedMusicService.YOUTUBE_MUSIC) },
+                                    shape = CircleShape,
+                                    border = BorderStroke(1.dp, Color(0xFFFF3B5C).copy(alpha = 0.55f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("service_open_custom_tab_btn")
+                                ) {
+                                    Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color(0xFFFF3B5C))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (isIndo) "Hubungkan YouTube Music (Google OAuth)" else "Connect YouTube Music (Google OAuth)",
+                                        color = Color.White
+                                    )
+                                }
                             }
                         }
                     }
-                } else {
+                } else if (serviceConnection.playlists.isNotEmpty()) {
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(240.dp),
+                            .height(210.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         items(serviceConnection.playlists, key = { it.id }) { pl ->

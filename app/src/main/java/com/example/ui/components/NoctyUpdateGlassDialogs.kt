@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -56,10 +57,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -72,6 +75,10 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.NoctyPalette
 import com.example.ui.theme.NoctyTheme
 import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.HazeStyle
+import dev.chrisbanes.haze.HazeTint
+import dev.chrisbanes.haze.hazeEffect
+import java.util.Locale
 
 /**
  * iOS Liquid Glass pop-up dialog announcing a new NOCTY release with spring entrance animation,
@@ -373,9 +380,205 @@ fun NoctyUnknownSourcesGuideDialog(
     }
 }
 
+@Composable
+fun NoctyUpdateDownloadProgressModal(
+    state: ApkInstallUiState,
+    isIndonesian: Boolean,
+    hazeState: HazeState?,
+    onCancel: () -> Unit
+) {
+    if (state.status != ApkInstallStatus.DOWNLOADING) return
+
+    val hasKnownTotal = state.totalBytes > 0L
+    val rawProgress = if (hasKnownTotal) {
+        (state.downloadedBytes.toFloat() / state.totalBytes.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val animatedProgress by animateFloatAsState(
+        targetValue = rawProgress,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "apkModalDownloadProgress"
+    )
+    val sizeText = remember(state.downloadedBytes, state.totalBytes, isIndonesian) {
+        formatApkDownloadSizeText(
+            downloadedBytes = state.downloadedBytes,
+            totalBytes = state.totalBytes,
+            isIndonesian = isIndonesian
+        )
+    }
+    val perfFlags = NoctyTheme.performanceFlags
+    val modalShape = RoundedCornerShape(24.dp)
+
+    Dialog(
+        onDismissRequest = {},
+        properties = DialogProperties(
+            dismissOnBackPress = false,
+            dismissOnClickOutside = false,
+            usePlatformDefaultWidth = false
+        )
+    ) {
+        val glassBackdropModifier = if (hazeState != null && perfFlags.hazeGlass) {
+            Modifier.hazeEffect(
+                state = hazeState,
+                style = HazeStyle(
+                    backgroundColor = Color(0xCC12141B),
+                    tint = HazeTint(Color(0xD914161D)),
+                    blurRadius = 28.dp,
+                    noiseFactor = 0.04f
+                )
+            )
+        } else {
+            Modifier.background(Color(0xED14161D))
+        }
+
+        Surface(
+            shape = modalShape,
+            color = Color.Transparent,
+            border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.18f)),
+            shadowElevation = 24.dp,
+            modifier = Modifier
+                .padding(horizontal = 32.dp)
+                .widthIn(min = 270.dp, max = 336.dp)
+                .fillMaxWidth()
+                .testTag("nocty_update_download_modal")
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(modalShape)
+                    .then(glassBackdropModifier)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = 0.10f),
+                                Color.White.copy(alpha = 0.02f),
+                                Color.Black.copy(alpha = 0.20f)
+                            )
+                        )
+                    ),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 22.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Text(
+                        text = if (isIndonesian) "Mengunduh pembaruan" else "Downloading update",
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = Color.White,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("update_download_modal_title")
+                    )
+
+                    if (hasKnownTotal) {
+                        LinearProgressIndicator(
+                            progress = { animatedProgress },
+                            color = Color.White,
+                            trackColor = Color.White.copy(alpha = 0.18f),
+                            strokeCap = StrokeCap.Round,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(CircleShape)
+                                .testTag("update_download_modal_progress")
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            color = Color.White,
+                            trackColor = Color.White.copy(alpha = 0.18f),
+                            strokeCap = StrokeCap.Round,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(CircleShape)
+                                .testTag("update_download_modal_progress")
+                        )
+                    }
+
+                    Text(
+                        text = sizeText,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = Color.White.copy(alpha = 0.78f),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("update_download_modal_size_text")
+                    )
+                }
+
+                HorizontalDivider(
+                    thickness = 0.8.dp,
+                    color = Color.White.copy(alpha = 0.14f)
+                )
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .clickable(onClick = onCancel)
+                        .testTag("update_download_cancel_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (isIndonesian) "Batal" else "Cancel",
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = Color.White,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+        }
+    }
+}
+
+internal fun formatApkDownloadSizeText(
+    downloadedBytes: Long,
+    totalBytes: Long,
+    isIndonesian: Boolean
+): String {
+    val idLocale = Locale.forLanguageTag("id-ID")
+    val mbDivisor = 1024.0 * 1024.0
+    val dlMb = (downloadedBytes.coerceAtLeast(0L).toDouble()) / mbDivisor
+    return if (totalBytes > 0L) {
+        val totalMb = totalBytes.toDouble() / mbDivisor
+        if (isIndonesian) {
+            String.format(idLocale, "%.1f dari %.1f MB", dlMb, totalMb)
+        } else {
+            String.format(Locale.US, "%.1f of %.1f MB", dlMb, totalMb)
+        }
+    } else if (downloadedBytes > 0L) {
+        if (isIndonesian) {
+            String.format(idLocale, "%.1f MB", dlMb)
+        } else {
+            String.format(Locale.US, "%.1f MB", dlMb)
+        }
+    } else {
+        if (isIndonesian) "Menghitung ukuran..." else "Calculating size..."
+    }
+}
+
 /**
- * Non-blocking thin Liquid Glass progress pill shown inside the app while the APK downloads
- * or waits for one-tap installation, letting the user keep listening to music smoothly.
+ * Non-blocking thin Liquid Glass banner shown after download completes (Ready to Install)
+ * or if a network failure occurred, while active downloads display [NoctyUpdateDownloadProgressModal].
  */
 @Composable
 fun NoctyUpdateDownloadProgressBanner(
@@ -386,8 +589,7 @@ fun NoctyUpdateDownloadProgressBanner(
     onCancelOrDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val visible = state.status == ApkInstallStatus.DOWNLOADING ||
-        state.status == ApkInstallStatus.READY_TO_INSTALL ||
+    val visible = state.status == ApkInstallStatus.READY_TO_INSTALL ||
         state.status == ApkInstallStatus.FAILED
     val colors = NoctyTheme.colors
     val animatedProgress by animateFloatAsState(

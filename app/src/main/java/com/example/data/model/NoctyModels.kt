@@ -339,7 +339,9 @@ data class ServiceConnectionState(
     val isConnected: Boolean = false,
     val accountLabel: String = "",
     val lastSyncedAtMs: Long = 0L,
-    val playlists: List<ServicePlaylist> = emptyList()
+    val playlists: List<ServicePlaylist> = emptyList(),
+    val avatarUrl: String? = null,
+    val targetUrl: String? = null
 )
 
 data class PlaylistImportProgress(

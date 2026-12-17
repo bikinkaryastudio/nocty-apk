@@ -10,6 +10,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.longOrNull
 import okhttp3.Request
 import okhttp3.ResponseBody
 import retrofit2.Response
@@ -27,6 +28,7 @@ data class AppUpdateInfo(
     val changelog: String,
     val downloadUrl: String,
     val apkUrl: String = "",
+    val apkSizeBytes: Long = 0L,
     val releasePageUrl: String = "https://github.com/bikinkaryastudio/nocty-apk/releases",
     val checkedAtMs: Long = System.currentTimeMillis()
 ) {
@@ -51,6 +53,7 @@ object NoctyUpdateChecker {
     private const val KEY_CACHED_VERSION_CODE = "cached_latest_version_code"
     private const val KEY_CACHED_CHANGELOG = "cached_changelog"
     private const val KEY_CACHED_APK_URL = "cached_apk_url"
+    private const val KEY_CACHED_APK_SIZE_BYTES = "cached_apk_size_bytes"
     private const val KEY_CACHED_PAGE_URL = "cached_page_url"
     private const val FALLBACK_MANIFEST_URL =
         "https://raw.githubusercontent.com/bikinkaryastudio/nocty-apk/main/version.json"
@@ -97,6 +100,7 @@ object NoctyUpdateChecker {
                 .putInt(KEY_CACHED_VERSION_CODE, info.remoteVersionCode)
                 .putString(KEY_CACHED_CHANGELOG, info.changelog)
                 .putString(KEY_CACHED_APK_URL, info.apkUrl)
+                .putLong(KEY_CACHED_APK_SIZE_BYTES, info.apkSizeBytes)
                 .putString(KEY_CACHED_PAGE_URL, info.releasePageUrl)
                 .apply()
         }
@@ -124,15 +128,18 @@ object NoctyUpdateChecker {
                     val assets = obj.arr("assets")
 
                     // Check if release attaches a version.json manifest for exact versionCode
-                    val versionManifestUrl = findAssetUrl(assets) { name ->
+                    val versionManifestUrl = findAssetInfo(assets) { name ->
                         name.equals("version.json", ignoreCase = true)
-                    }
+                    }?.first
                     val manifestInfo = versionManifestUrl?.let { fetchVersionManifest(it) }
 
+                    val apkAsset = findAssetInfo(assets) { name ->
+                        name.endsWith(".apk", ignoreCase = true)
+                    }
                     val directApkUrl = manifestInfo?.apkUrl?.takeIf { it.isNotBlank() }
-                        ?: findAssetUrl(assets) { name ->
-                            name.endsWith(".apk", ignoreCase = true)
-                        }.orEmpty()
+                        ?: apkAsset?.first.orEmpty()
+                    val directApkSizeBytes = (manifestInfo?.apkSizeBytes?.takeIf { it > 0L }
+                        ?: apkAsset?.second ?: 0L).coerceAtLeast(0L)
 
                     val finalVersion = manifestInfo?.versionName?.takeIf { it.isNotBlank() } ?: tag
                     val finalChangelog = manifestInfo?.changelog?.takeIf { it.isNotBlank() } ?: body
@@ -156,6 +163,7 @@ object NoctyUpdateChecker {
                         changelog = finalChangelog,
                         downloadUrl = directApkUrl.ifBlank { htmlUrl },
                         apkUrl = directApkUrl,
+                        apkSizeBytes = directApkSizeBytes,
                         releasePageUrl = htmlUrl
                     )
                 }
@@ -180,6 +188,7 @@ object NoctyUpdateChecker {
                     },
                     downloadUrl = fallbackManifest.apkUrl.ifBlank { DEFAULT_RELEASES_URL },
                     apkUrl = fallbackManifest.apkUrl,
+                    apkSizeBytes = fallbackManifest.apkSizeBytes,
                     releasePageUrl = DEFAULT_RELEASES_URL
                 )
             }
@@ -211,6 +220,7 @@ object NoctyUpdateChecker {
         val localCode = BuildConfig.VERSION_CODE
         val currentVersion = BuildConfig.VERSION_NAME.ifBlank { "1.0.0" }
         val apkUrl = prefs.getString(KEY_CACHED_APK_URL, "").orEmpty()
+        val apkSizeBytes = prefs.getLong(KEY_CACHED_APK_SIZE_BYTES, 0L).coerceAtLeast(0L)
         val pageUrl = prefs.getString(KEY_CACHED_PAGE_URL, DEFAULT_RELEASES_URL)
             .orEmpty()
             .ifBlank { DEFAULT_RELEASES_URL }
@@ -224,22 +234,24 @@ object NoctyUpdateChecker {
             changelog = prefs.getString(KEY_CACHED_CHANGELOG, "").orEmpty(),
             downloadUrl = apkUrl.ifBlank { pageUrl },
             apkUrl = apkUrl,
+            apkSizeBytes = apkSizeBytes,
             releasePageUrl = pageUrl,
             checkedAtMs = checkedAtMs
         )
     }
 
-    private fun findAssetUrl(
+    private fun findAssetInfo(
         assets: JsonArray?,
         namePredicate: (String) -> Boolean
-    ): String? {
+    ): Pair<String, Long>? {
         if (assets == null) return null
         for (el in assets) {
             val obj = runCatching { el.jsonObject }.getOrNull() ?: continue
             val name = obj.str("name").orEmpty()
             if (namePredicate(name)) {
                 val dl = obj.str("browser_download_url").orEmpty()
-                if (dl.isNotBlank()) return dl
+                val size = (obj["size"] as? JsonPrimitive)?.longOrNull?.coerceAtLeast(0L) ?: 0L
+                if (dl.isNotBlank()) return dl to size
             }
         }
         return null
@@ -249,7 +261,8 @@ object NoctyUpdateChecker {
         val versionCode: Int,
         val versionName: String,
         val changelog: String,
-        val apkUrl: String
+        val apkUrl: String,
+        val apkSizeBytes: Long = 0L
     )
 
     private fun fetchVersionManifest(url: String): VersionManifestDto? {
@@ -267,7 +280,8 @@ object NoctyUpdateChecker {
                     versionCode = obj.int("versionCode") ?: 0,
                     versionName = obj.str("versionName").orEmpty().removePrefix("v"),
                     changelog = obj.str("changelog").orEmpty(),
-                    apkUrl = obj.str("apkUrl").orEmpty()
+                    apkUrl = obj.str("apkUrl").orEmpty(),
+                    apkSizeBytes = (obj["apkSizeBytes"] as? JsonPrimitive)?.longOrNull?.coerceAtLeast(0L) ?: 0L
                 )
             }
         }.getOrNull()

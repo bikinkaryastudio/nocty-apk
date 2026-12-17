@@ -17,8 +17,8 @@ android {
     applicationId = "com.aistudio.nocty.xkqmvp"
     minSdk = 24
     targetSdk = 36
-    versionCode = 150
-    versionName = "1.5.0"
+    versionCode = 151
+    versionName = "1.5.1"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     resourceConfigurations += listOf("id", "en")
@@ -157,6 +157,7 @@ dependencies {
   implementation(libs.okhttp)
   // implementation(libs.play.services.location)
   implementation(libs.mlkit.subject.segmentation)
+  implementation(libs.play.services.auth)
   implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)

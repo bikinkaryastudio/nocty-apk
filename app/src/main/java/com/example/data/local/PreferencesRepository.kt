@@ -158,7 +158,7 @@ class PreferencesRepository(private val context: Context) {
             defaultPitchLock = prefs[Keys.DEFAULT_PITCH_LOCK] ?: true,
             backgroundKeepAlive = prefs[Keys.BACKGROUND_KEEP_ALIVE] ?: true,
             crittersAnimationEnabled = prefs[Keys.CRITTERS_ANIMATION_ENABLED] ?: true,
-            floatingDynamicIslandEnabled = false,
+            floatingDynamicIslandEnabled = prefs[Keys.DYNAMIC_ISLAND_OVERLAY] ?: false,
             hasUserSetDynamicIsland = userSetIsland,
             dynamicIslandModel = DynamicIslandModel.fromCode(prefs[Keys.DYNAMIC_ISLAND_MODEL]),
             dynamicIslandMaterial = DynamicIslandMaterial.fromCode(prefs[Keys.DYNAMIC_ISLAND_MATERIAL]),
@@ -266,11 +266,11 @@ class PreferencesRepository(private val context: Context) {
     val dmThreadsFlow: Flow<List<DmFriendThread>> = context.noctyDataStore.data.map { prefs ->
         val raw = prefs[Keys.DM_THREADS_JSON]
         if (raw.isNullOrBlank()) {
-            defaultDmThreads()
+            emptyList()
         } else {
             runCatching { json.decodeFromString<List<DmFriendThread>>(raw) }
-                .getOrDefault(defaultDmThreads())
-                .ifEmpty { defaultDmThreads() }
+                .getOrDefault(emptyList())
+                .filterNot { it.friendId in LEGACY_DEMO_DM_IDS }
         }
     }
 
@@ -340,7 +340,7 @@ class PreferencesRepository(private val context: Context) {
                 defaultPitchLock = prefs[Keys.DEFAULT_PITCH_LOCK] ?: true,
                 backgroundKeepAlive = prefs[Keys.BACKGROUND_KEEP_ALIVE] ?: true,
                 crittersAnimationEnabled = prefs[Keys.CRITTERS_ANIMATION_ENABLED] ?: true,
-                floatingDynamicIslandEnabled = false,
+                floatingDynamicIslandEnabled = prefs[Keys.DYNAMIC_ISLAND_OVERLAY] ?: false,
                 hasUserSetDynamicIsland = userSetIsland,
                 dynamicIslandModel = DynamicIslandModel.fromCode(prefs[Keys.DYNAMIC_ISLAND_MODEL]),
                 dynamicIslandMaterial = DynamicIslandMaterial.fromCode(prefs[Keys.DYNAMIC_ISLAND_MATERIAL]),
@@ -398,7 +398,7 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.DEFAULT_PITCH_LOCK] = updated.defaultPitchLock
             prefs[Keys.BACKGROUND_KEEP_ALIVE] = updated.backgroundKeepAlive
             prefs[Keys.CRITTERS_ANIMATION_ENABLED] = updated.crittersAnimationEnabled
-            prefs[Keys.DYNAMIC_ISLAND_OVERLAY] = false
+            prefs[Keys.DYNAMIC_ISLAND_OVERLAY] = updated.floatingDynamicIslandEnabled
             prefs[Keys.HAS_USER_SET_DYNAMIC_ISLAND] = updated.hasUserSetDynamicIsland
             prefs[Keys.DYNAMIC_ISLAND_MODEL] = updated.dynamicIslandModel.code
             prefs[Keys.DYNAMIC_ISLAND_MATERIAL] = updated.dynamicIslandMaterial.code
@@ -750,11 +750,11 @@ class PreferencesRepository(private val context: Context) {
         context.noctyDataStore.edit { prefs ->
             val raw = prefs[Keys.DM_THREADS_JSON]
             val current = if (raw.isNullOrBlank()) {
-                defaultDmThreads()
+                emptyList()
             } else {
                 runCatching { json.decodeFromString<List<DmFriendThread>>(raw) }
-                    .getOrDefault(defaultDmThreads())
-                    .ifEmpty { defaultDmThreads() }
+                    .getOrDefault(emptyList())
+                    .filterNot { it.friendId in LEGACY_DEMO_DM_IDS }
             }
             val targetThread = current.firstOrNull() ?: return@edit
             val snitchMsg = DmMessage(
@@ -778,98 +778,8 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
-    private fun defaultDmThreads(): List<DmFriendThread> {
-        val now = System.currentTimeMillis()
-        return listOf(
-            DmFriendThread(
-                friendId = "friend_nara",
-                friendName = "Nara Kirana",
-                friendHandle = "narakirana",
-                friendTierNumber = 6,
-                nowPlayingText = "Multo — Cup of Joe",
-                nowPlayingTrack = Track(
-                    id = "dm_track_multo",
-                    title = "Multo",
-                    artist = "Cup of Joe",
-                    album = "Silakbo"
-                ),
-                critterId = "deluxe_aether",
-                unreadCount = 1,
-                messages = listOf(
-                    DmMessage(
-                        id = "dm_1",
-                        senderIsMe = false,
-                        text = "Eh dengerin part bridge ini deh, bass-nya masuk alus banget di Automix NOCTY 🎧",
-                        timestampMs = now - 420_000L,
-                        attachedTrack = Track(
-                            id = "dm_track_multo",
-                            title = "Multo",
-                            artist = "Cup of Joe",
-                            album = "Silakbo"
-                        )
-                    ),
-                    DmMessage(
-                        id = "dm_2",
-                        senderIsMe = true,
-                        text = "Beneran!! Lirik-nya pas banget buat dengerin jam segini",
-                        timestampMs = now - 240_000L,
-                        reactionEmoji = "❤️"
-                    ),
-                    DmMessage(
-                        id = "dm_3",
-                        senderIsMe = false,
-                        text = "Yuk masuk Twin Lounge bareng kalau masih melek ✨",
-                        timestampMs = now - 90_000L
-                    )
-                )
-            ),
-            DmFriendThread(
-                friendId = "friend_kael",
-                friendName = "Kael Pratama",
-                friendHandle = "kael_sound",
-                friendTierNumber = 5,
-                nowPlayingText = "Satu Bulan — Bernadya",
-                nowPlayingTrack = Track(
-                    id = "dm_track_satubulan",
-                    title = "Satu Bulan",
-                    artist = "Bernadya",
-                    album = "Sialnya, Hidup Harus Tetap Berjalan"
-                ),
-                critterId = "critter_bunga",
-                messages = listOf(
-                    DmMessage(
-                        id = "dm_k1",
-                        senderIsMe = false,
-                        text = "Preset Equalizer Larut Malam + Echo Out bikin vokal Bernadya berasa live di hall.",
-                        timestampMs = now - 3_600_000L
-                    )
-                )
-            ),
-            DmFriendThread(
-                friendId = "friend_raka",
-                friendName = "Raka Mahendra",
-                friendHandle = "rakavinyl",
-                friendTierNumber = 3,
-                nowPlayingText = "About You — The 1975",
-                nowPlayingTrack = Track(
-                    id = "dm_track_aboutyou",
-                    title = "About You",
-                    artist = "The 1975",
-                    album = "Being Funny in a Foreign Language"
-                ),
-                critterId = "kapibara",
-                messages = listOf(
-                    DmMessage(
-                        id = "dm_r1",
-                        senderIsMe = false,
-                        text = "Baru dapet Sakurabloom dari Kapsul Vinyl barusan!",
-                        timestampMs = now - 8_200_000L,
-                        reactionEmoji = "🔥"
-                    )
-                )
-            )
-        )
-    }
+    private val LEGACY_DEMO_DM_IDS = setOf("friend_nara", "friend_kael", "friend_raka")
+
 
     companion object {
         const val SERVICE_PREFS_NAME = "nocty_service_prefs"

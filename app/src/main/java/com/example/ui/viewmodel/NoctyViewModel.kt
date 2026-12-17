@@ -5,8 +5,10 @@ import android.content.Intent
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.player.NoctyDynamicIslandOverlayService
 import com.example.data.local.DownloadEntity
 import com.example.data.local.LocalAudioScanner
 import com.example.data.local.NoctyDatabase
@@ -72,6 +74,7 @@ import com.example.data.remote.NoctyRepository
 import com.example.data.remote.PlaybackHistorySyncRepository
 import com.example.data.remote.SpotifyImportManager
 import com.example.data.remote.TwinWebSocketClient
+import com.example.data.remote.YtMusicOAuthManager
 import com.example.i18n.NoctyLanguage
 import com.example.ui.screens.PlaylistExportHelper
 import com.example.player.AmbientLayerState
@@ -134,6 +137,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
     )
     private val encryptedSessionStore = NoctyEncryptedSessionStore(application)
     private val spotifyImportManager = SpotifyImportManager(encryptedSessionStore)
+    private val ytMusicOAuthManager = YtMusicOAuthManager()
     private val playlistImporter = MusicPlaylistImporter(repository.musicCatalogApi)
     private val moodRadioEngine = MoodRadioEngine(repository.musicCatalogApi)
     private val smartMoodDetector = SmartContextMoodDetector(application)
@@ -520,7 +524,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 NoctyOverlayStateBridge.updateConfig(
                     NoctyIslandConfig(
-                        enabled = false,
+                        enabled = s.floatingDynamicIslandEnabled,
                         model = s.dynamicIslandModel,
                         material = s.dynamicIslandMaterial,
                         offsetX = s.dynamicIslandOffsetX,
@@ -530,6 +534,20 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                         lockScreenLyricsEnabled = s.lockScreenLyricsEnabled
                     )
                 )
+                syncDynamicIslandOverlayService(s)
+            }
+        }
+    }
+
+    fun syncDynamicIslandOverlayService(currentSettings: NoctySettingsState = settings.value) {
+        val app = getApplication<Application>()
+        val shouldRun = currentSettings.floatingDynamicIslandEnabled && Settings.canDrawOverlays(app)
+        val serviceIntent = Intent(app, NoctyDynamicIslandOverlayService::class.java)
+        runCatching {
+            if (shouldRun) {
+                app.startService(serviceIntent)
+            } else {
+                app.stopService(serviceIntent)
             }
         }
     }
@@ -578,11 +596,13 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                     val profile = repository.loadUserProfile(isGuest = false)
                     _authState.value = AuthState.Authenticated(profile)
                     refreshHomeFeed()
+                    autoResyncSavedSpotifyOnStartup()
                 }
                 isGuest -> {
                     val profile = repository.loadUserProfile(isGuest = true)
                     _authState.value = AuthState.Authenticated(profile)
                     refreshHomeFeed()
+                    autoResyncSavedSpotifyOnStartup()
                 }
                 else -> {
                     _authState.value = AuthState.Unauthenticated
@@ -2325,65 +2345,174 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private var pendingYtMusicAccountEmail: String? = null
-
-    fun beginYtMusicGoogleAccountSync(email: String) {
-        pendingYtMusicAccountEmail = email.trim().ifBlank { "Google Account" }
-    }
-
-    fun finalizePendingYtMusicSyncOnResume() {
-        val email = pendingYtMusicAccountEmail ?: return
-        pendingYtMusicAccountEmail = null
+    private fun autoResyncSavedSpotifyOnStartup() {
+        val savedTargetUrl = encryptedSessionStore.loadTargetUrl(ConnectedMusicService.SPOTIFY)
+            ?: return
         viewModelScope.launch {
-            val playlists = playlistImporter.fetchSessionPlaylists(ConnectedMusicService.YOUTUBE_MUSIC, "")
-            encryptedSessionStore.saveSession(
-                service = ConnectedMusicService.YOUTUBE_MUSIC,
-                accountLabel = email,
-                cookieOrToken = "custom_tab:$email",
-                playlists = playlists,
-                authMode = "google_account_custom_tab"
-            )
-            setServiceState(
-                ConnectedMusicService.YOUTUBE_MUSIC,
-                encryptedSessionStore.loadSessionState(ConnectedMusicService.YOUTUBE_MUSIC)
-            )
-            _spotifyAuthToast.value = "YouTube Music tersambung ($email) • ${playlists.size} playlist siap diimpor!"
-        }
-    }
-
-    fun completeYtMusicCallback(uri: Uri) {
-        val emailFromUri = uri.getQueryParameter("email")?.takeIf { it.isNotBlank() }
-            ?: uri.getQueryParameter("account")?.takeIf { it.isNotBlank() }
-        val accountLabel = emailFromUri ?: pendingYtMusicAccountEmail ?: "YouTube Music"
-        pendingYtMusicAccountEmail = null
-
-        val listId = uri.getQueryParameter("list")?.takeIf { it.isNotBlank() }
-        val cookieHint = uri.getQueryParameter("session")?.takeIf { it.isNotBlank() } ?: "callback:$accountLabel"
-
-        viewModelScope.launch {
-            val playlists = playlistImporter.fetchSessionPlaylists(ConnectedMusicService.YOUTUBE_MUSIC, cookieHint)
-            encryptedSessionStore.saveSession(
-                service = ConnectedMusicService.YOUTUBE_MUSIC,
-                accountLabel = accountLabel,
-                cookieOrToken = cookieHint,
-                playlists = playlists,
-                authMode = "ytmusic_callback"
-            )
-            setServiceState(
-                ConnectedMusicService.YOUTUBE_MUSIC,
-                encryptedSessionStore.loadSessionState(ConnectedMusicService.YOUTUBE_MUSIC)
-            )
-            _spotifyAuthToast.value = "YouTube Music tersambung ($accountLabel) • ${playlists.size} playlist disinkronkan."
-            if (!listId.isNullOrBlank()) {
-                importPlaylistFromUrl("https://music.youtube.com/playlist?list=$listId")
+            spotifyImportManager.syncViaCloudflareWorker(savedTargetUrl).onSuccess { res ->
+                encryptedSessionStore.saveSession(
+                    service = ConnectedMusicService.SPOTIFY,
+                    accountLabel = res.displayName,
+                    cookieOrToken = "worker_sync:${res.userId}",
+                    playlists = res.playlists,
+                    authMode = "spotify_unlimited_sync",
+                    avatarUrl = res.avatarUrl,
+                    targetUrl = res.targetUrl
+                )
+                setServiceState(
+                    ConnectedMusicService.SPOTIFY,
+                    encryptedSessionStore.loadSessionState(ConnectedMusicService.SPOTIFY)
+                )
             }
         }
     }
 
-    fun disconnectMusicService(service: ConnectedMusicService) {
-        if (service == ConnectedMusicService.YOUTUBE_MUSIC) {
-            pendingYtMusicAccountEmail = null
+    fun syncSpotifyWithLink(rawUrl: String, silent: Boolean = false) {
+        importJob?.cancel()
+        importJob = viewModelScope.launch {
+            if (!silent) {
+                _playlistImportProgress.value = PlaylistImportProgress(
+                    isImporting = true,
+                    title = "Menyinkronkan Spotify...",
+                    matchedCount = 0,
+                    totalCount = 0,
+                    sourceService = ConnectedMusicService.SPOTIFY,
+                    statusMessage = "Menghubungkan ke Spotify Unlimited Sync..."
+                )
+            }
+            val syncRes = spotifyImportManager.syncViaCloudflareWorker(rawUrl) { fetched, total, title, status ->
+                if (!silent) {
+                    _playlistImportProgress.value = PlaylistImportProgress(
+                        isImporting = true,
+                        title = title,
+                        matchedCount = fetched,
+                        totalCount = total.coerceAtLeast(fetched),
+                        sourceService = ConnectedMusicService.SPOTIFY,
+                        statusMessage = status
+                    )
+                }
+            }
+            syncRes.onFailure { err ->
+                if (!silent) {
+                    _playlistImportProgress.value = PlaylistImportProgress(
+                        isImporting = false,
+                        errorMessage = err.message ?: "Gagal menyinkronkan profil/playlist Spotify.",
+                        sourceService = ConnectedMusicService.SPOTIFY
+                    )
+                }
+            }.onSuccess { res ->
+                val existingPlaylists = _spotifyConnection.value.playlists
+                val mergedPlaylists = (res.playlists + existingPlaylists).distinctBy { it.id }
+                encryptedSessionStore.saveSession(
+                    service = ConnectedMusicService.SPOTIFY,
+                    accountLabel = res.displayName,
+                    cookieOrToken = "worker_sync:${res.userId}",
+                    playlists = mergedPlaylists,
+                    authMode = "spotify_unlimited_sync",
+                    avatarUrl = res.avatarUrl,
+                    targetUrl = res.targetUrl
+                )
+                setServiceState(
+                    ConnectedMusicService.SPOTIFY,
+                    encryptedSessionStore.loadSessionState(ConnectedMusicService.SPOTIFY)
+                )
+                if (!silent) {
+                    _playlistImportProgress.value = PlaylistImportProgress(
+                        isImporting = false,
+                        title = res.featuredPlaylistTitle,
+                        matchedCount = res.featuredTracks.size,
+                        totalCount = res.totalReported.coerceAtLeast(res.featuredTracks.size),
+                        previewTracks = res.featuredTracks,
+                        sourceService = ConnectedMusicService.SPOTIFY,
+                        statusMessage = "Profil ${res.displayName}: ${res.playlists.size} playlist & ${res.featuredTracks.size} lagu tersinkron!"
+                    )
+                    _spotifyAuthToast.value = "Spotify tersinkron (${res.displayName}) • ${res.playlists.size} playlist"
+                }
+            }
         }
+    }
+
+    fun resyncMusicService(service: ConnectedMusicService) {
+        when (service) {
+            ConnectedMusicService.SPOTIFY -> {
+                val targetUrl = encryptedSessionStore.loadTargetUrl(ConnectedMusicService.SPOTIFY)
+                if (!targetUrl.isNullOrBlank()) {
+                    syncSpotifyWithLink(targetUrl, silent = false)
+                } else {
+                    _spotifyAuthToast.value = "Tempel link profil atau playlist Spotify untuk menyinkronkan."
+                }
+            }
+            ConnectedMusicService.YOUTUBE_MUSIC -> {
+                val token = encryptedSessionStore.loadSessionToken(ConnectedMusicService.YOUTUBE_MUSIC)
+                if (!token.isNullOrBlank() && !token.startsWith("custom_tab:") && !token.startsWith("callback:")) {
+                    completeYtMusicOAuthAuthorization(token)
+                } else {
+                    _spotifyAuthToast.value = "Hubungkan ulang Google OAuth untuk menyinkronkan YouTube Music."
+                }
+            }
+        }
+    }
+
+    fun completeYtMusicOAuthAuthorization(accessToken: String) {
+        viewModelScope.launch {
+            _playlistImportProgress.value = PlaylistImportProgress(
+                isImporting = true,
+                title = "YouTube Music",
+                sourceService = ConnectedMusicService.YOUTUBE_MUSIC,
+                statusMessage = "Mengambil profil & playlist dari YouTube Data API v3..."
+            )
+            val res = ytMusicOAuthManager.fetchConnectedAccountLibrary(accessToken)
+            res.onFailure { err ->
+                _playlistImportProgress.value = PlaylistImportProgress(
+                    isImporting = false,
+                    errorMessage = err.message ?: "Gagal membaca playlist YouTube Music.",
+                    sourceService = ConnectedMusicService.YOUTUBE_MUSIC
+                )
+                _spotifyAuthToast.value = err.message ?: "Gagal terhubung ke YouTube Music."
+            }.onSuccess { lib ->
+                encryptedSessionStore.saveSession(
+                    service = ConnectedMusicService.YOUTUBE_MUSIC,
+                    accountLabel = lib.accountLabel,
+                    cookieOrToken = lib.accessToken,
+                    playlists = lib.playlists,
+                    expiresAtMs = System.currentTimeMillis() + 3_500_000L,
+                    authMode = "youtube_oauth_v3",
+                    avatarUrl = lib.avatarUrl
+                )
+                setServiceState(
+                    ConnectedMusicService.YOUTUBE_MUSIC,
+                    encryptedSessionStore.loadSessionState(ConnectedMusicService.YOUTUBE_MUSIC)
+                )
+                _playlistImportProgress.value = PlaylistImportProgress(
+                    isImporting = false,
+                    title = lib.accountLabel,
+                    matchedCount = lib.playlists.size,
+                    totalCount = lib.playlists.size,
+                    sourceService = ConnectedMusicService.YOUTUBE_MUSIC,
+                    statusMessage = "Terhubung sebagai ${lib.accountLabel} • ${lib.playlists.size} playlist ditemukan"
+                )
+                _spotifyAuthToast.value = "YouTube Music tersambung (${lib.accountLabel}) • ${lib.playlists.size} playlist!"
+            }
+        }
+    }
+
+    fun reportYtMusicAuthFailure(message: String) {
+        _spotifyAuthToast.value = message
+        _playlistImportProgress.value = PlaylistImportProgress(
+            isImporting = false,
+            errorMessage = message,
+            sourceService = ConnectedMusicService.YOUTUBE_MUSIC
+        )
+    }
+
+    fun completeYtMusicCallback(uri: Uri) {
+        val listId = uri.getQueryParameter("list")?.takeIf { it.isNotBlank() }
+        if (!listId.isNullOrBlank()) {
+            importPlaylistFromUrl("https://music.youtube.com/playlist?list=$listId")
+        }
+    }
+
+    fun disconnectMusicService(service: ConnectedMusicService) {
         encryptedSessionStore.clearSession(service)
         setServiceState(service, ServiceConnectionState(service = service, isConnected = false))
     }
@@ -2468,6 +2597,57 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
 
+            // YouTube Music: fetch real playlistItems via YouTube Data API v3 when OAuth token is active
+            val ytToken = encryptedSessionStore.loadSessionToken(ConnectedMusicService.YOUTUBE_MUSIC)
+            if (!ytToken.isNullOrBlank() && playlist.id.startsWith("ytm_")) {
+                val apiRes = ytMusicOAuthManager.fetchPlaylistTracks(playlist, ytToken) { fetched, total, title, status ->
+                    _playlistImportProgress.value = PlaylistImportProgress(
+                        isImporting = true,
+                        title = title,
+                        matchedCount = fetched,
+                        totalCount = total.coerceAtLeast(fetched),
+                        sourceService = ConnectedMusicService.YOUTUBE_MUSIC,
+                        statusMessage = status
+                    )
+                }
+                if (apiRes.isSuccess) {
+                    val tracks = apiRes.getOrThrow()
+                    val currentPlaylists = _ytMusicConnection.value.playlists.map {
+                        if (it.id == playlist.id) {
+                            it.copy(
+                                matchedTracks = tracks,
+                                totalTrackCount = tracks.size,
+                                subtitle = "${tracks.size} lagu • YouTube Music"
+                            )
+                        } else it
+                    }
+                    encryptedSessionStore.updatePlaylists(ConnectedMusicService.YOUTUBE_MUSIC, currentPlaylists)
+                    setServiceState(
+                        ConnectedMusicService.YOUTUBE_MUSIC,
+                        encryptedSessionStore.loadSessionState(ConnectedMusicService.YOUTUBE_MUSIC)
+                    )
+                    _playlistImportProgress.value = PlaylistImportProgress(
+                        isImporting = false,
+                        title = playlist.name,
+                        matchedCount = tracks.size,
+                        totalCount = tracks.size,
+                        previewTracks = tracks,
+                        sourceService = ConnectedMusicService.YOUTUBE_MUSIC,
+                        statusMessage = "Berhasil memuat ${tracks.size} lagu dari YouTube Music"
+                    )
+                    return@launch
+                } else if (playlist.matchedTracks.isEmpty() && playlist.trackStubs.isEmpty()) {
+                    val err = apiRes.exceptionOrNull()
+                    _playlistImportProgress.value = PlaylistImportProgress(
+                        isImporting = false,
+                        title = playlist.name,
+                        errorMessage = err?.message ?: "Gagal memuat isi playlist YouTube Music.",
+                        sourceService = ConnectedMusicService.YOUTUBE_MUSIC
+                    )
+                    return@launch
+                }
+            }
+
             val stubs = playlist.trackStubs
             val matched = if (playlist.matchedTracks.isNotEmpty()) {
                 playlist.matchedTracks
@@ -2502,10 +2682,10 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun importPlaylistFromUrl(rawUrl: String) {
-        importJob?.cancel()
-        importJob = viewModelScope.launch {
-            val trimmed = rawUrl.trim()
-            if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+        val trimmed = rawUrl.trim()
+        if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+            importJob?.cancel()
+            importJob = viewModelScope.launch {
                 val backupRes = PlaylistExportHelper.parseNoctyBackupJson(trimmed)
                 backupRes.onSuccess { pl ->
                     _playlistImportProgress.value = PlaylistImportProgress(
@@ -2522,103 +2702,21 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                         errorMessage = err.message ?: "Format backup JSON NOCTY tidak valid."
                     )
                 }
-                return@launch
             }
+            return
+        }
 
-            val isSpotify = trimmed.contains("spotify.com", ignoreCase = true) ||
-                trimmed.contains("spotify.link", ignoreCase = true) ||
-                trimmed.startsWith("spotify:", ignoreCase = true)
+        val isSpotify = trimmed.contains("spotify.com", ignoreCase = true) ||
+            trimmed.contains("spotify.link", ignoreCase = true) ||
+            trimmed.startsWith("spotify:", ignoreCase = true)
 
-            if (isSpotify) {
-                val isUserProfile = trimmed.contains("/user/", ignoreCase = true) ||
-                    trimmed.startsWith("spotify:user:", ignoreCase = true)
-                if (isUserProfile) {
-                    _playlistImportProgress.value = PlaylistImportProgress(
-                        isImporting = true,
-                        title = "Membaca Profil Spotify...",
-                        matchedCount = 0,
-                        totalCount = 0,
-                        sourceService = ConnectedMusicService.SPOTIFY,
-                        statusMessage = "Menarik daftar playlist publik Spotify..."
-                    )
-                    val profRes = spotifyImportManager.importSpotifyUserProfileByUrl(trimmed) { fetched, total, title, status ->
-                        _playlistImportProgress.value = PlaylistImportProgress(
-                            isImporting = true,
-                            title = title,
-                            matchedCount = fetched,
-                            totalCount = total.coerceAtLeast(fetched),
-                            sourceService = ConnectedMusicService.SPOTIFY,
-                            statusMessage = status
-                        )
-                    }
-                    profRes.onFailure { err ->
-                        _playlistImportProgress.value = PlaylistImportProgress(
-                            isImporting = false,
-                            errorMessage = err.message ?: "Gagal membaca profil publik Spotify.",
-                            sourceService = ConnectedMusicService.SPOTIFY
-                        )
-                    }.onSuccess { prof ->
-                        encryptedSessionStore.saveSession(
-                            service = ConnectedMusicService.SPOTIFY,
-                            accountLabel = prof.displayName,
-                            cookieOrToken = "profile:${prof.userId}",
-                            playlists = prof.publicPlaylists,
-                            authMode = "public_profile_sync"
-                        )
-                        setServiceState(
-                            ConnectedMusicService.SPOTIFY,
-                            encryptedSessionStore.loadSessionState(ConnectedMusicService.SPOTIFY)
-                        )
-                        _playlistImportProgress.value = PlaylistImportProgress(
-                            isImporting = false,
-                            title = prof.featuredPlaylistTitle,
-                            matchedCount = prof.featuredTracks.size,
-                            totalCount = prof.totalReported.coerceAtLeast(prof.featuredTracks.size),
-                            previewTracks = prof.featuredTracks,
-                            sourceService = ConnectedMusicService.SPOTIFY,
-                            statusMessage = "Profil ${prof.displayName}: ${prof.publicPlaylists.size} playlist publik & ${prof.featuredTracks.size} lagu ditarik"
-                        )
-                    }
-                    return@launch
-                }
+        if (isSpotify) {
+            syncSpotifyWithLink(trimmed, silent = false)
+            return
+        }
 
-                _playlistImportProgress.value = PlaylistImportProgress(
-                    isImporting = true,
-                    title = "Menghubungkan ke Spotify...",
-                    matchedCount = 0,
-                    totalCount = 0,
-                    sourceService = ConnectedMusicService.SPOTIFY,
-                    statusMessage = "Membuka daftar lagu Spotify..."
-                )
-                val res = spotifyImportManager.importSpotifyPlaylistByUrl(trimmed) { fetched, total, title, status ->
-                    _playlistImportProgress.value = PlaylistImportProgress(
-                        isImporting = true,
-                        title = title,
-                        matchedCount = fetched,
-                        totalCount = total.coerceAtLeast(fetched),
-                        sourceService = ConnectedMusicService.SPOTIFY,
-                        statusMessage = status
-                    )
-                }
-                res.onFailure { err ->
-                    _playlistImportProgress.value = PlaylistImportProgress(
-                        isImporting = false,
-                        errorMessage = err.message ?: "Gagal membaca playlist Spotify.",
-                        sourceService = ConnectedMusicService.SPOTIFY
-                    )
-                }.onSuccess { imported ->
-                    _playlistImportProgress.value = PlaylistImportProgress(
-                        isImporting = false,
-                        title = imported.title,
-                        matchedCount = imported.tracks.size,
-                        totalCount = imported.totalReported.coerceAtLeast(imported.tracks.size),
-                        previewTracks = imported.tracks,
-                        sourceService = ConnectedMusicService.SPOTIFY,
-                        statusMessage = "Berhasil menarik ${imported.tracks.size} lagu dari Spotify"
-                    )
-                }
-                return@launch
-            }
+        importJob?.cancel()
+        importJob = viewModelScope.launch {
 
             _playlistImportProgress.value = PlaylistImportProgress(
                 isImporting = true,

@@ -307,15 +307,49 @@ fun NoctySocialScreen(
                                             onClick = { showNoteEditor = true }
                                         )
                                     }
-                                    items(socialUsers.filter { it.isPublicAccount }, key = { it.id }) { friend ->
-                                        FriendNoteBubbleCard(
-                                            friend = friend,
-                                            onOpenProfile = { selectedFriendProfile = friend },
-                                            onToggleReactStrip = {
-                                                activeNoteReactTarget =
-                                                    if (activeNoteReactTarget?.id == friend.id) null else friend
+                                    val publicFriends = socialUsers.filter { it.isPublicAccount }
+                                    if (publicFriends.isEmpty()) {
+                                        item {
+                                            LiquidGlassSurface(
+                                                shape = RoundedCornerShape(18.dp),
+                                                modifier = Modifier
+                                                    .widthIn(min = 196.dp, max = 236.dp)
+                                                    .padding(top = 6.dp)
+                                                    .testTag("social_notes_empty_card")
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Text(
+                                                        text = if (isIndo) "Belum ada catatan teman" else "No friend notes yet",
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = colors.textPrimary
+                                                    )
+                                                    Text(
+                                                        text = if (isIndo) {
+                                                            "Catatan musik teman publikmu akan muncul di sini."
+                                                        } else {
+                                                            "Your public friends' music notes will appear here."
+                                                        },
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = colors.textSecondary
+                                                    )
+                                                }
                                             }
-                                        )
+                                        }
+                                    } else {
+                                        items(publicFriends, key = { it.id }) { friend ->
+                                            FriendNoteBubbleCard(
+                                                friend = friend,
+                                                onOpenProfile = { selectedFriendProfile = friend },
+                                                onToggleReactStrip = {
+                                                    activeNoteReactTarget =
+                                                        if (activeNoteReactTarget?.id == friend.id) null else friend
+                                                }
+                                            )
+                                        }
                                     }
                                 }
 
@@ -392,14 +426,59 @@ fun NoctySocialScreen(
                                     )
                                 }
 
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    items(radarMatches, key = { it.user.id }) { match ->
-                                        RadarMatchCard(
-                                            match = match,
-                                            isIndo = isIndo,
-                                            onOpenProfile = { selectedFriendProfile = match.user },
-                                            onToggleFollow = { onToggleFollowUser(match.user.id) }
-                                        )
+                                if (radarMatches.isEmpty()) {
+                                    LiquidGlassSurface(
+                                        shape = RoundedCornerShape(18.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("social_radar_empty_card")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 14.dp, vertical = 14.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Radar,
+                                                contentDescription = null,
+                                                tint = NoctyPalette.CyanPrism.copy(alpha = 0.8f),
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Text(
+                                                    text = if (isIndo) {
+                                                        "Belum ada listener publik sefrekuensi di sekitarmu."
+                                                    } else {
+                                                        "No public listeners on your frequency nearby yet."
+                                                    },
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = colors.textPrimary
+                                                )
+                                                Text(
+                                                    text = if (isIndo) {
+                                                        "Undang teman ke NOCTY atau cari kode NCTY-... untuk mulai terhubung."
+                                                    } else {
+                                                        "Invite friends to NOCTY or search an NCTY-... code to connect."
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.textSecondary
+                                                )
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        items(radarMatches, key = { it.user.id }) { match ->
+                                            RadarMatchCard(
+                                                match = match,
+                                                isIndo = isIndo,
+                                                onOpenProfile = { selectedFriendProfile = match.user },
+                                                onToggleFollow = { onToggleFollowUser(match.user.id) }
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -500,16 +579,57 @@ fun NoctySocialScreen(
                             )
                         }
 
-                        items(socialFeed, key = { it.id }) { feedItem ->
-                            val author = socialUsers.firstOrNull { it.id == feedItem.authorUserId }
-                            SocialFeedCard(
-                                item = feedItem,
-                                isIndo = isIndo,
-                                onOpenAuthor = { if (author != null) selectedFriendProfile = author },
-                                onPlayTrack = { onPlayTrack(feedItem.track, listOf(feedItem.track)) },
-                                onToggleLike = { onToggleLikeFeed(feedItem.id) },
-                                onSubmitComment = { text -> onCommentOnFeed(feedItem.id, text) }
-                            )
+                        if (socialFeed.isEmpty()) {
+                            item {
+                                LiquidGlassSurface(
+                                    shape = RoundedCornerShape(20.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("social_feed_empty_card")
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 18.dp, vertical = 20.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.GraphicEq,
+                                            contentDescription = null,
+                                            tint = NoctyPalette.CyanPrism.copy(alpha = 0.85f),
+                                            modifier = Modifier.size(26.dp)
+                                        )
+                                        Text(
+                                            text = if (isIndo) "Belum ada aktivitas teman" else "No friend activity yet",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = colors.textPrimary
+                                        )
+                                        Text(
+                                            text = if (isIndo) {
+                                                "Bagikan lirik, AI Roast, atau undang teman ke NOCTY untuk mengisi feed ini."
+                                            } else {
+                                                "Share lyrics, AI Roasts, or invite friends to NOCTY to see activity here."
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.textSecondary
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            items(socialFeed, key = { it.id }) { feedItem ->
+                                val author = socialUsers.firstOrNull { it.id == feedItem.authorUserId }
+                                SocialFeedCard(
+                                    item = feedItem,
+                                    isIndo = isIndo,
+                                    onOpenAuthor = { if (author != null) selectedFriendProfile = author },
+                                    onPlayTrack = { onPlayTrack(feedItem.track, listOf(feedItem.track)) },
+                                    onToggleLike = { onToggleLikeFeed(feedItem.id) },
+                                    onSubmitComment = { text -> onCommentOnFeed(feedItem.id, text) }
+                                )
+                            }
                         }
                     }
                 } else {
@@ -519,7 +639,38 @@ fun NoctySocialScreen(
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            if (mutualBlends.isNotEmpty()) {
+                            if (mutualBlends.isEmpty()) {
+                                LiquidGlassSurface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("social_mutual_blend_empty_card")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.AutoAwesome,
+                                            contentDescription = null,
+                                            tint = NoctyPalette.CyanPrism,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = if (isIndo) {
+                                                "Mutual Blend akan muncul setelah kamu saling follow dengan teman NOCTY."
+                                            } else {
+                                                "Mutual Blends appear once you mutually follow friends on NOCTY."
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.textSecondary
+                                        )
+                                    }
+                                }
+                            } else {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,

@@ -43,10 +43,9 @@ class MusicPlaylistImporter(
 
     private fun fetchSpotifySessionPlaylists(cookieHeader: String): List<ServicePlaylist> {
         val manager = SpotifyImportManager()
-        val fetched = kotlinx.coroutines.runBlocking {
+        return kotlinx.coroutines.runBlocking {
             manager.fetchConnectedAccountLibrary(cookieHeader)
         }.getOrNull()?.playlists.orEmpty()
-        return fetched.ifEmpty { defaultConnectedPlaylists(ConnectedMusicService.SPOTIFY) }
     }
 
     private fun fetchSpotifyTracksPage(url: String, bearerToken: String): List<ImportedTrackStub> {
@@ -84,10 +83,12 @@ class MusicPlaylistImporter(
     }
 
     private fun fetchYoutubeMusicSessionPlaylists(cookieHeader: String): List<ServicePlaylist> {
+        val cleanCookie = cookieHeader.trim()
+        if (cleanCookie.isBlank()) return emptyList()
         val likedStubs = runCatching {
             val req = Request.Builder()
                 .url("https://www.youtube.com/playlist?list=LM")
-                .header("Cookie", cookieHeader)
+                .header("Cookie", cleanCookie)
                 .header("User-Agent", DESKTOP_UA)
                 .build()
             NoctyHttp.client.newCall(req).execute().use { resp ->
@@ -106,61 +107,13 @@ class MusicPlaylistImporter(
                     subtitle = "${likedStubs.size} lagu • YouTube Music",
                     coverUrl = likedStubs.firstOrNull()?.coverUrl,
                     trackStubs = likedStubs,
-                    isLikedCollection = true
+                    isLikedCollection = true,
+                    totalTrackCount = likedStubs.size
                 )
             )
         } else {
-            defaultConnectedPlaylists(ConnectedMusicService.YOUTUBE_MUSIC)
+            emptyList()
         }
-    }
-
-    private fun defaultConnectedPlaylists(service: ConnectedMusicService): List<ServicePlaylist> {
-        val likedStubs = listOf(
-            ImportedTrackStub("Satu Bulan", "Bernadya", "Sialnya, Hidup Harus Tetap Berjalan"),
-            ImportedTrackStub("Gala Bunga Matahari", "Sal Priadi", "Markers and Such Pens Flashdrops"),
-            ImportedTrackStub("Die With A Smile", "Lady Gaga, Bruno Mars", "Die With A Smile"),
-            ImportedTrackStub("luther", "Kendrick Lamar, SZA", "GNX"),
-            ImportedTrackStub("BIRDS OF A FEATHER", "Billie Eilish", "HIT ME HARD AND SOFT"),
-            ImportedTrackStub("Sialan", "Adrian Khalif, Juicy Luicy", "Sialan")
-        )
-        val midnightStubs = listOf(
-            ImportedTrackStub("Timeless", "The Weeknd, Playboi Carti", "Hurry Up Tomorrow"),
-            ImportedTrackStub("Pink + White", "Frank Ocean", "Blonde"),
-            ImportedTrackStub("Best Part", "Daniel Caesar, H.E.R.", "Freudian"),
-            ImportedTrackStub("Kill Bill", "SZA", "SOS"),
-            ImportedTrackStub("Glue Song", "beabadoobee", "Glue Song")
-        )
-        val indoMixStubs = listOf(
-            ImportedTrackStub("Untungnya, Hidup Harus Tetap Berjalan", "Bernadya", "Sialnya, Hidup Harus Tetap Berjalan"),
-            ImportedTrackStub("Lantas", "Juicy Luicy", "Sentimental"),
-            ImportedTrackStub("Interaksi", "Tulus", "Manusia"),
-            ImportedTrackStub("Serana", "For Revenge", "Perayaan Patah Hati"),
-            ImportedTrackStub("Nina", ".Feast", "Membangun & Menghancurkan")
-        )
-        return listOf(
-            ServicePlaylist(
-                id = "${service.code}_liked",
-                serviceCode = service.code,
-                name = "Lagu yang disukai",
-                subtitle = "${likedStubs.size} lagu • ${service.title}",
-                trackStubs = likedStubs,
-                isLikedCollection = true
-            ),
-            ServicePlaylist(
-                id = "${service.code}_late_night",
-                serviceCode = service.code,
-                name = "Late Night Liquid Mix",
-                subtitle = "${midnightStubs.size} lagu • ${service.title}",
-                trackStubs = midnightStubs
-            ),
-            ServicePlaylist(
-                id = "${service.code}_indo_alt",
-                serviceCode = service.code,
-                name = "Indo Galau & Chill",
-                subtitle = "${indoMixStubs.size} lagu • ${service.title}",
-                trackStubs = indoMixStubs
-            )
-        )
     }
 
     suspend fun parseExternalPlaylistUrl(rawUrl: String): Result<ParsedExternalPlaylist> = withContext(Dispatchers.IO) {

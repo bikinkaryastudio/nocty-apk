@@ -132,16 +132,18 @@ object NoctySystemNotificationManager {
     fun showAppUpdateProgressNotification(
         context: Context,
         latestVersion: String,
-        progressPercent: Int
+        progressPercent: Int,
+        downloadedBytes: Long = 0L,
+        totalBytes: Long = 0L
     ) {
         if (!canPostNotifications(context)) return
         ensureChannels(context)
 
-        val indeterminate = progressPercent < 0
+        val indeterminate = progressPercent < 0 || totalBytes <= 0L
         val pct = progressPercent.coerceIn(0, 100)
         val openAppIntent = Intent(
             Intent.ACTION_VIEW,
-            Uri.parse("nocty://update-prompt"),
+            Uri.parse("nocty://update-install"),
             context,
             MainActivity::class.java
         ).apply {
@@ -154,10 +156,24 @@ object NoctySystemNotificationManager {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val idLocale = java.util.Locale("id", "ID")
+        val contentText = when {
+            totalBytes > 0L -> {
+                val dlMb = downloadedBytes.toDouble() / (1024.0 * 1024.0)
+                val totalMb = totalBytes.toDouble() / (1024.0 * 1024.0)
+                String.format(idLocale, "%.1f dari %.1f MB (%d%%)", dlMb, totalMb, pct)
+            }
+            downloadedBytes > 0L -> {
+                val dlMb = downloadedBytes.toDouble() / (1024.0 * 1024.0)
+                String.format(idLocale, "%.1f MB diunduh...", dlMb)
+            }
+            else -> "Menyiapkan paket pembaruan..."
+        }
+
         val notification = NotificationCompat.Builder(context, CHANNEL_UPDATES)
             .setSmallIcon(R.drawable.ic_nocty_notif)
-            .setContentTitle("Mengunduh NOCTY v$latestVersion")
-            .setContentText(if (indeterminate) "Menyiapkan paket pembaruan..." else "$pct% selesai")
+            .setContentTitle("Mengunduh pembaruan NOCTY v$latestVersion")
+            .setContentText(contentText)
             .setProgress(100, pct, indeterminate)
             .setOngoing(true)
             .setOnlyAlertOnce(true)

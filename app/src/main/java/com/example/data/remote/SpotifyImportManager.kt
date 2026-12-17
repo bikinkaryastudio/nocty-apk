@@ -52,6 +52,18 @@ data class SpotifyProfileImportResult(
     val publicPlaylists: List<ServicePlaylist>,
     val featuredPlaylistTitle: String,
     val featuredTracks: List<Track>,
+    val totalReported: Int,
+    val avatarUrl: String? = null
+)
+
+data class SpotifyWorkerSyncResult(
+    val userId: String,
+    val displayName: String,
+    val avatarUrl: String?,
+    val targetUrl: String,
+    val playlists: List<ServicePlaylist>,
+    val featuredPlaylistTitle: String,
+    val featuredTracks: List<Track>,
     val totalReported: Int
 )
 
@@ -68,6 +80,7 @@ class SpotifyImportManager(
         private const val KEY_VERIFIER = "code_verifier"
         private const val KEY_STATE = "oauth_state"
         private const val MAX_IMPORT_TRACKS = 2500
+        private const val SPOTIFY_SYNC_WORKER_URL = "https://noctypodcast.bikinkaryastudio.workers.dev/spotify-sync"
         private const val WEB_UA =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
@@ -451,6 +464,7 @@ class SpotifyImportManager(
                 ?: acquirePublicSpotifyToken("user", userId)
 
             var displayName = userId
+            var avatarUrl: String? = null
             val publicPlaylists = mutableListOf<ServicePlaylist>()
 
             // 1. Try Spotify Web API /v1/users/{userId} and /playlists with full offset pagination
@@ -467,6 +481,9 @@ class SpotifyImportManager(
                             obj["display_name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let {
                                 displayName = it
                             }
+                            avatarUrl = obj["images"]?.jsonArray?.firstOrNull()?.jsonObject
+                                ?.get("url")?.jsonPrimitive?.contentOrNull
+                                ?.takeIf { it.isNotBlank() }
                         }
                     }
                 }
@@ -569,15 +586,297 @@ class SpotifyImportManager(
                 } else pl
             }
 
+            if (avatarUrl.isNullOrBlank()) {
+                val profHtml = fetchUrlBody("https://open.spotify.com/user/$userId")
+                avatarUrl = Regex("<meta\\s+property=\"og:image\"\\s+content=\"([^\"]+)\"")
+                    .find(profHtml)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
+            }
+
             SpotifyProfileImportResult(
                 userId = userId,
                 displayName = displayName,
                 publicPlaylists = updatedPlaylists,
                 featuredPlaylistTitle = firstImported?.title ?: firstPl.name,
                 featuredTracks = firstImported?.tracks.orEmpty(),
-                totalReported = firstImported?.totalReported ?: firstPl.totalTrackCount
+                totalReported = firstImported?.totalReported ?: firstPl.totalTrackCount,
+                avatarUrl = avatarUrl
             )
         }
+    }
+
+    suspend fun syncViaCloudflareWorker(
+        rawTargetUrl: String,
+        onProgress: (fetched: Int, total: Int, title: String, status: String) -> Unit = { _, _, _, _ -> }
+    ): Result<SpotifyWorkerSyncResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val trimmed = rawTargetUrl.trim()
+            if (trimmed.isBlank()) {
+                throw IllegalArgumentException("Tempel link profil atau playlist Spotify terlebih dahulu.")
+            }
+            val normalizedUrl = when {
+                trimmed.startsWith("spotify:user:", ignoreCase = true) ->
+                    "https://open.spotify.com/user/${trimmed.substringAfterLast(":")}"
+                trimmed.startsWith("spotify:playlist:", ignoreCase = true) ->
+                    "https://open.spotify.com/playlist/${trimmed.substringAfterLast(":")}"
+                trimmed.startsWith("spotify:album:", ignoreCase = true) ->
+                    "https://open.spotify.com/album/${trimmed.substringAfterLast(":")}"
+                trimmed.startsWith("http://") || trimmed.startsWith("https://") -> trimmed
+                else -> "https://$trimmed"
+            }
+            val resolvedUrl = if (
+                Regex("(user|playlist|album|track)/([A-Za-z0-9._-]+)").containsMatchIn(normalizedUrl)
+            ) {
+                normalizedUrl
+            } else {
+                resolveRedirectUrl(normalizedUrl)
+            }
+            val isSpotifyUrl = resolvedUrl.contains("spotify.com", ignoreCase = true) ||
+                resolvedUrl.contains("spotify.link", ignoreCase = true)
+            if (!isSpotifyUrl) {
+                throw IllegalArgumentException("Link tidak dikenali sebagai tautan Spotify (open.spotify.com/user/... atau /playlist/...).")
+            }
+
+            val isUserLink = resolvedUrl.contains("/user/", ignoreCase = true)
+            onProgress(0, 0, "Spotify Sync", "Menghubungkan ke server sinkronisasi Spotify...")
+
+            val secret = BuildConfig.NOCTY_APP_SECRET.trim()
+            val hasSecret = secret.isNotBlank() &&
+                !secret.startsWith("YOUR_", ignoreCase = true) &&
+                !secret.startsWith("MY_", ignoreCase = true) &&
+                !secret.startsWith("<")
+
+            if (hasSecret) {
+                val workerParsed = callSpotifySyncWorker(resolvedUrl, secret, onProgress)
+                if (workerParsed != null && (workerParsed.playlists.isNotEmpty() || workerParsed.featuredTracks.isNotEmpty())) {
+                    return@runCatching workerParsed
+                }
+            }
+
+            // Direct public Spotify profile / playlist extraction fallback when worker secret is missing or worker returns empty
+            if (isUserLink) {
+                val prof = importSpotifyUserProfileByUrl(resolvedUrl, onProgress).getOrThrow()
+                SpotifyWorkerSyncResult(
+                    userId = prof.userId,
+                    displayName = prof.displayName,
+                    avatarUrl = prof.avatarUrl,
+                    targetUrl = resolvedUrl,
+                    playlists = prof.publicPlaylists,
+                    featuredPlaylistTitle = prof.featuredPlaylistTitle,
+                    featuredTracks = prof.featuredTracks,
+                    totalReported = prof.totalReported
+                )
+            } else {
+                val imported = importSpotifyPlaylistByUrl(resolvedUrl, onProgress).getOrThrow()
+                val plId = Regex("(playlist|album|track)/([A-Za-z0-9]+)").find(resolvedUrl)
+                    ?.groupValues?.getOrNull(2) ?: imported.title.hashCode().toUInt().toString()
+                val singlePlaylist = ServicePlaylist(
+                    id = "spotify_$plId",
+                    serviceCode = ConnectedMusicService.SPOTIFY.code,
+                    name = imported.title,
+                    subtitle = "${imported.tracks.size} lagu • Spotify",
+                    coverUrl = imported.coverUrl,
+                    matchedTracks = imported.tracks,
+                    totalTrackCount = imported.totalReported.coerceAtLeast(imported.tracks.size),
+                    sourceUrl = resolvedUrl
+                )
+                SpotifyWorkerSyncResult(
+                    userId = plId,
+                    displayName = imported.title,
+                    avatarUrl = imported.coverUrl,
+                    targetUrl = resolvedUrl,
+                    playlists = listOf(singlePlaylist),
+                    featuredPlaylistTitle = imported.title,
+                    featuredTracks = imported.tracks,
+                    totalReported = imported.totalReported
+                )
+            }
+        }
+    }
+
+    private fun callSpotifySyncWorker(
+        targetUrl: String,
+        secret: String,
+        onProgress: (fetched: Int, total: Int, title: String, status: String) -> Unit
+    ): SpotifyWorkerSyncResult? = runCatching {
+        val bodyJson = org.json.JSONObject().apply {
+            put("targetUrl", targetUrl)
+        }.toString()
+        val req = Request.Builder()
+            .url(SPOTIFY_SYNC_WORKER_URL)
+            .header("X-App-Secret", secret)
+            .header("Accept", "application/json")
+            .header("User-Agent", WEB_UA)
+            .post(bodyJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+
+        NoctyHttp.client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@use null
+            val rawBody = resp.body?.string().orEmpty()
+            if (rawBody.isBlank()) return@use null
+            val root = NoctyHttp.json.parseToJsonElement(rawBody).jsonObject
+            val dataObj = (root["data"] as? JsonObject) ?: root
+
+            val profileObj = (dataObj["profile"] as? JsonObject)
+                ?: (dataObj["user"] as? JsonObject)
+                ?: (dataObj["owner"] as? JsonObject)
+                ?: dataObj
+
+            val userId = profileObj["userId"]?.jsonPrimitive?.contentOrNull
+                ?: profileObj["user_id"]?.jsonPrimitive?.contentOrNull
+                ?: profileObj["id"]?.jsonPrimitive?.contentOrNull
+                ?: Regex("(user|playlist)/([A-Za-z0-9._-]+)").find(targetUrl)?.groupValues?.getOrNull(2)
+                ?: "spotify_user"
+
+            val displayName = profileObj["displayName"]?.jsonPrimitive?.contentOrNull
+                ?: profileObj["display_name"]?.jsonPrimitive?.contentOrNull
+                ?: profileObj["name"]?.jsonPrimitive?.contentOrNull
+                ?: dataObj["title"]?.jsonPrimitive?.contentOrNull
+                ?: userId
+
+            val avatarUrl = profileObj["avatarUrl"]?.jsonPrimitive?.contentOrNull
+                ?: profileObj["avatar_url"]?.jsonPrimitive?.contentOrNull
+                ?: profileObj["image"]?.jsonPrimitive?.contentOrNull
+                ?: (profileObj["images"] as? JsonArray)?.firstOrNull()?.let { it as? JsonObject }
+                    ?.get("url")?.jsonPrimitive?.contentOrNull
+                ?: dataObj["coverUrl"]?.jsonPrimitive?.contentOrNull
+                ?: dataObj["cover_url"]?.jsonPrimitive?.contentOrNull
+
+            val playlists = mutableListOf<ServicePlaylist>()
+            val playlistsArray = (dataObj["playlists"] as? JsonArray)
+                ?: (dataObj["items"] as? JsonArray)?.takeIf { dataObj["tracks"] == null }
+            playlistsArray?.forEachIndexed { idx, el ->
+                val plObj = el as? JsonObject ?: return@forEachIndexed
+                val rawPlId = plObj["id"]?.jsonPrimitive?.contentOrNull
+                    ?: "pl_${idx}_${targetUrl.hashCode().toUInt()}"
+                val plName = plObj["name"]?.jsonPrimitive?.contentOrNull
+                    ?: plObj["title"]?.jsonPrimitive?.contentOrNull
+                    ?: "Playlist Spotify #${idx + 1}"
+                val plCover = plObj["coverUrl"]?.jsonPrimitive?.contentOrNull
+                    ?: plObj["cover_url"]?.jsonPrimitive?.contentOrNull
+                    ?: plObj["image"]?.jsonPrimitive?.contentOrNull
+                    ?: (plObj["images"] as? JsonArray)?.firstOrNull()?.let { it as? JsonObject }
+                        ?.get("url")?.jsonPrimitive?.contentOrNull
+                val plSourceUrl = plObj["sourceUrl"]?.jsonPrimitive?.contentOrNull
+                    ?: plObj["url"]?.jsonPrimitive?.contentOrNull
+                    ?: (plObj["external_urls"] as? JsonObject)?.get("spotify")?.jsonPrimitive?.contentOrNull
+                    ?: if (!rawPlId.startsWith("pl_")) "https://open.spotify.com/playlist/${rawPlId.removePrefix("spotify_")}" else targetUrl
+                val embeddedTracks = parseWorkerTrackArray(
+                    array = (plObj["tracks"] as? JsonArray)
+                        ?: ((plObj["tracks"] as? JsonObject)?.get("items") as? JsonArray),
+                    fallbackAlbum = plName,
+                    fallbackCover = plCover
+                )
+                val totalTracks = plObj["totalTrackCount"]?.jsonPrimitive?.intOrNull
+                    ?: plObj["total"]?.jsonPrimitive?.intOrNull
+                    ?: plObj["tracksTotal"]?.jsonPrimitive?.intOrNull
+                    ?: (plObj["tracks"] as? JsonObject)?.get("total")?.jsonPrimitive?.intOrNull
+                    ?: embeddedTracks.size
+
+                playlists.add(
+                    ServicePlaylist(
+                        id = if (rawPlId.startsWith("spotify_")) rawPlId else "spotify_$rawPlId",
+                        serviceCode = ConnectedMusicService.SPOTIFY.code,
+                        name = plName,
+                        subtitle = if (totalTracks > 0) "$totalTracks lagu • Spotify" else "Playlist Publik • Spotify",
+                        coverUrl = plCover ?: embeddedTracks.firstOrNull()?.coverUrl,
+                        matchedTracks = embeddedTracks,
+                        totalTrackCount = totalTracks,
+                        sourceUrl = plSourceUrl
+                    )
+                )
+            }
+
+            val topTracks = parseWorkerTrackArray(
+                array = (dataObj["tracks"] as? JsonArray)
+                    ?: ((dataObj["tracks"] as? JsonObject)?.get("items") as? JsonArray),
+                fallbackAlbum = displayName,
+                fallbackCover = avatarUrl
+            )
+            if (playlists.isEmpty() && topTracks.isNotEmpty()) {
+                val plTitle = dataObj["playlistName"]?.jsonPrimitive?.contentOrNull
+                    ?: dataObj["title"]?.jsonPrimitive?.contentOrNull
+                    ?: displayName
+                val plCover = avatarUrl ?: topTracks.firstOrNull()?.coverUrl
+                playlists.add(
+                    ServicePlaylist(
+                        id = "spotify_$userId",
+                        serviceCode = ConnectedMusicService.SPOTIFY.code,
+                        name = plTitle,
+                        subtitle = "${topTracks.size} lagu • Spotify",
+                        coverUrl = plCover,
+                        matchedTracks = topTracks,
+                        totalTrackCount = topTracks.size,
+                        sourceUrl = targetUrl
+                    )
+                )
+            }
+
+            if (playlists.isEmpty() && topTracks.isEmpty()) return@use null
+
+            val featuredPl = playlists.firstOrNull { it.matchedTracks.isNotEmpty() } ?: playlists.first()
+            val featuredTracks = if (featuredPl.matchedTracks.isNotEmpty()) featuredPl.matchedTracks else topTracks
+            val totalReported = featuredTracks.size.coerceAtLeast(featuredPl.totalTrackCount)
+            onProgress(
+                featuredTracks.size,
+                totalReported,
+                featuredPl.name,
+                "Sinkronisasi Spotify selesai • ${playlists.size} playlist"
+            )
+
+            SpotifyWorkerSyncResult(
+                userId = userId,
+                displayName = displayName,
+                avatarUrl = avatarUrl,
+                targetUrl = targetUrl,
+                playlists = playlists.distinctBy { it.id },
+                featuredPlaylistTitle = featuredPl.name,
+                featuredTracks = featuredTracks,
+                totalReported = totalReported
+            )
+        }
+    }.getOrNull()
+
+    private fun parseWorkerTrackArray(
+        array: JsonArray?,
+        fallbackAlbum: String,
+        fallbackCover: String?
+    ): List<Track> {
+        if (array == null) return emptyList()
+        return array.mapNotNull { el ->
+            val rawObj = el as? JsonObject ?: return@mapNotNull null
+            val obj = (rawObj["track"] as? JsonObject) ?: rawObj
+            if (obj["artists"] is JsonArray) {
+                parseSpotifyTrackObject(obj, fallbackAlbum = fallbackAlbum, fallbackCover = fallbackCover)
+            } else {
+                val title = obj["title"]?.jsonPrimitive?.contentOrNull?.trim()
+                    ?: obj["name"]?.jsonPrimitive?.contentOrNull?.trim()
+                    ?: return@mapNotNull null
+                val artist = obj["artist"]?.jsonPrimitive?.contentOrNull?.trim()
+                    ?: obj["subtitle"]?.jsonPrimitive?.contentOrNull?.trim()
+                    ?: "Unknown Artist"
+                val album = obj["album"]?.jsonPrimitive?.contentOrNull?.trim()?.ifBlank { fallbackAlbum }
+                    ?: fallbackAlbum
+                val cover = obj["coverUrl"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["cover_url"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["image"]?.jsonPrimitive?.contentOrNull
+                    ?: fallbackCover
+                val dur = obj["durationMs"]?.jsonPrimitive?.longOrNull
+                    ?: obj["duration_ms"]?.jsonPrimitive?.longOrNull
+                    ?: obj["duration"]?.jsonPrimitive?.longOrNull
+                    ?: 200_000L
+                val id = obj["id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                    ?: "${title}_${artist}".hashCode().toUInt().toString()
+                Track(
+                    id = if (id.startsWith("sp_")) id else "sp_$id",
+                    title = title,
+                    artist = artist,
+                    album = album,
+                    coverUrl = cover,
+                    durationMs = dur,
+                    moodTag = "Spotify"
+                )
+            }
+        }.distinctBy { it.id }
     }
 
     private fun fetchSpotifyProfileName(accessToken: String): String = runCatching {
