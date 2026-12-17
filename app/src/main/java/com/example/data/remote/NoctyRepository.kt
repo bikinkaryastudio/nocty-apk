@@ -20,6 +20,7 @@ import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.handleDeeplinks
 import io.github.jan.supabase.auth.providers.Google
 import io.github.jan.supabase.auth.providers.builtin.Email
+import io.github.jan.supabase.auth.providers.builtin.IDToken
 import io.github.jan.supabase.auth.status.SessionStatus
 import io.github.jan.supabase.postgrest.from
 import kotlinx.coroutines.Dispatchers
@@ -47,24 +48,50 @@ class NoctyRepository(
     val musicCatalogApi: MusicCatalogApi = MusicCatalogApi(),
     val lrcLibApi: LrcLibApi = LrcLibApi(localLibraryRepository),
     private val liveCatalogRepository: LiveCatalogRepository? = null,
-    private val supabase: SupabaseClient = SupabaseClientProvider.client
+    private val supabase: SupabaseClient = SupabaseClientProvider.authClient
 ) {
     val sessionStatus: Flow<SessionStatus> = supabase.auth.sessionStatus
 
     fun handleDeeplink(intent: Intent?) {
-        if (intent != null) {
-            runCatching { supabase.handleDeeplinks(intent) }
+        if (intent == null) return
+        val data = intent.data
+        val normalizedIntent = if (data != null && data.scheme == "nocty" && data.host == "auth-callback") {
+            Intent(intent).apply {
+                this.data = data.buildUpon().authority("auth").build()
+            }
+        } else {
+            intent
         }
+        runCatching { supabase.handleDeeplinks(normalizedIntent) }
     }
 
     suspend fun signInWithGoogle(): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             withTimeout(15_000L) {
-                supabase.auth.signInWith(Google, redirectUrl = "nocty://auth")
+                supabase.auth.signInWith(
+                    provider = Google,
+                    redirectUrl = SupabaseClientProvider.OAUTH_APP_REDIRECT_URL
+                )
             }
             preferencesRepository.setGuestActive(false)
         }
     }
+
+    suspend fun signInWithGoogleIdToken(idToken: String, rawNonce: String? = null): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                withTimeout(15_000L) {
+                    supabase.auth.signInWith(IDToken) {
+                        this.idToken = idToken
+                        this.provider = Google
+                        if (!rawNonce.isNullOrBlank()) {
+                            this.nonce = rawNonce
+                        }
+                    }
+                }
+                preferencesRepository.setGuestActive(false)
+            }
+        }
 
     suspend fun signInWithEmail(email: String, password: String): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {

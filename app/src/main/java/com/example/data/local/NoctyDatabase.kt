@@ -48,7 +48,13 @@ data class PlaylistEntity(
     @PrimaryKey val id: String,
     val name: String,
     val tracksJson: String,
-    val createdAtMs: Long
+    val createdAtMs: Long,
+    val coverUrl: String? = null,
+    val sourcePlaylistId: String? = null,
+    val sourcePlatform: String? = null,
+    val sourceUrl: String? = null,
+    val keepSynced: Boolean = false,
+    val lastSyncedAtMs: Long? = null
 )
 
 @Entity(tableName = "play_events")
@@ -200,7 +206,7 @@ interface NoctyLyricsDao {
         DownloadEntity::class,
         LyricsCacheEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class NoctyDatabase : RoomDatabase() {
@@ -227,6 +233,17 @@ abstract class NoctyDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE playlists ADD COLUMN coverUrl TEXT")
+                db.execSQL("ALTER TABLE playlists ADD COLUMN sourcePlaylistId TEXT")
+                db.execSQL("ALTER TABLE playlists ADD COLUMN sourcePlatform TEXT")
+                db.execSQL("ALTER TABLE playlists ADD COLUMN sourceUrl TEXT")
+                db.execSQL("ALTER TABLE playlists ADD COLUMN keepSynced INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE playlists ADD COLUMN lastSyncedAtMs INTEGER")
+            }
+        }
+
         fun getInstance(context: Context): NoctyDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -234,7 +251,7 @@ abstract class NoctyDatabase : RoomDatabase() {
                     NoctyDatabase::class.java,
                     "nocty_room_db"
                 )
-                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .fallbackToDestructiveMigration(true)
                     .build()
                     .also { INSTANCE = it }
@@ -265,7 +282,18 @@ class NoctyLocalLibraryRepository(private val database: NoctyDatabase) {
         playlistDao.observePlaylists().map { rows ->
             rows.map { row ->
                 val tracks = runCatching { json.decodeFromString<List<Track>>(row.tracksJson) }.getOrDefault(emptyList())
-                UserPlaylist(id = row.id, name = row.name, tracks = tracks, createdAtMs = row.createdAtMs)
+                UserPlaylist(
+                    id = row.id,
+                    name = row.name,
+                    tracks = tracks,
+                    createdAtMs = row.createdAtMs,
+                    coverUrl = row.coverUrl,
+                    sourcePlaylistId = row.sourcePlaylistId,
+                    sourcePlatform = row.sourcePlatform,
+                    sourceUrl = row.sourceUrl,
+                    keepSynced = row.keepSynced,
+                    lastSyncedAtMs = row.lastSyncedAtMs
+                )
             }
         }
 
@@ -304,7 +332,13 @@ class NoctyLocalLibraryRepository(private val database: NoctyDatabase) {
                 id = playlist.id,
                 name = playlist.name,
                 tracksJson = json.encodeToString(playlist.tracks),
-                createdAtMs = playlist.createdAtMs
+                createdAtMs = playlist.createdAtMs,
+                coverUrl = playlist.coverUrl,
+                sourcePlaylistId = playlist.sourcePlaylistId,
+                sourcePlatform = playlist.sourcePlatform,
+                sourceUrl = playlist.sourceUrl,
+                keepSynced = playlist.keepSynced,
+                lastSyncedAtMs = playlist.lastSyncedAtMs
             )
         )
     }

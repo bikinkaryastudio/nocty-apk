@@ -17,19 +17,37 @@ android {
     applicationId = "com.aistudio.nocty.xkqmvp"
     minSdk = 24
     targetSdk = 36
-    versionCode = 152
-    versionName = "1.5.2"
+    versionCode = 153
+    versionName = "1.5.3"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     resourceConfigurations += listOf("id", "en")
-    val supabaseUrl = (System.getenv("SUPABASE_URL")
+    val supabaseAuthUrl = (System.getenv("SUPABASE_AUTH_URL")
+      ?: (project.findProperty("SUPABASE_AUTH_URL") as? String)
+      ?: "https://alwazmztlnnibcollkej.supabase.co").replace("\"", "")
+    val supabaseAuthAnonKey = (System.getenv("SUPABASE_AUTH_ANON_KEY")
+      ?: (project.findProperty("SUPABASE_AUTH_ANON_KEY") as? String)
+      ?: "sb_publishable_mvtI2R1_82OL5sm8EMqR7Q_o5FuZXVd").replace("\"", "")
+    val supabaseAuthCallbackUrl = (System.getenv("SUPABASE_AUTH_CALLBACK_URL")
+      ?: (project.findProperty("SUPABASE_AUTH_CALLBACK_URL") as? String)
+      ?: "$supabaseAuthUrl/auth/v1/callback").replace("\"", "")
+    buildConfigField("String", "SUPABASE_AUTH_URL", "\"$supabaseAuthUrl\"")
+    buildConfigField("String", "SUPABASE_AUTH_ANON_KEY", "\"$supabaseAuthAnonKey\"")
+    buildConfigField("String", "SUPABASE_AUTH_CALLBACK_URL", "\"$supabaseAuthCallbackUrl\"")
+
+    val supabaseVoiceUrl = (System.getenv("SUPABASE_VOICE_URL")
+      ?: (project.findProperty("SUPABASE_VOICE_URL") as? String)
+      ?: System.getenv("SUPABASE_URL")
       ?: (project.findProperty("SUPABASE_URL") as? String)
       ?: "https://bcilgwrhhyafgszbdrco.supabase.co").replace("\"", "")
-    val supabaseAnonKey = (System.getenv("SUPABASE_ANON_KEY")
+    val supabaseVoiceAnonKey = (System.getenv("SUPABASE_VOICE_ANON_KEY")
+      ?: (project.findProperty("SUPABASE_VOICE_ANON_KEY") as? String)
+      ?: System.getenv("SUPABASE_ANON_KEY")
       ?: (project.findProperty("SUPABASE_ANON_KEY") as? String)
       ?: "sb_publishable_ErGgajlfXv9r5_b9fLVD_A_50Sq36bL").replace("\"", "")
-    buildConfigField("String", "SUPABASE_URL", "\"$supabaseUrl\"")
-    buildConfigField("String", "SUPABASE_ANON_KEY", "\"$supabaseAnonKey\"")
+    buildConfigField("String", "SUPABASE_VOICE_URL", "\"$supabaseVoiceUrl\"")
+    buildConfigField("String", "SUPABASE_VOICE_ANON_KEY", "\"$supabaseVoiceAnonKey\"")
+
     val spotifyClientId = (System.getenv("SPOTIFY_CLIENT_ID")
       ?: (project.findProperty("SPOTIFY_CLIENT_ID") as? String)
       ?: "").replace("\"", "")

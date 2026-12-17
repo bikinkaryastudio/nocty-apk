@@ -624,7 +624,8 @@ class PreferencesRepository(private val context: Context) {
         val playlist = UserPlaylist(
             id = "pl_${UUID.randomUUID().toString().take(8)}",
             name = name.trim().ifBlank { "Midnight Mix" },
-            tracks = tracks.distinctBy { it.id }
+            tracks = tracks.distinctBy { it.id },
+            coverUrl = tracks.firstOrNull { !it.coverUrl.isNullOrBlank() }?.coverUrl
         )
         context.noctyDataStore.edit { prefs ->
             val existing = prefs[Keys.PLAYLISTS_JSON]
@@ -635,18 +636,150 @@ class PreferencesRepository(private val context: Context) {
         return playlist
     }
 
-    suspend fun addTrackToPlaylist(playlistId: String, track: Track) {
+    data class SyncedPlaylistUpsertResult(
+        val playlist: UserPlaylist,
+        val addedTracksCount: Int
+    )
+
+    suspend fun upsertSyncedPlaylist(
+        sourcePlaylistId: String,
+        sourcePlatform: String,
+        name: String,
+        incomingTracks: List<Track>,
+        coverUrl: String? = null,
+        sourceUrl: String? = null,
+        keepSynced: Boolean = true,
+        existingPlaylistId: String? = null
+    ): SyncedPlaylistUpsertResult {
+        var resultPlaylist: UserPlaylist? = null
+        var addedCount = 0
+        val now = System.currentTimeMillis()
+        context.noctyDataStore.edit { prefs ->
+            val existing = prefs[Keys.PLAYLISTS_JSON]
+                ?.let { runCatching { json.decodeFromString<List<UserPlaylist>>(it) }.getOrNull() }
+                .orEmpty()
+
+            val matchIdx = existing.indexOfFirst { pl ->
+                (existingPlaylistId != null && pl.id == existingPlaylistId) ||
+                    (pl.sourcePlaylistId == sourcePlaylistId && pl.sourcePlatform == sourcePlatform)
+            }
+
+            if (matchIdx >= 0) {
+                val current = existing[matchIdx]
+                val seenIds = current.tracks.map { it.id }.toMutableSet()
+                val seenVids = current.tracks.mapNotNull { it.videoId?.takeIf(String::isNotBlank) }.toMutableSet()
+                val seenKeys = current.tracks.map { com.example.data.remote.RadioTextNormalizer.normalizedTrackKey(it) }.toMutableSet()
+
+                val newOnly = mutableListOf<Track>()
+                for (tr in incomingTracks) {
+                    val key = com.example.data.remote.RadioTextNormalizer.normalizedTrackKey(tr)
+                    val vid = tr.videoId?.takeIf { it.isNotBlank() }
+                    if (tr.id in seenIds) continue
+                    if (vid != null && vid in seenVids) continue
+                    if (key in seenKeys) continue
+                    seenIds += tr.id
+                    if (vid != null) seenVids += vid
+                    seenKeys += key
+                    newOnly += tr
+                }
+                addedCount = newOnly.size
+                val mergedTracks = current.tracks + newOnly
+                val updated = current.copy(
+                    name = name.trim().ifBlank { current.name },
+                    tracks = mergedTracks,
+                    coverUrl = coverUrl ?: current.coverUrl ?: mergedTracks.firstOrNull { !it.coverUrl.isNullOrBlank() }?.coverUrl,
+                    sourcePlaylistId = sourcePlaylistId,
+                    sourcePlatform = sourcePlatform,
+                    sourceUrl = sourceUrl ?: current.sourceUrl,
+                    keepSynced = keepSynced,
+                    lastSyncedAtMs = now
+                )
+                resultPlaylist = updated
+                val mutableList = existing.toMutableList()
+                mutableList[matchIdx] = updated
+                prefs[Keys.PLAYLISTS_JSON] = json.encodeToString(mutableList)
+            } else {
+                val seenKeys = mutableSetOf<String>()
+                val seenVids = mutableSetOf<String>()
+                val dedupedIncoming = incomingTracks.filter { tr ->
+                    val key = com.example.data.remote.RadioTextNormalizer.normalizedTrackKey(tr)
+                    val vid = tr.videoId?.takeIf { it.isNotBlank() }
+                    val ok = key !in seenKeys && (vid == null || vid !in seenVids)
+                    if (ok) {
+                        seenKeys += key
+                        if (vid != null) seenVids += vid
+                    }
+                    ok
+                }.distinctBy { it.id }
+
+                addedCount = dedupedIncoming.size
+                val created = UserPlaylist(
+                    id = "pl_sync_${sourcePlatform.take(3)}_${UUID.randomUUID().toString().take(6)}",
+                    name = name.trim().ifBlank { "Synced Playlist" },
+                    tracks = dedupedIncoming,
+                    createdAtMs = now,
+                    coverUrl = coverUrl ?: dedupedIncoming.firstOrNull { !it.coverUrl.isNullOrBlank() }?.coverUrl,
+                    sourcePlaylistId = sourcePlaylistId,
+                    sourcePlatform = sourcePlatform,
+                    sourceUrl = sourceUrl,
+                    keepSynced = keepSynced,
+                    lastSyncedAtMs = now
+                )
+                resultPlaylist = created
+                prefs[Keys.PLAYLISTS_JSON] = json.encodeToString(listOf(created) + existing)
+            }
+        }
+        return SyncedPlaylistUpsertResult(
+            playlist = resultPlaylist ?: UserPlaylist(
+                id = "pl_${UUID.randomUUID().toString().take(8)}",
+                name = name,
+                tracks = incomingTracks,
+                sourcePlaylistId = sourcePlaylistId,
+                sourcePlatform = sourcePlatform,
+                sourceUrl = sourceUrl,
+                keepSynced = keepSynced,
+                lastSyncedAtMs = now
+            ),
+            addedTracksCount = addedCount
+        )
+    }
+
+    suspend fun setPlaylistKeepSynced(playlistId: String, keepSynced: Boolean): UserPlaylist? {
+        var updatedTarget: UserPlaylist? = null
         context.noctyDataStore.edit { prefs ->
             val existing = prefs[Keys.PLAYLISTS_JSON]
                 ?.let { runCatching { json.decodeFromString<List<UserPlaylist>>(it) }.getOrNull() }
                 .orEmpty()
             val updated = existing.map { pl ->
-                if (pl.id == playlistId && pl.tracks.none { it.id == track.id }) {
-                    pl.copy(tracks = pl.tracks + track)
+                if (pl.id == playlistId) {
+                    pl.copy(keepSynced = keepSynced).also { updatedTarget = it }
                 } else pl
             }
             prefs[Keys.PLAYLISTS_JSON] = json.encodeToString(updated)
         }
+        return updatedTarget
+    }
+
+    suspend fun addTrackToPlaylist(playlistId: String, track: Track): UserPlaylist? {
+        var updatedTarget: UserPlaylist? = null
+        context.noctyDataStore.edit { prefs ->
+            val existing = prefs[Keys.PLAYLISTS_JSON]
+                ?.let { runCatching { json.decodeFromString<List<UserPlaylist>>(it) }.getOrNull() }
+                .orEmpty()
+            val incomingKey = com.example.data.remote.RadioTextNormalizer.normalizedTrackKey(track)
+            val updated = existing.map { pl ->
+                val alreadyExists = pl.tracks.any {
+                    it.id == track.id ||
+                        (!track.videoId.isNullOrBlank() && it.videoId == track.videoId) ||
+                        com.example.data.remote.RadioTextNormalizer.normalizedTrackKey(it) == incomingKey
+                }
+                if (pl.id == playlistId && !alreadyExists) {
+                    pl.copy(tracks = pl.tracks + track).also { updatedTarget = it }
+                } else pl
+            }
+            prefs[Keys.PLAYLISTS_JSON] = json.encodeToString(updated)
+        }
+        return updatedTarget
     }
 
     suspend fun addLocalTracks(tracks: List<Track>) {

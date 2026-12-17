@@ -131,6 +131,7 @@ import com.example.ui.screens.SearchOverlayScreen
 import com.example.ui.screens.ServiceImportBottomSheet
 import com.example.ui.screens.ServiceManageDialog
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.SpotifyWebLoginDialog
 import com.example.ui.screens.launchServiceAuthFlow
 import com.example.ui.screens.renderLiveRoastBitmap9x16
 import com.example.ui.screens.saveSocialCardBitmapToGallery
@@ -257,6 +258,7 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
     val spotifyConnection by viewModel.spotifyConnection.collectAsStateWithLifecycle()
     val ytMusicConnection by viewModel.ytMusicConnection.collectAsStateWithLifecycle()
     val playlistImportProgress by viewModel.playlistImportProgress.collectAsStateWithLifecycle()
+    val resyncingPlaylistId by viewModel.resyncingPlaylistId.collectAsStateWithLifecycle()
     val dmThreads by viewModel.dmThreads.collectAsStateWithLifecycle()
     val dmUnreadCount = remember(dmThreads) { dmThreads.sumOf { it.unreadCount } }
     val socialUsers by viewModel.socialUsers.collectAsStateWithLifecycle()
@@ -284,6 +286,7 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
     var activeImportService by remember { mutableStateOf<ConnectedMusicService?>(null) }
     var instantLinkGuideActive by remember { mutableStateOf(false) }
     var showServiceImportSheet by remember { mutableStateOf(false) }
+    var showSpotifyWebLoginDialog by remember { mutableStateOf(false) }
     var manageDialogService by remember { mutableStateOf<ConnectedMusicService?>(null) }
     var exploreAutoFocusTick by remember { mutableIntStateOf(0) }
     var activeRoastDetailSheet by remember { mutableStateOf<DynamicIslandRoastReaction?>(null) }
@@ -414,6 +417,21 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                     }
                 }
             }
+        }
+    }
+
+    LaunchedEffect(showServiceImportSheet, activeImportService, ytMusicConnection.isConnected) {
+        if (showServiceImportSheet &&
+            activeImportService == ConnectedMusicService.YOUTUBE_MUSIC &&
+            !ytMusicConnection.isConnected
+        ) {
+            val activity = context as? Activity ?: return@LaunchedEffect
+            ytMusicOAuthManager.trySilentRefreshAccessToken(
+                activity = activity,
+                onSilentAuthorized = { token ->
+                    viewModel.completeYtMusicOAuthAuthorization(token)
+                }
+            )
         }
     }
 
@@ -783,7 +801,10 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                                     onPlayTrack = viewModel::playTrack,
                                     onToggleFavorite = viewModel::toggleFavorite,
                                     onOpenArtist = viewModel::openArtistProfile,
-                                    onImportNoctyBackupJson = { rawJson -> viewModel.importNoctyBackupJson(rawJson) }
+                                    onImportNoctyBackupJson = { rawJson -> viewModel.importNoctyBackupJson(rawJson) },
+                                    resyncingPlaylistId = resyncingPlaylistId,
+                                    onResyncPlaylist = viewModel::resyncUserPlaylist,
+                                    onToggleKeepSynced = viewModel::togglePlaylistKeepSynced
                                 )
 
                                 NoctyTab.TWIN -> NoctySocialScreen(
@@ -894,6 +915,9 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                                                 activeImportService = ConnectedMusicService.SPOTIFY
                                                 instantLinkGuideActive = true
                                                 showServiceImportSheet = true
+                                            },
+                                            onOpenSpotifyLogin = {
+                                                showSpotifyWebLoginDialog = true
                                             }
                                         )
                                     },
@@ -1008,6 +1032,9 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                                     activeImportService = ConnectedMusicService.SPOTIFY
                                     instantLinkGuideActive = true
                                     showServiceImportSheet = true
+                                },
+                                onOpenSpotifyLogin = {
+                                    showSpotifyWebLoginDialog = true
                                 }
                             )
                         },
@@ -1435,7 +1462,7 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                     }
                 }
 
-                // Spotify Unlimited Sync & YouTube Music OAuth Playlist Importer Bottom Sheet
+                // Zero-Paste Spotify & YouTube Music Playlist Sync Bottom Sheet
                 if (showServiceImportSheet) {
                     val connState = when (activeImportService) {
                         ConnectedMusicService.SPOTIFY -> spotifyConnection
@@ -1443,7 +1470,7 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                         null -> null
                     }
                     ServiceImportBottomSheet(
-                        title = activeImportService?.title ?: "Impor Playlist",
+                        title = activeImportService?.title ?: "Sinkronisasi Playlist",
                         initialService = activeImportService,
                         serviceConnection = connState,
                         importProgress = playlistImportProgress,
@@ -1455,6 +1482,9 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                                 onShowSpotifyInstantSyncGuide = {
                                     activeImportService = ConnectedMusicService.SPOTIFY
                                     instantLinkGuideActive = true
+                                },
+                                onOpenSpotifyLogin = {
+                                    showSpotifyWebLoginDialog = true
                                 }
                             )
                         },
@@ -1474,7 +1504,37 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                         },
                         onImportBackupJson = { rawJson -> viewModel.importNoctyBackupJson(rawJson) },
                         instantLinkGuideActive = instantLinkGuideActive,
-                        onResyncService = { svc -> viewModel.resyncMusicService(svc) }
+                        onResyncService = { svc -> viewModel.resyncMusicService(svc) },
+                        spotifyConnection = spotifyConnection,
+                        ytMusicConnection = ytMusicConnection,
+                        userPlaylists = userPlaylists,
+                        onSyncSelectedPlaylists = viewModel::syncSelectedServicePlaylists,
+                        onSearchManualMatch = viewModel::searchManualRematchTracks,
+                        onResolveUnmatchedTrack = viewModel::resolveUnmatchedSyncTrack,
+                        onOpenLibraryPlaylists = {
+                            viewModel.setLibraryFilter(LibraryFilter.PLAYLISTS)
+                            viewModel.selectTab(NoctyTab.LIBRARY)
+                        }
+                    )
+                }
+
+                // In-App Spotify WebView Account Connection (Zero-Paste)
+                if (showSpotifyWebLoginDialog) {
+                    SpotifyWebLoginDialog(
+                        onSessionCaptured = { cookieHeader ->
+                            showSpotifyWebLoginDialog = false
+                            activeImportService = ConnectedMusicService.SPOTIFY
+                            instantLinkGuideActive = false
+                            showServiceImportSheet = true
+                            viewModel.completeSpotifyWebViewSession(cookieHeader)
+                        },
+                        onFallbackManualLink = {
+                            showSpotifyWebLoginDialog = false
+                            activeImportService = ConnectedMusicService.SPOTIFY
+                            instantLinkGuideActive = true
+                            showServiceImportSheet = true
+                        },
+                        onDismiss = { showSpotifyWebLoginDialog = false }
                     )
                 }
 

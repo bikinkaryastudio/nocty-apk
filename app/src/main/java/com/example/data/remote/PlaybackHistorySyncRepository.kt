@@ -35,7 +35,7 @@ import kotlinx.coroutines.withContext
 class PlaybackHistorySyncRepository(
     context: Context,
     private val localLibraryRepository: NoctyLocalLibraryRepository,
-    private val supabase: SupabaseClient = SupabaseClientProvider.client
+    private val supabase: SupabaseClient = SupabaseClientProvider.authClient
 ) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

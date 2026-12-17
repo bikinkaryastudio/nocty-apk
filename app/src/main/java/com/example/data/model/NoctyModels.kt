@@ -137,7 +137,13 @@ data class UserPlaylist(
     val id: String,
     val name: String,
     val tracks: List<Track> = emptyList(),
-    val createdAtMs: Long = System.currentTimeMillis()
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val coverUrl: String? = null,
+    val sourcePlaylistId: String? = null,
+    val sourcePlatform: String? = null,
+    val sourceUrl: String? = null,
+    val keepSynced: Boolean = false,
+    val lastSyncedAtMs: Long? = null
 )
 
 enum class SpaceCardType {
@@ -331,7 +337,21 @@ data class ServicePlaylist(
     val matchedTracks: List<Track> = emptyList(),
     val isLikedCollection: Boolean = false,
     val totalTrackCount: Int = 0,
-    val sourceUrl: String? = null
+    val sourceUrl: String? = null,
+    val privacyLabel: String? = null
+)
+
+@Serializable
+data class UnmatchedSyncTrack(
+    val id: String,
+    val sourceTitle: String,
+    val sourceArtist: String,
+    val sourceAlbum: String = "",
+    val coverUrl: String? = null,
+    val durationMs: Long = 200_000L,
+    val targetPlaylistId: String = "",
+    val targetPlaylistName: String = "",
+    val reason: String = "Tidak ditemukan kecocokan audio yang bersih"
 )
 
 data class ServiceConnectionState(
@@ -350,9 +370,13 @@ data class PlaylistImportProgress(
     val matchedCount: Int = 0,
     val totalCount: Int = 0,
     val previewTracks: List<Track> = emptyList(),
+    val unmatchedTracks: List<UnmatchedSyncTrack> = emptyList(),
     val errorMessage: String? = null,
     val sourceService: ConnectedMusicService? = null,
-    val statusMessage: String = ""
+    val statusMessage: String = "",
+    val syncedPlaylistsCount: Int = 0,
+    val totalPlaylistsCount: Int = 0,
+    val lastSyncedUserPlaylistId: String? = null
 )
 
 @Serializable

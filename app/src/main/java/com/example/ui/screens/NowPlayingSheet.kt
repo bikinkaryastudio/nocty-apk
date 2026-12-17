@@ -14,6 +14,7 @@ import android.view.TextureView
 import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -38,6 +39,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -127,10 +129,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -155,9 +159,12 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -731,9 +738,15 @@ fun NowPlayingSheet(
                                     track = track,
                                     lyrics = lyrics,
                                     isLoading = lyricsLoading,
+                                    isPlaying = playbackState.isPlaying,
+                                    playbackSpeed = playbackState.dspState.playbackSpeed,
                                     positionMs = playbackState.positionMs,
+                                    durationMs = safeDuration,
                                     offsetMs = lyricOffsetMs,
+                                    accentColor = playbackState.dominantColor,
                                     onSeekTo = onSeekTo,
+                                    onAdjustOffset = onAdjustLyricOffset,
+                                    onResetOffset = onResetLyricOffset,
                                     onCloseLyrics = { viewMode = NowPlayingViewMode.ARTWORK },
                                     onOpenLyricCard = { quote -> lyricCardQuote = quote }
                                 )
@@ -3720,166 +3733,507 @@ private fun SyncedLyricsStage(
     track: Track,
     lyrics: List<LyricLine>,
     isLoading: Boolean,
+    isPlaying: Boolean,
+    playbackSpeed: Float,
     positionMs: Long,
+    durationMs: Long,
     offsetMs: Long,
+    accentColor: Color,
     onSeekTo: (Long) -> Unit,
+    onAdjustOffset: (Long) -> Unit,
+    onResetOffset: () -> Unit,
     onCloseLyrics: () -> Unit,
     onOpenLyricCard: (String) -> Unit
 ) {
     val strings = LocalNoctyStrings.current
+    val isIndonesian = strings.language == NoctyLanguage.INDONESIAN
     val listState = rememberLazyListState()
+    val haptics = LocalHapticFeedback.current
+    val density = LocalDensity.current
 
-    val effectiveMs = positionMs + offsetMs
-    val activeIndex = remember(lyrics, effectiveMs) {
-        lyrics.indexOfLast { it.timestampMs <= effectiveMs }.coerceAtLeast(0)
-    }
-
-    LaunchedEffect(track.id, activeIndex, lyrics.size) {
-        if (lyrics.isNotEmpty() && activeIndex in lyrics.indices) {
-            listState.animateScrollToItem((activeIndex - 2).coerceAtLeast(0))
+    // High-FPS playhead interpolation between 200ms player ticks for silky line highlighting
+    var livePositionMs by remember(track.id) { mutableLongStateOf(positionMs) }
+    LaunchedEffect(track.id, positionMs, isPlaying, playbackSpeed) {
+        livePositionMs = positionMs
+        if (!isPlaying) return@LaunchedEffect
+        var lastFrameNanos = 0L
+        while (isActive) {
+            withFrameNanos { frameNanos ->
+                if (lastFrameNanos != 0L) {
+                    val dtMs = ((frameNanos - lastFrameNanos) / 1_000_000L).coerceIn(0L, 64L)
+                    val delta = (dtMs * playbackSpeed.coerceIn(0.5f, 2.0f)).toLong()
+                    livePositionMs = (livePositionMs + delta).coerceAtMost(positionMs + 320L)
+                }
+                lastFrameNanos = frameNanos
+            }
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onCloseLyrics
-            )
-    ) {
-        when {
-            isLoading -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator(color = Color.White)
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text(
-                            text = strings.searchingLyrics,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Color.White.copy(alpha = 0.68f)
-                        )
-                    }
-                }
-            }
+    val effectiveMs = livePositionMs + offsetMs
+    val activeIndex = remember(lyrics, effectiveMs) {
+        if (lyrics.isEmpty()) -1 else lyrics.indexOfLast { it.timestampMs <= effectiveMs }.coerceAtLeast(0)
+    }
 
-            lyrics.isEmpty() -> {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(24.dp),
-                    contentAlignment = Alignment.Center
+    val currentLineStartMs = lyrics.getOrNull(activeIndex)?.timestampMs ?: 0L
+    val nextLineStartMs = lyrics.getOrNull(activeIndex + 1)?.timestampMs
+        ?: durationMs.coerceAtLeast(currentLineStartMs + 4_000L)
+    val lineSpanMs = (nextLineStartMs - currentLineStartMs).coerceAtLeast(600L)
+    val activeLineProgress = if (activeIndex >= 0) {
+        ((effectiveMs - currentLineStartMs).toFloat() / lineSpanMs.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+
+    var isManualBrowsing by remember(track.id) { mutableStateOf(false) }
+    var isProgrammaticScroll by remember(track.id) { mutableStateOf(false) }
+    var resyncNonce by remember(track.id) { mutableIntStateOf(0) }
+
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (listState.isScrollInProgress && !isProgrammaticScroll) {
+            isManualBrowsing = true
+        }
+    }
+    LaunchedEffect(isManualBrowsing, listState.isScrollInProgress) {
+        if (isManualBrowsing && !listState.isScrollInProgress) {
+            delay(3_500L)
+            isManualBrowsing = false
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Top Utility Bar: Sync Status | Fine Timing Offset | Close Lyrics
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            LiquidGlassSurface(
+                shape = CircleShape,
+                modifier = Modifier.testTag("lyrics_synced_badge")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    Icon(
+                        imageVector = Icons.Rounded.GraphicEq,
+                        contentDescription = null,
+                        tint = accentColor,
+                        modifier = Modifier.size(14.dp)
+                    )
                     Text(
-                        text = strings.noLyricsAvailable,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = Color.White.copy(alpha = 0.68f),
-                        textAlign = TextAlign.Center
+                        text = strings.syncedLyricsLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White.copy(alpha = 0.92f)
                     )
                 }
             }
 
-            else -> {
-                LazyColumn(
-                    state = listState,
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 64.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                        .drawWithContent {
-                            drawContent()
-                            drawRect(
-                                brush = Brush.verticalGradient(
-                                    0f to Color.Transparent,
-                                    0.14f to Color.Black,
-                                    0.86f to Color.Black,
-                                    1f to Color.Transparent
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (lyrics.isNotEmpty()) {
+                    LiquidGlassSurface(shape = CircleShape) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "-0.5s",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                color = Color.White.copy(alpha = 0.85f),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(CircleShape)
+                                    .clickable { onAdjustOffset(-500L) }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    .testTag("lyrics_offset_minus")
+                            )
+                            val offsetSecText = if (offsetMs == 0L) {
+                                "0.0s"
+                            } else {
+                                val sign = if (offsetMs > 0L) "+" else ""
+                                "$sign${"%.1f".format(offsetMs / 1000.0)}s"
+                            }
+                            Text(
+                                text = offsetSecText,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontFeatureSettings = "tnum"
                                 ),
-                                blendMode = BlendMode.DstIn
+                                color = if (offsetMs == 0L) Color.White.copy(alpha = 0.65f) else accentColor,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(CircleShape)
+                                    .clickable { onResetOffset() }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                                    .testTag("lyrics_offset_reset")
+                            )
+                            Text(
+                                text = "+0.5s",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                color = Color.White.copy(alpha = 0.85f),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(CircleShape)
+                                    .clickable { onAdjustOffset(500L) }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    .testTag("lyrics_offset_plus")
                             )
                         }
-                ) {
-                    itemsIndexed(lyrics, key = { idx, line -> "${line.timestampMs}_$idx" }) { idx, line ->
-                        val dist = kotlin.math.abs(idx - activeIndex)
-                        val isActive = dist == 0
-                        val targetAlpha = when {
-                            isActive -> 1f
-                            dist == 1 -> 0.48f
-                            dist == 2 -> 0.26f
-                            else -> 0.17f
-                        }
-                        val animatedAlpha by animateFloatAsState(
-                            targetValue = targetAlpha,
-                            animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
-                            label = "lyricAlpha"
-                        )
-                        val activeScale by animateFloatAsState(
-                            targetValue = if (isActive) 1.04f else 1f,
-                            animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
-                            label = "lyricScale"
-                        )
-                        val blurRadius = when {
-                            dist == 0 -> 0.dp
-                            dist == 1 -> 0.6.dp
-                            dist == 2 -> 1.8.dp
-                            else -> 3.4.dp
-                        }
-                        val fontSize = when {
-                            isActive -> 26.sp
-                            dist == 1 -> 21.sp
-                            dist == 2 -> 19.sp
-                            else -> 17.5.sp
-                        }
-                        val lineHeight = when {
-                            isActive -> 33.sp
-                            dist == 1 -> 28.sp
-                            dist == 2 -> 25.sp
-                            else -> 24.sp
-                        }
-                        val letterSpacing = when {
-                            isActive -> (-0.6).sp
-                            dist == 1 -> (-0.35).sp
-                            else -> (-0.2).sp
-                        }
+                    }
+                }
 
-                        IosEmojiText(
-                            text = line.text,
-                            style = MaterialTheme.typography.headlineMedium.copy(
-                                fontFamily = PlusJakartaSansFontFamily,
-                                fontSize = fontSize,
-                                lineHeight = lineHeight,
-                                letterSpacing = letterSpacing,
-                                shadow = if (isActive) {
-                                    Shadow(
-                                        color = Color.White.copy(alpha = 0.45f),
-                                        offset = Offset.Zero,
-                                        blurRadius = 16f
+                IconButton(
+                    onClick = onCloseLyrics,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("lyrics_close_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = strings.close,
+                        tint = Color.White.copy(alpha = 0.88f),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onCloseLyrics
+                )
+        ) {
+            val viewportHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
+
+            LaunchedEffect(track.id, activeIndex, lyrics.size, isManualBrowsing, resyncNonce) {
+                if (!isManualBrowsing && lyrics.isNotEmpty() && activeIndex in lyrics.indices) {
+                    isProgrammaticScroll = true
+                    try {
+                        val visibleItem = listState.layoutInfo.visibleItemsInfo
+                            .firstOrNull { it.index == activeIndex }
+                        if (visibleItem != null) {
+                            val desiredTop = (viewportHeightPx * 0.27f) - (visibleItem.size * 0.14f)
+                            val delta = visibleItem.offset - desiredTop
+                            if (kotlin.math.abs(delta) > 6f) {
+                                listState.animateScrollBy(
+                                    value = delta,
+                                    animationSpec = spring(
+                                        dampingRatio = 0.90f,
+                                        stiffness = Spring.StiffnessLow
                                     )
-                                } else null
-                            ),
-                            fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.SemiBold,
-                            color = Color.White.copy(alpha = animatedAlpha),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .graphicsLayer {
-                                    scaleX = activeScale
-                                    scaleY = activeScale
-                                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0.5f)
-                                }
-                                .clip(RoundedCornerShape(12.dp))
-                                .combinedClickable(
-                                    onClick = { onSeekTo(line.timestampMs) },
-                                    onLongClick = { onOpenLyricCard(line.text) }
                                 )
-                                .then(if (blurRadius > 0.dp) Modifier.blur(blurRadius) else Modifier)
-                                .padding(vertical = 3.dp)
+                            }
+                        } else {
+                            listState.animateScrollToItem(
+                                index = activeIndex,
+                                scrollOffset = -(viewportHeightPx * 0.24f).toInt()
+                            )
+                        }
+                    } finally {
+                        isProgrammaticScroll = false
+                    }
+                }
+            }
+
+            when {
+                isLoading -> {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            CircularProgressIndicator(color = Color.White)
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = strings.searchingLyrics,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color.White.copy(alpha = 0.68f)
+                            )
+                        }
+                    }
+                }
+
+                lyrics.isEmpty() -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = strings.noLyricsAvailable,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = Color.White.copy(alpha = 0.68f),
+                            textAlign = TextAlign.Center
                         )
+                    }
+                }
+
+                else -> {
+                    LazyColumn(
+                        state = listState,
+                        contentPadding = PaddingValues(
+                            start = 2.dp,
+                            end = 2.dp,
+                            top = 36.dp,
+                            bottom = 84.dp
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("lyrics_stage_list")
+                            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                            .drawWithContent {
+                                drawContent()
+                                drawRect(
+                                    brush = Brush.verticalGradient(
+                                        0f to Color.Transparent,
+                                        0.10f to Color.Black,
+                                        0.86f to Color.Black,
+                                        1f to Color.Transparent
+                                    ),
+                                    blendMode = BlendMode.DstIn
+                                )
+                            }
+                    ) {
+                        itemsIndexed(lyrics, key = { idx, line -> "${line.timestampMs}_$idx" }) { idx, line ->
+                            val dist = kotlin.math.abs(idx - activeIndex)
+                            val isActive = idx == activeIndex
+                            val isPast = idx < activeIndex
+
+                            val targetAlpha = when {
+                                isActive -> 1f
+                                isPast -> 0.36f
+                                dist == 1 -> 0.56f
+                                dist == 2 -> 0.32f
+                                else -> 0.20f
+                            }
+                            val animatedAlpha by animateFloatAsState(
+                                targetValue = targetAlpha,
+                                animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+                                label = "lyricAlpha"
+                            )
+                            val activeScale by animateFloatAsState(
+                                targetValue = if (isActive) 1.03f else 1f,
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMediumLow
+                                ),
+                                label = "lyricScale"
+                            )
+                            val highlightBg by animateColorAsState(
+                                targetValue = if (isActive) {
+                                    accentColor.copy(alpha = 0.16f)
+                                } else {
+                                    Color.Transparent
+                                },
+                                animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+                                label = "lyricHighlightBg"
+                            )
+                            val highlightBorder by animateColorAsState(
+                                targetValue = if (isActive) {
+                                    accentColor.copy(alpha = 0.38f)
+                                } else {
+                                    Color.Transparent
+                                },
+                                animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+                                label = "lyricHighlightBorder"
+                            )
+                            val blurRadius = when {
+                                isActive || isManualBrowsing -> 0.dp
+                                dist == 1 -> 0.45.dp
+                                dist == 2 -> 1.3.dp
+                                else -> 2.4.dp
+                            }
+                            val fontSize = when {
+                                isActive -> 24.sp
+                                dist == 1 -> 20.sp
+                                dist == 2 -> 18.5.sp
+                                else -> 17.sp
+                            }
+                            val lineHeight = when {
+                                isActive -> 31.sp
+                                dist == 1 -> 27.sp
+                                dist == 2 -> 24.sp
+                                else -> 23.sp
+                            }
+                            val letterSpacing = when {
+                                isActive -> (-0.5).sp
+                                dist == 1 -> (-0.3).sp
+                                else -> (-0.15).sp
+                            }
+
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(highlightBg)
+                                    .then(
+                                        if (isActive) {
+                                            Modifier.border(
+                                                0.9.dp,
+                                                highlightBorder,
+                                                RoundedCornerShape(18.dp)
+                                            )
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                                    .combinedClickable(
+                                        onClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            isManualBrowsing = false
+                                            onSeekTo(line.timestampMs)
+                                            resyncNonce++
+                                        },
+                                        onLongClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onOpenLyricCard(line.text)
+                                        }
+                                    )
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                                    .testTag("lyrics_line_$idx"),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.Top
+                                ) {
+                                    IosEmojiText(
+                                        text = line.text,
+                                        style = MaterialTheme.typography.headlineMedium.copy(
+                                            fontFamily = PlusJakartaSansFontFamily,
+                                            fontSize = fontSize,
+                                            lineHeight = lineHeight,
+                                            letterSpacing = letterSpacing,
+                                            shadow = if (isActive) {
+                                                Shadow(
+                                                    color = accentColor.copy(alpha = 0.55f),
+                                                    offset = Offset.Zero,
+                                                    blurRadius = 18f
+                                                )
+                                            } else null
+                                        ),
+                                        fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                        color = Color.White.copy(alpha = animatedAlpha),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .graphicsLayer {
+                                                scaleX = activeScale
+                                                scaleY = activeScale
+                                                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0.5f)
+                                            }
+                                            .then(if (blurRadius > 0.dp) Modifier.blur(blurRadius) else Modifier)
+                                    )
+
+                                    if (isActive || isManualBrowsing) {
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = formatDurationMs(line.timestampMs),
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                fontFeatureSettings = "tnum"
+                                            ),
+                                            color = if (isActive) {
+                                                Color.White.copy(alpha = 0.85f)
+                                            } else {
+                                                Color.White.copy(alpha = 0.45f)
+                                            },
+                                            modifier = Modifier.padding(top = 5.dp)
+                                        )
+                                    }
+                                }
+
+                                AnimatedVisibility(
+                                    visible = isActive,
+                                    enter = fadeIn(tween(220)),
+                                    exit = fadeOut(tween(180))
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(2.5.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.White.copy(alpha = 0.14f))
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth(activeLineProgress.coerceIn(0.02f, 1f))
+                                                .fillMaxHeight()
+                                                .clip(CircleShape)
+                                                .background(
+                                                    Brush.horizontalGradient(
+                                                        listOf(
+                                                            accentColor,
+                                                            Color.White
+                                                        )
+                                                    )
+                                                )
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Floating Resync Pill when user manually scrolls to browse/tap-to-seek
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = isManualBrowsing,
+                        enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.9f),
+                        exit = fadeOut(tween(180)) + scaleOut(targetScale = 0.9f),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 4.dp, bottom = 8.dp)
+                    ) {
+                        LiquidGlassSurface(
+                            shape = CircleShape,
+                            elevated = true,
+                            accentBorderColor = accentColor.copy(alpha = 0.55f),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(CircleShape)
+                                .clickable {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    isManualBrowsing = false
+                                    resyncNonce++
+                                }
+                                .testTag("lyrics_resync_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = if (isIndonesian) "Ikuti Lirik" else "Sync Now",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
     }
 }
+
 

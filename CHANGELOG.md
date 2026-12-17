@@ -2,6 +2,11 @@
 
 Semua pembaruan resmi aplikasi **NOCTY** dicatat di sini. Saat nomor `versionName` di `app/build.gradle.kts` dinaikkan dan di-push ke branch `main`, GitHub Actions akan otomatis merilis APK baru beserta catatan rilis versi terkait.
 
+## [1.5.3] - 2026-12-17
+### Yang Baru
+- **Perbaikan Koneksi Google Auth Supabase & Stabilitas Sinkronisasi Real-Time:** Pemisahan penuh antara **Supabase Auth Client** (Google Sign-In / sesi pengguna) dan **Supabase Voice & Twin Client** (query serta langganan real-time `twin_rooms` dan `twin_members`) agar autentikasi dan ruang Twin tetap stabil tanpa tertukar.
+- **Lirik Tersinkronisasi Real-Time & Tap-to-Seek:** Pengguliran lirik otomatis ber-FPS tinggi di tampilan pemutar diperluas (*Now Playing*) dengan sorotan baris aktif yang halus, indikator progres baris langsung, penyesuaian *timing offset* cepat, tombol *Ikuti Lirik*, serta ketuk baris lirik untuk langsung melompat ke bagian lagu (*tap-to-seek*).
+
 ## [1.5.2] - 2026-12-16
 ### Yang Baru
 - **Redesign Tab Sosial & Animasi DM:** Tata letak *Clean Dark Activity Dashboard* yang lebih lega dan modern serta animasi bubble **DM** berbasis *spring* yang lebih halus.

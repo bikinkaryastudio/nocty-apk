@@ -144,7 +144,8 @@ data class DmRealtimeEvent(
 )
 
 class SupabaseTwinAndDmRepository(
-    private val supabase: SupabaseClient = SupabaseClientProvider.client
+    private val supabase: SupabaseClient = SupabaseClientProvider.voiceClient,
+    private val authSupabase: SupabaseClient = SupabaseClientProvider.authClient
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val json = Json { ignoreUnknownKeys = true }
@@ -163,7 +164,7 @@ class SupabaseTwinAndDmRepository(
     private var dmJob: Job? = null
 
     fun resolveCurrentUserId(fallbackId: String): String =
-        runCatching { supabase.auth.currentUserOrNull()?.id }.getOrNull()
+        runCatching { authSupabase.auth.currentUserOrNull()?.id }.getOrNull()
             ?.takeIf { it.isNotBlank() }
             ?: fallbackId
 

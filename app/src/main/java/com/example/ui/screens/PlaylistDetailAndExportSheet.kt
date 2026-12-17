@@ -30,9 +30,11 @@ import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -41,6 +43,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -61,6 +64,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.model.ConnectedMusicService
 import com.example.data.model.Track
 import com.example.data.model.UserPlaylist
 import com.example.i18n.LocalNoctyStrings
@@ -79,7 +83,10 @@ fun PlaylistDetailModalSheet(
     isPlaying: Boolean,
     onPlayTrack: (Track, List<Track>) -> Unit,
     onOpenExportSheet: (UserPlaylist) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    isResyncing: Boolean = false,
+    onResyncPlaylist: (UserPlaylist) -> Unit = {},
+    onToggleKeepSynced: (Boolean) -> Unit = {}
 ) {
     val colors = NoctyTheme.colors
     val isIndo = LocalNoctyStrings.current.language == NoctyLanguage.INDONESIAN
@@ -216,6 +223,72 @@ fun PlaylistDetailModalSheet(
                     Icon(Icons.Rounded.IosShare, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color(0xFF40C8FF))
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(if (isIndo) "Ekspor" else "Export", color = Color(0xFF40C8FF), fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            if (!playlist.sourcePlaylistId.isNullOrBlank() && !playlist.sourcePlatform.isNullOrBlank()) {
+                val isSpotify = playlist.sourcePlatform == ConnectedMusicService.SPOTIFY.code
+                val accent = if (isSpotify) Color(0xFF1DB954) else Color(0xFFFF3B5C)
+                val platformLabel = if (isSpotify) "Spotify" else "YouTube Music"
+                LiquidGlassSurface(
+                    shape = RoundedCornerShape(16.dp),
+                    accentBorderColor = accent.copy(alpha = 0.42f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isIndo) "Tersinkron • $platformLabel" else "Synced • $platformLabel",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = accent
+                            )
+                            Text(
+                                text = if (isIndo) {
+                                    "Auto-sync harian: ${if (playlist.keepSynced) "Aktif" else "Mati"}"
+                                } else {
+                                    "Daily auto-sync: ${if (playlist.keepSynced) "On" else "Off"}"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary
+                            )
+                        }
+                        Switch(
+                            checked = playlist.keepSynced,
+                            onCheckedChange = onToggleKeepSynced,
+                            modifier = Modifier.testTag("playlist_detail_keep_synced_switch")
+                        )
+                        OutlinedButton(
+                            onClick = { onResyncPlaylist(playlist) },
+                            enabled = !isResyncing,
+                            shape = CircleShape,
+                            border = BorderStroke(1.dp, accent.copy(alpha = 0.6f)),
+                            modifier = Modifier.testTag("playlist_detail_resync_btn")
+                        ) {
+                            if (isResyncing) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                    color = accent
+                                )
+                            } else {
+                                Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(15.dp), tint = accent)
+                            }
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = if (isIndo) "Sync Ulang" else "Resync",
+                                color = accent,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
                 }
             }
 

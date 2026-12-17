@@ -66,6 +66,7 @@ import androidx.compose.material.icons.rounded.DataObject
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Surface
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
@@ -109,6 +110,9 @@ fun LibraryScreen(
     onOpenArtist: (String) -> Unit,
     onImportNoctyBackupJson: (String) -> Unit = {},
     hasIntegratedTopHeader: Boolean = false,
+    resyncingPlaylistId: String? = null,
+    onResyncPlaylist: (UserPlaylist) -> Unit = {},
+    onToggleKeepSynced: (String, Boolean) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val strings = LocalNoctyStrings.current
@@ -259,22 +263,11 @@ fun LibraryScreen(
             }
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Quick Import Strip: Primary Link Importer + Spotify & YouTube Music
+            // Quick Import Strip: Zero-Paste Spotify, YouTube Music, Link Importer, & Backup JSON
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 20.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                item {
-                    LibraryImportPillCard(
-                        icon = Icons.Rounded.Link,
-                        title = if (isIndonesian) "Impor via Link Playlist" else "Import Playlist Link",
-                        subtitle = if (isIndonesian) "Spotify / YT • Tanpa Login" else "Spotify / YT • No Login",
-                        accent = Color(0xFF40C8FF),
-                        connected = true,
-                        onClick = { onOpenServiceImportSheet(null) },
-                        testTag = "library_import_link"
-                    )
-                }
                 item {
                     LibraryImportPillCard(
                         icon = Icons.Rounded.GraphicEq,
@@ -282,7 +275,7 @@ fun LibraryScreen(
                         title = "Spotify",
                         subtitle = if (spotifyConnection.isConnected) {
                             "${spotifyConnection.playlists.size} playlist"
-                        } else if (isIndonesian) "Masuk / Link" else "Sign In / Link",
+                        } else if (isIndonesian) "Sync Akun" else "Connect Account",
                         accent = Color(0xFF1DB954),
                         connected = spotifyConnection.isConnected,
                         onClick = { onOpenServiceImportSheet(ConnectedMusicService.SPOTIFY) },
@@ -296,11 +289,22 @@ fun LibraryScreen(
                         title = "YouTube Music",
                         subtitle = if (ytMusicConnection.isConnected) {
                             "${ytMusicConnection.playlists.size} playlist"
-                        } else if (isIndonesian) "Masuk / Link" else "Sign In / Link",
+                        } else if (isIndonesian) "Sync Akun" else "Connect Account",
                         accent = Color(0xFFFF3B5C),
                         connected = ytMusicConnection.isConnected,
                         onClick = { onOpenServiceImportSheet(ConnectedMusicService.YOUTUBE_MUSIC) },
                         testTag = "library_import_ytmusic"
+                    )
+                }
+                item {
+                    LibraryImportPillCard(
+                        icon = Icons.Rounded.Link,
+                        title = if (isIndonesian) "Tempel Link" else "Paste Link",
+                        subtitle = if (isIndonesian) "Playlist Publik" else "Public Playlist",
+                        accent = Color(0xFF40C8FF),
+                        connected = true,
+                        onClick = { onOpenServiceImportSheet(null) },
+                        testTag = "library_import_link"
                     )
                 }
                 item {
@@ -400,13 +404,54 @@ fun LibraryScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            val platformBadge = when (pl.sourcePlatform) {
+                                ConnectedMusicService.SPOTIFY.code -> "Spotify"
+                                ConnectedMusicService.YOUTUBE_MUSIC.code -> "YT Music"
+                                else -> null
+                            }
                             Text(
-                                text = if (isIndonesian) "${pl.tracks.size} lagu • Ketuk untuk lihat & ekspor" else "${pl.tracks.size} songs • Tap to view & export",
+                                text = buildString {
+                                    append(if (isIndonesian) "${pl.tracks.size} lagu" else "${pl.tracks.size} songs")
+                                    if (platformBadge != null) {
+                                        append(" • $platformBadge")
+                                        if (pl.keepSynced) append(" • Auto")
+                                    } else {
+                                        append(if (isIndonesian) " • Ketuk untuk lihat" else " • Tap to view")
+                                    }
+                                },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.textSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                        }
+                        if (!pl.sourcePlaylistId.isNullOrBlank() && !pl.sourcePlatform.isNullOrBlank()) {
+                            val syncAccent = if (pl.sourcePlatform == ConnectedMusicService.SPOTIFY.code) {
+                                Color(0xFF1DB954)
+                            } else {
+                                Color(0xFFFF3B5C)
+                            }
+                            IconButton(
+                                onClick = { onResyncPlaylist(pl) },
+                                enabled = resyncingPlaylistId != pl.id,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("library_playlist_resync_${pl.id}")
+                            ) {
+                                if (resyncingPlaylistId == pl.id) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = syncAccent
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Sync,
+                                        contentDescription = if (isIndonesian) "Sync Ulang playlist" else "Resync playlist",
+                                        tint = syncAccent
+                                    )
+                                }
+                            }
                         }
                         IconButton(
                             onClick = { playlistForExport = pl },
@@ -486,15 +531,21 @@ fun LibraryScreen(
     }
 
     selectedPlaylistForDetail?.let { detailPlaylist ->
+        val livePlaylist = playlists.firstOrNull { it.id == detailPlaylist.id } ?: detailPlaylist
         PlaylistDetailModalSheet(
-            playlist = detailPlaylist,
+            playlist = livePlaylist,
             currentTrackId = currentTrackId,
             isPlaying = isPlaying,
             onPlayTrack = onPlayTrack,
             onOpenExportSheet = { target ->
                 playlistForExport = target
             },
-            onDismiss = { selectedPlaylistForDetail = null }
+            onDismiss = { selectedPlaylistForDetail = null },
+            isResyncing = resyncingPlaylistId == livePlaylist.id,
+            onResyncPlaylist = onResyncPlaylist,
+            onToggleKeepSynced = { enabled ->
+                onToggleKeepSynced(livePlaylist.id, enabled)
+            }
         )
     }
 

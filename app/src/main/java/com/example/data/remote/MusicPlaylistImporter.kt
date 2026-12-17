@@ -4,6 +4,7 @@ import com.example.data.model.ConnectedMusicService
 import com.example.data.model.ImportedTrackStub
 import com.example.data.model.ServicePlaylist
 import com.example.data.model.Track
+import com.example.data.model.UnmatchedSyncTrack
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -20,10 +21,16 @@ import kotlinx.serialization.json.jsonPrimitive
 import android.util.Base64
 import okhttp3.Request
 import java.net.URLDecoder
+import kotlin.math.abs
 
 class MusicPlaylistImporter(
     private val musicCatalogApi: MusicCatalogApi
 ) {
+
+    data class SmartTrackMatchResult(
+        val matchedTracks: List<Track>,
+        val unmatchedTracks: List<UnmatchedSyncTrack>
+    )
 
     data class ParsedExternalPlaylist(
         val title: String,
@@ -605,8 +612,210 @@ class MusicPlaylistImporter(
         results.filterNotNull()
     }
 
+    /**
+     * Background Smart Track Matcher for synced Spotify/external playlists:
+     * - Normalizes title & primary artist via [RadioTextNormalizer]
+     * - Filters out karaoke, instrumental, slowed+reverb, sped-up, nightcore, remix, koplo, reaction, podcast
+     *   (unless the source track title itself contains that term)
+     * - Enforces < 15s duration tolerance when both durations are known
+     * - Locks verified [Track.videoId] (1 Lagu = 1 videoId)
+     * - Collects failed tracks into [SmartTrackMatchResult.unmatchedTracks] for manual rematch
+     */
+    suspend fun matchTracksToNoctyPlayable(
+        sourceTracks: List<Track>,
+        targetPlaylistId: String,
+        targetPlaylistName: String,
+        onProgress: (processed: Int, total: Int, statusMessage: String) -> Unit
+    ): SmartTrackMatchResult = withContext(Dispatchers.IO) {
+        val total = sourceTracks.size
+        if (total == 0) return@withContext SmartTrackMatchResult(emptyList(), emptyList())
+
+        val semaphore = Semaphore(4)
+        val matchedByIdx = arrayOfNulls<Track>(total)
+        val unmatchedByIdx = arrayOfNulls<UnmatchedSyncTrack>(total)
+        var completed = 0
+
+        coroutineScope {
+            sourceTracks.mapIndexed { idx, src ->
+                async {
+                    semaphore.withPermit {
+                        val existingVid = RadioTextNormalizer.extractVideoId(src)
+                        if (!existingVid.isNullOrBlank()) {
+                            matchedByIdx[idx] = src.copy(videoId = existingVid)
+                        } else {
+                            val resolved = findCleanNoctyMatch(src)
+                            if (resolved != null) {
+                                matchedByIdx[idx] = resolved
+                            } else {
+                                unmatchedByIdx[idx] = UnmatchedSyncTrack(
+                                    id = src.id.ifBlank { "unmatched_${idx}_${src.title.hashCode().toUInt()}" },
+                                    sourceTitle = src.title,
+                                    sourceArtist = src.artist,
+                                    sourceAlbum = src.album,
+                                    coverUrl = src.coverUrl,
+                                    durationMs = src.durationMs,
+                                    targetPlaylistId = targetPlaylistId,
+                                    targetPlaylistName = targetPlaylistName,
+                                    reason = "Tidak ditemukan kecocokan audio bersih (durasi/judul tidak sesuai)"
+                                )
+                            }
+                        }
+                    }
+                    synchronized(matchedByIdx) {
+                        completed += 1
+                        onProgress(
+                            completed,
+                            total,
+                            "Menyinkronkan $completed / $total lagu..."
+                        )
+                    }
+                }
+            }.awaitAll()
+        }
+
+        SmartTrackMatchResult(
+            matchedTracks = matchedByIdx.filterNotNull(),
+            unmatchedTracks = unmatchedByIdx.filterNotNull()
+        )
+    }
+
+    suspend fun searchManualMatchCandidates(query: String): List<Track> = withContext(Dispatchers.IO) {
+        val clean = query.trim()
+        if (clean.isBlank()) return@withContext emptyList()
+        val live = runCatching { musicCatalogApi.searchLiveCatalogTracks(clean) }.getOrElse { emptyList() }
+        val playable = live.filter { !RadioTextNormalizer.extractVideoId(it).isNullOrBlank() }
+        if (playable.isNotEmpty()) return@withContext playable.take(15)
+
+        val fallback = runCatching { musicCatalogApi.searchDualMarket(clean, limitPerMarket = 8) }.getOrElse { emptyList() }
+        fallback.take(10)
+    }
+
+    private suspend fun findCleanNoctyMatch(source: Track): Track? {
+        val cleanTitle = RadioTextNormalizer.normalizeTitle(source.title).ifBlank { source.title.trim() }
+        val cleanArtist = RadioTextNormalizer.primaryArtistClean(source.artist)
+            .takeIf { it.isNotBlank() && !it.equals("Unknown Artist", ignoreCase = true) }
+            .orEmpty()
+        val query = "$cleanTitle $cleanArtist".trim()
+        if (query.isBlank()) return null
+
+        val candidates = runCatching {
+            musicCatalogApi.searchLiveCatalogTracks(query)
+        }.getOrElse { emptyList() }
+
+        val bestCandidate = pickBestCleanCandidate(source, candidates)
+        if (bestCandidate != null) {
+            val lockedVid = RadioTextNormalizer.extractVideoId(bestCandidate)
+                ?: musicCatalogApi.resolveOrLockVideoId(bestCandidate)
+            if (!lockedVid.isNullOrBlank()) {
+                return bestCandidate.copy(
+                    id = "yt_$lockedVid",
+                    videoId = lockedVid,
+                    coverUrl = source.coverUrl ?: bestCandidate.coverUrl,
+                    album = source.album.ifBlank { bestCandidate.album },
+                    moodTag = source.moodTag.ifBlank { "Spotify" }
+                )
+            }
+        }
+
+        // Fallback: try direct resolveOrLockVideoId on normalized query
+        val directTrack = source.copy(title = cleanTitle, artist = cleanArtist.ifBlank { source.artist })
+        val directVid = runCatching { musicCatalogApi.resolveOrLockVideoId(directTrack) }.getOrNull()
+        if (!directVid.isNullOrBlank()) {
+            return source.copy(
+                id = "yt_$directVid",
+                videoId = directVid
+            )
+        }
+        return null
+    }
+
+    private fun pickBestCleanCandidate(source: Track, candidates: List<Track>): Track? {
+        if (candidates.isEmpty()) return null
+        val srcTitleNorm = RadioTextNormalizer.normalizeTitle(source.title)
+        val srcArtistNorm = RadioTextNormalizer.primaryArtistNormalized(source.artist)
+        val srcTitleTokens = srcTitleNorm.split(" ").filter { it.length >= 2 }.toSet()
+        val srcLower = source.title.lowercase()
+        val activeRejectTerms = CLEAN_MATCH_REJECT_TERMS.filterNot { term -> srcLower.contains(term) }
+
+        var bestScore = Int.MIN_VALUE
+        var bestTrack: Track? = null
+
+        for (cand in candidates) {
+            val candVid = RadioTextNormalizer.extractVideoId(cand)
+            if (candVid.isNullOrBlank()) continue
+
+            val candRawLower = "${cand.title} ${cand.artist}".lowercase()
+            if (activeRejectTerms.any { term -> candRawLower.contains(term) }) continue
+
+            // Duration tolerance < 15s when both durations are reliably known (> 30s)
+            if (source.durationMs > 30_000L && cand.durationMs > 30_000L) {
+                val diffMs = abs(cand.durationMs - source.durationMs)
+                if (diffMs > DURATION_TOLERANCE_MS) continue
+            }
+
+            val candTitleNorm = RadioTextNormalizer.normalizeTitle(cand.title)
+            val candArtistNorm = RadioTextNormalizer.primaryArtistNormalized(cand.artist)
+            val candTokens = candTitleNorm.split(" ").filter { it.length >= 2 }.toSet()
+
+            val titleMatches = when {
+                srcTitleNorm.isNotBlank() && candTitleNorm == srcTitleNorm -> true
+                srcTitleNorm.length >= 4 && (candTitleNorm.contains(srcTitleNorm) || srcTitleNorm.contains(candTitleNorm)) -> true
+                srcTitleTokens.isNotEmpty() && candTokens.isNotEmpty() -> {
+                    val overlap = srcTitleTokens.intersect(candTokens).size
+                    overlap.toFloat() / srcTitleTokens.size.toFloat() >= 0.5f
+                }
+                else -> false
+            }
+            if (!titleMatches) continue
+
+            val artistMatches = when {
+                srcArtistNorm.isBlank() || srcArtistNorm == "unknown artist" -> true
+                candArtistNorm.contains(srcArtistNorm) || srcArtistNorm.contains(candArtistNorm) -> true
+                candRawLower.contains(srcArtistNorm) -> true
+                else -> {
+                    val artistTokens = srcArtistNorm.split(" ").filter { it.length >= 3 }
+                    artistTokens.any { candRawLower.contains(it) }
+                }
+            }
+            if (!artistMatches) continue
+
+            var score = 0
+            if (candTitleNorm == srcTitleNorm) score += 60 else score += 30
+            if (candArtistNorm == srcArtistNorm) score += 45 else score += 20
+            if (source.durationMs > 30_000L && cand.durationMs > 30_000L) {
+                val diffSec = abs(cand.durationMs - source.durationMs) / 1000L
+                score += (15 - diffSec.toInt()).coerceAtLeast(0)
+            }
+            if (score > bestScore) {
+                bestScore = score
+                bestTrack = cand
+            }
+        }
+        return bestTrack
+    }
+
     private companion object {
         const val DESKTOP_UA =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Mobile Safari/537.36"
+        const val DURATION_TOLERANCE_MS = 15_000L
+        val CLEAN_MATCH_REJECT_TERMS = listOf(
+            "karaoke",
+            "minus one",
+            "instrumental",
+            "sped up",
+            "sped-up",
+            "slowed",
+            "reverb",
+            "nightcore",
+            "8d audio",
+            "remix",
+            "koplo",
+            "ai cover",
+            "ai voice",
+            "parody",
+            "reaction",
+            "podcast",
+            "tutorial"
+        )
     }
 }

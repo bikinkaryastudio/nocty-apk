@@ -36,7 +36,8 @@ data class SpotifyTokenResult(
 data class SpotifyConnectedLibraryResult(
     val accountLabel: String,
     val playlists: List<ServicePlaylist>,
-    val tokenResult: SpotifyTokenResult
+    val tokenResult: SpotifyTokenResult,
+    val avatarUrl: String? = null
 )
 
 data class SpotifyImportedPlaylistResult(
@@ -261,7 +262,8 @@ class SpotifyImportManager(
                 else -> tokenOrCookie
             }
 
-            val profileName = fetchSpotifyProfileName(accessToken).ifBlank {
+            val (fetchedName, fetchedAvatar) = fetchSpotifyProfileInfo(accessToken)
+            val profileName = fetchedName.ifBlank {
                 preferredAccountLabel.ifBlank { "Spotify User" }
             }
 
@@ -279,7 +281,8 @@ class SpotifyImportManager(
                     matchedTracks = likedTracks,
                     isLikedCollection = true,
                     totalTrackCount = likedTracks.size,
-                    sourceUrl = "https://open.spotify.com/collection/tracks"
+                    sourceUrl = "https://open.spotify.com/collection/tracks",
+                    privacyLabel = "Privat"
                 )
             )
 
@@ -307,6 +310,13 @@ class SpotifyImportManager(
                         val total = plObj["tracks"]?.jsonObject?.get("total")?.jsonPrimitive?.intOrNull ?: 0
                         val cover = plObj["images"]?.jsonArray?.firstOrNull()?.jsonObject
                             ?.get("url")?.jsonPrimitive?.contentOrNull
+                        val isCollab = plObj["collaborative"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() == true
+                        val isPublic = plObj["public"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull()
+                        val privacy = when {
+                            isCollab -> "Kolaboratif"
+                            isPublic == false -> "Privat"
+                            else -> "Publik"
+                        }
                         playlists.add(
                             ServicePlaylist(
                                 id = "spotify_$id",
@@ -316,7 +326,8 @@ class SpotifyImportManager(
                                 coverUrl = cover,
                                 isLikedCollection = false,
                                 totalTrackCount = total,
-                                sourceUrl = "https://open.spotify.com/playlist/$id"
+                                sourceUrl = "https://open.spotify.com/playlist/$id",
+                                privacyLabel = privacy
                             )
                         )
                     }
@@ -324,15 +335,26 @@ class SpotifyImportManager(
                 nextUrl = fetchedNext
             }
 
+            // 3. Pathfinder libraryV3 fallback if Web API /v1/me/playlists yielded 0 playlists
+            if (playlists.size <= 1) {
+                val pathfinderPlaylists = fetchLibraryPlaylistsPathfinder(accessToken)
+                pathfinderPlaylists.forEach { pl ->
+                    if (playlists.none { it.id == pl.id }) {
+                        playlists.add(pl)
+                    }
+                }
+            }
+
             SpotifyConnectedLibraryResult(
                 accountLabel = profileName,
-                playlists = playlists,
+                playlists = playlists.distinctBy { it.id },
                 tokenResult = SpotifyTokenResult(
                     accessToken = if (authMode == "oauth_pkce") accessToken else tokenOrCookie,
                     refreshToken = refreshToken,
                     expiresAtMs = expiresAtMs,
                     authMode = authMode
-                )
+                ),
+                avatarUrl = fetchedAvatar
             )
         }
     }
@@ -354,6 +376,17 @@ class SpotifyImportManager(
             }
         }
         val cleanId = playlist.id.removePrefix("spotify_")
+        val activeToken = refreshOAuthTokenIfNeeded()
+        if (!activeToken.isNullOrBlank() && !cleanId.startsWith("liked")) {
+            val webApiRes = fetchPlaylistPaginatedWebApi(cleanId, activeToken, onProgress)
+            if (webApiRes != null && webApiRes.tracks.isNotEmpty()) {
+                return@withContext Result.success(webApiRes.tracks)
+            }
+            val pfRes = fetchPlaylistPaginatedPathfinder(cleanId, activeToken, onProgress)
+            if (pfRes != null && pfRes.tracks.isNotEmpty()) {
+                return@withContext Result.success(pfRes.tracks)
+            }
+        }
         val url = playlist.sourceUrl ?: "https://open.spotify.com/playlist/$cleanId"
         importSpotifyPlaylistByUrl(url, onProgress).map { it.tracks }
     }
@@ -879,19 +912,84 @@ class SpotifyImportManager(
         }.distinctBy { it.id }
     }
 
-    private fun fetchSpotifyProfileName(accessToken: String): String = runCatching {
+    private fun fetchSpotifyProfileInfo(accessToken: String): Pair<String, String?> = runCatching {
         val req = Request.Builder()
             .url("https://api.spotify.com/v1/me")
             .header("Authorization", "Bearer $accessToken")
             .header("User-Agent", WEB_UA)
             .build()
         NoctyHttp.client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) return@use ""
+            if (!resp.isSuccessful) return@use "" to null
             val obj = NoctyHttp.json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
-            obj["display_name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            val name = obj["display_name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
                 ?: obj["id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val avatar = obj["images"]?.jsonArray?.firstOrNull()?.jsonObject
+                ?.get("url")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            name to avatar
         }
-    }.getOrDefault("")
+    }.getOrDefault("" to null)
+
+    private fun fetchLibraryPlaylistsPathfinder(accessToken: String): List<ServicePlaylist> = runCatching {
+        val clientToken = fetchSpotifyClientToken()
+        val hashes = listOf(
+            "17d801ba80f3a3d7405966641818c334fe32158f97e9e8b38f1a92f764345e9a",
+            "0b09076b066c55b0660a7bf7a0f8e18e6b46f29cf2f7b1f05a95e4c2d09c41f7"
+        )
+        val collected = mutableListOf<ServicePlaylist>()
+        for (hash in hashes) {
+            val variables = """{"filters":["Playlists"],"order":null,"textFilter":"","features":["LIKED_SONGS","YOUR_EPISODES_V2","PRERELEASES","EVENTS"],"limit":50,"offset":0,"flatten":false,"expandedFolders":[],"folderUri":null,"includeFoldersWhenFlattening":true}"""
+            val extensions = """{"persistedQuery":{"version":1,"sha256Hash":"$hash"}}"""
+            val url = Uri.parse("https://api-partner.spotify.com/pathfinder/v1/query").buildUpon()
+                .appendQueryParameter("operationName", "libraryV3")
+                .appendQueryParameter("variables", variables)
+                .appendQueryParameter("extensions", extensions)
+                .build()
+                .toString()
+            val reqBuilder = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $accessToken")
+                .header("Accept", "application/json")
+                .header("App-Platform", "WebPlayer")
+                .header("User-Agent", WEB_UA)
+            if (!clientToken.isNullOrBlank()) {
+                reqBuilder.header("client-token", clientToken)
+            }
+            NoctyHttp.client.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) return@use
+                val root = NoctyHttp.json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+                val items = root["data"]?.jsonObject
+                    ?.get("me")?.jsonObject
+                    ?.get("libraryV3")?.jsonObject
+                    ?.get("items")?.jsonArray.orEmpty()
+                items.forEach { entry ->
+                    val item = entry.jsonObject["item"]?.jsonObject ?: return@forEach
+                    val data = item["data"]?.jsonObject ?: return@forEach
+                    val uri = data["uri"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    if (!uri.startsWith("spotify:playlist:")) return@forEach
+                    val id = uri.substringAfterLast(":")
+                    val name = data["name"]?.jsonPrimitive?.contentOrNull?.ifBlank { "Playlist Spotify" } ?: "Playlist Spotify"
+                    val cover = data["images"]?.jsonObject?.get("items")?.jsonArray?.firstOrNull()
+                        ?.jsonObject?.get("sources")?.jsonArray?.firstOrNull()
+                        ?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull
+                    collected.add(
+                        ServicePlaylist(
+                            id = "spotify_$id",
+                            serviceCode = ConnectedMusicService.SPOTIFY.code,
+                            name = name,
+                            subtitle = "Playlist • Spotify",
+                            coverUrl = cover,
+                            isLikedCollection = false,
+                            totalTrackCount = 0,
+                            sourceUrl = "https://open.spotify.com/playlist/$id",
+                            privacyLabel = "Privat"
+                        )
+                    )
+                }
+            }
+            if (collected.isNotEmpty()) break
+        }
+        collected.distinctBy { it.id }
+    }.getOrDefault(emptyList())
 
     private fun fetchPaginatedLikedTracks(
         accessToken: String,

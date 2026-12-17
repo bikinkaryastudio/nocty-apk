@@ -94,11 +94,35 @@ class YtMusicOAuthManager {
             }
             .addOnFailureListener { err ->
                 val hint = if (!isWebClientIdConfigured()) {
-                    "OAuth YouTube belum terhubung: konfigurasi GOOGLE_WEB_CLIENT_ID & Android OAuth Client untuk youtube.readonly, atau tempel link playlist YouTube Music."
+                    "OAuth YouTube belum terhubung: konfigurasi GOOGLE_WEB_CLIENT_ID & Android OAuth Client untuk youtube.readonly, atau gunakan tombol Tempel Link."
                 } else {
                     err.localizedMessage ?: "Gagal mengotorisasi akun Google untuk YouTube Music."
                 }
                 onResult(YtMusicAuthStep.Failed(hint))
+            }
+    }
+
+    /**
+     * Checks if Google Play Services already holds a silent OAuth grant for the user's signed-in Google account.
+     * Never prompts UI; invokes [onSilentAuthorized] only when an access token is immediately available.
+     */
+    fun trySilentRefreshAccessToken(
+        activity: Activity,
+        onSilentAuthorized: (String) -> Unit,
+        onUnavailable: () -> Unit = {}
+    ) {
+        Identity.getAuthorizationClient(activity)
+            .authorize(buildAuthorizationRequest())
+            .addOnSuccessListener { authResult ->
+                val token = if (!authResult.hasResolution()) authResult.accessToken.orEmpty() else ""
+                if (token.isNotBlank()) {
+                    onSilentAuthorized(token)
+                } else {
+                    onUnavailable()
+                }
+            }
+            .addOnFailureListener {
+                onUnavailable()
             }
     }
 
@@ -168,8 +192,10 @@ class YtMusicOAuthManager {
 
             val playlists = mutableListOf<ServicePlaylist>()
 
-            // 3. Optional Liked Music (LM) preview check
+            // 3. Liked Music (LM) preview check + myRating=like fallback
             runCatching {
+                var likedTracks: List<Track> = emptyList()
+                var totalLiked = 0
                 val likedReq = Request.Builder()
                     .url("$YOUTUBE_API_BASE/playlistItems?part=snippet,contentDetails&playlistId=LM&maxResults=25")
                     .header("Authorization", "Bearer $cleanToken")
@@ -178,35 +204,51 @@ class YtMusicOAuthManager {
                     if (resp.isSuccessful) {
                         val root = NoctyHttp.json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
                         val items = (root["items"] as? JsonArray) ?: JsonArray(emptyList())
-                        val totalLiked = (root["pageInfo"] as? JsonObject)?.get("totalResults")?.jsonPrimitive?.intOrNull
+                        totalLiked = (root["pageInfo"] as? JsonObject)?.get("totalResults")?.jsonPrimitive?.intOrNull
                             ?: items.size
-                        val likedTracks = parsePlaylistItemTracks(items, "Lagu yang Disukai")
-                        if (likedTracks.isNotEmpty()) {
-                            playlists.add(
-                                ServicePlaylist(
-                                    id = "ytm_LM",
-                                    serviceCode = ConnectedMusicService.YOUTUBE_MUSIC.code,
-                                    name = "Lagu yang Disukai",
-                                    subtitle = "$totalLiked lagu • YouTube Music",
-                                    coverUrl = likedTracks.firstOrNull()?.coverUrl,
-                                    matchedTracks = likedTracks,
-                                    isLikedCollection = true,
-                                    totalTrackCount = totalLiked,
-                                    sourceUrl = "https://music.youtube.com/playlist?list=LM"
-                                )
-                            )
+                        likedTracks = parsePlaylistItemTracks(items, "Lagu yang Disukai")
+                    }
+                }
+                if (likedTracks.isEmpty()) {
+                    val likedVideosReq = Request.Builder()
+                        .url("$YOUTUBE_API_BASE/videos?part=snippet,contentDetails&myRating=like&maxResults=25")
+                        .header("Authorization", "Bearer $cleanToken")
+                        .build()
+                    NoctyHttp.client.newCall(likedVideosReq).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            val root = NoctyHttp.json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+                            val items = (root["items"] as? JsonArray) ?: JsonArray(emptyList())
+                            totalLiked = (root["pageInfo"] as? JsonObject)?.get("totalResults")?.jsonPrimitive?.intOrNull
+                                ?: items.size
+                            likedTracks = parseLikedVideoTracks(items, "Lagu yang Disukai")
                         }
                     }
                 }
+                if (likedTracks.isNotEmpty() || totalLiked > 0) {
+                    playlists.add(
+                        ServicePlaylist(
+                            id = "ytm_LM",
+                            serviceCode = ConnectedMusicService.YOUTUBE_MUSIC.code,
+                            name = "Lagu yang Disukai",
+                            subtitle = "$totalLiked lagu • YouTube Music",
+                            coverUrl = likedTracks.firstOrNull()?.coverUrl,
+                            matchedTracks = likedTracks,
+                            isLikedCollection = true,
+                            totalTrackCount = totalLiked.coerceAtLeast(likedTracks.size),
+                            sourceUrl = "https://music.youtube.com/playlist?list=LM",
+                            privacyLabel = "Privat"
+                        )
+                    )
+                }
             }
 
-            // 4. Real user playlists (paginated)
+            // 4. Real user playlists (paginated, including private/unlisted/public)
             var nextPageToken: String? = null
             var pageGuard = 0
             do {
                 pageGuard++
                 val pageParam = if (!nextPageToken.isNullOrBlank()) "&pageToken=$nextPageToken" else ""
-                val url = "$YOUTUBE_API_BASE/playlists?part=snippet,contentDetails&mine=true&maxResults=50$pageParam"
+                val url = "$YOUTUBE_API_BASE/playlists?part=snippet,contentDetails,status&mine=true&maxResults=50$pageParam"
                 val req = Request.Builder()
                     .url(url)
                     .header("Authorization", "Bearer $cleanToken")
@@ -227,6 +269,13 @@ class YtMusicOAuthManager {
                         val id = plObj["id"]?.jsonPrimitive?.contentOrNull ?: return@forEach
                         val snippet = plObj["snippet"] as? JsonObject
                         val details = plObj["contentDetails"] as? JsonObject
+                        val statusObj = plObj["status"] as? JsonObject
+                        val privacyStatus = statusObj?.get("privacyStatus")?.jsonPrimitive?.contentOrNull?.lowercase()
+                        val privacyLabel = when (privacyStatus) {
+                            "private" -> "Privat"
+                            "unlisted" -> "Tidak Publik"
+                            else -> "Publik"
+                        }
                         val title = snippet?.get("title")?.jsonPrimitive?.contentOrNull?.trim()
                             ?.ifBlank { "Playlist YouTube" } ?: "Playlist YouTube"
                         val thumb = extractBestThumbnail(snippet?.get("thumbnails") as? JsonObject)
@@ -240,7 +289,8 @@ class YtMusicOAuthManager {
                                 coverUrl = thumb,
                                 isLikedCollection = false,
                                 totalTrackCount = count,
-                                sourceUrl = "https://music.youtube.com/playlist?list=$id"
+                                sourceUrl = "https://music.youtube.com/playlist?list=$id",
+                                privacyLabel = privacyLabel
                             )
                         )
                     }
@@ -295,20 +345,24 @@ class YtMusicOAuthManager {
                     .header("Authorization", "Bearer $cleanToken")
                     .build()
                 var nextTok: String? = null
+                var okPage = false
                 NoctyHttp.client.newCall(req).execute().use { resp ->
                     if (resp.code == 401 || resp.code == 403) {
                         throw IllegalStateException("Token YouTube kedaluwarsa. Ketuk Hubungkan Ulang untuk menyegarkan sesi.")
                     }
-                    if (!resp.isSuccessful) {
+                    if (resp.isSuccessful) {
+                        okPage = true
+                        val root = NoctyHttp.json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+                        nextTok = root["nextPageToken"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                        val pageTotal = (root["pageInfo"] as? JsonObject)?.get("totalResults")?.jsonPrimitive?.intOrNull ?: 0
+                        if (pageTotal > totalExpected) totalExpected = pageTotal
+                        val items = (root["items"] as? JsonArray) ?: JsonArray(emptyList())
+                        collected.addAll(parsePlaylistItemTracks(items, playlist.name))
+                    } else if (!playlist.isLikedCollection && listId != "LM") {
                         throw IllegalStateException("Gagal memuat isi playlist YouTube (${resp.code}).")
                     }
-                    val root = NoctyHttp.json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
-                    nextTok = root["nextPageToken"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                    val pageTotal = (root["pageInfo"] as? JsonObject)?.get("totalResults")?.jsonPrimitive?.intOrNull ?: 0
-                    if (pageTotal > totalExpected) totalExpected = pageTotal
-                    val items = (root["items"] as? JsonArray) ?: JsonArray(emptyList())
-                    collected.addAll(parsePlaylistItemTracks(items, playlist.name))
                 }
+                if (!okPage) break
                 val target = totalExpected.coerceAtLeast(collected.size)
                 onProgress(
                     collected.size,
@@ -319,11 +373,71 @@ class YtMusicOAuthManager {
                 nextPageToken = nextTok
             } while (!nextPageToken.isNullOrBlank() && collected.size < 500 && pageGuard < 12)
 
+            if (collected.isEmpty() && (playlist.isLikedCollection || listId == "LM")) {
+                var likedPageTok: String? = null
+                var likedGuard = 0
+                do {
+                    likedGuard++
+                    val pageParam = if (!likedPageTok.isNullOrBlank()) "&pageToken=$likedPageTok" else ""
+                    val likedReq = Request.Builder()
+                        .url("$YOUTUBE_API_BASE/videos?part=snippet,contentDetails&myRating=like&maxResults=50$pageParam")
+                        .header("Authorization", "Bearer $cleanToken")
+                        .build()
+                    var nextTok: String? = null
+                    NoctyHttp.client.newCall(likedReq).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            val root = NoctyHttp.json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+                            nextTok = root["nextPageToken"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                            val pageTotal = (root["pageInfo"] as? JsonObject)?.get("totalResults")?.jsonPrimitive?.intOrNull ?: 0
+                            if (pageTotal > totalExpected) totalExpected = pageTotal
+                            val items = (root["items"] as? JsonArray) ?: JsonArray(emptyList())
+                            collected.addAll(parseLikedVideoTracks(items, playlist.name))
+                        }
+                    }
+                    val target = totalExpected.coerceAtLeast(collected.size)
+                    onProgress(
+                        collected.size,
+                        target,
+                        playlist.name,
+                        "Menarik Lagu yang Disukai: ${collected.size} / $target lagu..."
+                    )
+                    likedPageTok = nextTok
+                } while (!likedPageTok.isNullOrBlank() && collected.size < 500 && likedGuard < 10)
+            }
+
             val deduped = collected.distinctBy { it.videoId ?: it.id }
             if (deduped.isEmpty()) {
                 throw IllegalStateException("Playlist '${playlist.name}' kosong atau tidak memiliki video yang dapat diputar.")
             }
             deduped
+        }
+    }
+
+    private fun parseLikedVideoTracks(items: JsonArray, albumName: String): List<Track> {
+        return items.mapNotNull { el ->
+            val obj = el as? JsonObject ?: return@mapNotNull null
+            val videoId = obj["id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val snippet = obj["snippet"] as? JsonObject ?: return@mapNotNull null
+            val rawTitle = snippet["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            if (rawTitle.isBlank()) return@mapNotNull null
+            val rawChannel = snippet["channelTitle"]?.jsonPrimitive?.contentOrNull ?: "YouTube Music"
+            val cleanArtist = rawChannel
+                .removeSuffix(" - Topic")
+                .removeSuffix("VEVO")
+                .trim()
+                .ifBlank { "YouTube Music" }
+            val thumb = extractBestThumbnail(snippet["thumbnails"] as? JsonObject)
+                ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+            Track(
+                id = "yt_$videoId",
+                title = rawTitle,
+                artist = cleanArtist,
+                album = albumName,
+                coverUrl = thumb,
+                videoId = videoId,
+                durationMs = 210_000L,
+                moodTag = "YouTube Music"
+            )
         }
     }
 
