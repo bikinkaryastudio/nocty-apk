@@ -22,6 +22,7 @@ data class NoctyIslandConfig(
     val model: DynamicIslandModel = DynamicIslandModel.CAPSULE,
     val material: DynamicIslandMaterial = DynamicIslandMaterial.OLED_BLACK,
     val offsetX: Int = 0,
+    val offsetY: Int = Int.MIN_VALUE,
     val notifDurationMs: Long? = 3_000L,
     val lockScreenStyle: LockScreenStyle = LockScreenStyle.GLASS_FROSTED,
     val lockScreenWidgetEnabled: Boolean = true,
@@ -37,7 +38,7 @@ data class NoctyIncomingNotification(
 
 /**
  * Shared reactive state bridge for playback metadata, synced lyric lines,
- * in-app top header live notifications, and Lock Screen Player controls.
+ * lock-free real-time PCM audio telemetry, in-app live notifications, and overlay controls.
  */
 object NoctyOverlayStateBridge {
     private val _snapshot = MutableStateFlow(NoctyOverlaySnapshot())
@@ -49,15 +50,74 @@ object NoctyOverlayStateBridge {
     private val _incomingNotification = MutableStateFlow<NoctyIncomingNotification?>(null)
     val incomingNotification: StateFlow<NoctyIncomingNotification?> = _incomingNotification.asStateFlow()
 
+    // Lock-free real-time audio telemetry read inside Compose Canvas DrawScope at 60-120fps
+    @Volatile var liveAudioEnergy: Float = 0f
+        private set
+    @Volatile var liveAudioBass: Float = 0f
+        private set
+    @Volatile var liveAudioLowMid: Float = 0f
+        private set
+    @Volatile var liveAudioHighMid: Float = 0f
+        private set
+    @Volatile var liveAudioTreble: Float = 0f
+        private set
+    @Volatile var liveAudioBeatPulse: Float = 0f
+        private set
+    @Volatile var liveAudioUpdatedAtMs: Long = 0L
+        private set
+
     @Volatile
     private var onToggleFavoriteCallback: (() -> Unit)? = null
+
+    @Volatile
+    private var onOffsetChangedCallback: ((Int, Int) -> Unit)? = null
 
     fun setOnToggleFavoriteHandler(handler: (() -> Unit)?) {
         onToggleFavoriteCallback = handler
     }
 
+    fun setOnOffsetChangedHandler(handler: ((Int, Int) -> Unit)?) {
+        onOffsetChangedCallback = handler
+    }
+
     fun requestToggleFavorite() {
         onToggleFavoriteCallback?.invoke()
+    }
+
+    fun notifyOverlayOffsetDragged(offsetXDp: Int, offsetYDp: Int) {
+        val cur = _islandConfig.value
+        if (cur.offsetX != offsetXDp || cur.offsetY != offsetYDp) {
+            _islandConfig.value = cur.copy(offsetX = offsetXDp, offsetY = offsetYDp)
+        }
+        onOffsetChangedCallback?.invoke(offsetXDp, offsetYDp)
+    }
+
+    fun updateAudioTelemetry(
+        energy: Float,
+        bass: Float,
+        lowMid: Float,
+        highMid: Float,
+        treble: Float,
+        beatPulse: Float,
+        timestampMs: Long
+    ) {
+        liveAudioEnergy = energy.coerceIn(0f, 1f)
+        liveAudioBass = bass.coerceIn(0f, 1f)
+        liveAudioLowMid = lowMid.coerceIn(0f, 1f)
+        liveAudioHighMid = highMid.coerceIn(0f, 1f)
+        liveAudioTreble = treble.coerceIn(0f, 1f)
+        liveAudioBeatPulse = beatPulse.coerceIn(0f, 1f)
+        liveAudioUpdatedAtMs = timestampMs
+    }
+
+    fun resetAudioTelemetry() {
+        liveAudioEnergy = 0f
+        liveAudioBass = 0f
+        liveAudioLowMid = 0f
+        liveAudioHighMid = 0f
+        liveAudioTreble = 0f
+        liveAudioBeatPulse = 0f
+        liveAudioUpdatedAtMs = 0L
     }
 
     fun update(track: Track?, isPlaying: Boolean, positionMs: Long, durationMs: Long) {
@@ -66,6 +126,9 @@ object NoctyOverlayStateBridge {
             prev.currentLyricLine
         } else {
             null
+        }
+        if (!isPlaying) {
+            resetAudioTelemetry()
         }
         _snapshot.value = NoctyOverlaySnapshot(
             track = track,

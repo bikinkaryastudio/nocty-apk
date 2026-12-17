@@ -110,6 +110,11 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.graphics.graphicsLayer
+
 private val TAPBACK_EMOJIS = listOf("❤️", "👍", "👎", "😂", "‼️", "❓")
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -135,13 +140,22 @@ fun NoctyDmScreen(
     onOpenTwinLounge: (Track?) -> Unit,
     snitchModeEnabled: Boolean = true,
     onToggleSnitchMode: (Boolean) -> Unit = {},
+    initialFriendId: String? = null,
+    onConsumedInitialFriendId: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val strings = LocalNoctyStrings.current
     val isIndonesian = strings.language == NoctyLanguage.INDONESIAN
-    var activeFriendId by remember { mutableStateOf<String?>(null) }
+    var activeFriendId by remember { mutableStateOf<String?>(initialFriendId) }
     val activeThread = remember(threads, activeFriendId) {
         threads.firstOrNull { it.friendId == activeFriendId }
+    }
+
+    LaunchedEffect(initialFriendId) {
+        if (!initialFriendId.isNullOrBlank()) {
+            activeFriendId = initialFriendId
+            onConsumedInitialFriendId()
+        }
     }
 
     BackHandler {
@@ -619,162 +633,195 @@ private fun NoctyDmChatRoomView(
                 }
             }
 
-            // Messages List
+            // Messages List with smooth spring entrance & sequential bubble grouping
             LazyColumn(
                 state = listState,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
-                items(thread.messages, key = { it.id }) { msg ->
-                    SwipeableDmBubbleItem(
-                        message = msg,
-                        isIndonesian = isIndonesian,
-                        onSwipeReply = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            replyTarget = msg
-                        },
-                        onLongPress = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            focusedMessage = msg
-                        },
-                        onPlayAttachedTrack = { tr -> onPlayTrack(tr, listOf(tr) + knownTracks) },
-                        onShareSnitchCard = { snitchMsg ->
-                            scope.launch {
-                                val bmp = renderSnitchChatBitmap9x16(
-                                    context = context,
-                                    friendName = thread.friendName,
-                                    snitchText = snitchMsg.text,
-                                    track = snitchMsg.attachedTrack
-                                )
-                                shareSocialCardBitmap(
-                                    context = context,
-                                    fileName = "nocty_snitch_${snitchMsg.id}.png",
-                                    shareText = snitchMsg.text,
-                                    chooserTitle = if (isIndonesian) "Bagikan Chat Snitch 9:16" else "Share Snitch Chat 9:16",
-                                    bitmap = bmp
-                                )
+                itemsIndexed(thread.messages, key = { _, m -> m.id }) { index, msg ->
+                    val prev = thread.messages.getOrNull(index - 1)
+                    val next = thread.messages.getOrNull(index + 1)
+                    val isGroupedWithPrev = prev != null &&
+                        prev.senderIsMe == msg.senderIsMe &&
+                        prev.isSnitchBot == msg.isSnitchBot &&
+                        (msg.timestampMs - prev.timestampMs) <= 180_000L
+                    val isGroupedWithNext = next != null &&
+                        next.senderIsMe == msg.senderIsMe &&
+                        next.isSnitchBot == msg.isSnitchBot &&
+                        (next.timestampMs - msg.timestampMs) <= 180_000L
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .animateItem()
+                            .padding(top = if (isGroupedWithPrev) 0.dp else 9.dp)
+                    ) {
+                        SwipeableDmBubbleItem(
+                            message = msg,
+                            isIndonesian = isIndonesian,
+                            isGroupedWithPrev = isGroupedWithPrev,
+                            isGroupedWithNext = isGroupedWithNext,
+                            onSwipeReply = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                replyTarget = msg
+                            },
+                            onLongPress = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                focusedMessage = msg
+                            },
+                            onPlayAttachedTrack = { tr -> onPlayTrack(tr, listOf(tr) + knownTracks) },
+                            onShareSnitchCard = { snitchMsg ->
+                                scope.launch {
+                                    val bmp = renderSnitchChatBitmap9x16(
+                                        context = context,
+                                        friendName = thread.friendName,
+                                        snitchText = snitchMsg.text,
+                                        track = snitchMsg.attachedTrack
+                                    )
+                                    shareSocialCardBitmap(
+                                        context = context,
+                                        fileName = "nocty_snitch_${snitchMsg.id}.png",
+                                        shareText = snitchMsg.text,
+                                        chooserTitle = if (isIndonesian) "Bagikan Chat Snitch 9:16" else "Share Snitch Chat 9:16",
+                                        bitmap = bmp
+                                    )
+                                }
                             }
-                        }
-                    )
+                        )
+                    }
                 }
             }
 
-            // Reply Preview Banner + Bottom Composer
-            Column(
+            // Floating Frosted Dark-Glass Composer Bar above Keyboard
+            Surface(
+                shape = RoundedCornerShape(26.dp),
+                color = Color(0xEB151720),
+                border = BorderStroke(0.9.dp, Color.White.copy(alpha = 0.16f)),
+                shadowElevation = 14.dp,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xD812141B))
-                    .border(0.5.dp, Color.White.copy(alpha = 0.12f))
                     .padding(horizontal = 12.dp, vertical = 8.dp)
             ) {
-                replyTarget?.let { rep ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 6.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color.White.copy(alpha = 0.08f))
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (rep.senderIsMe) {
-                                    if (isIndonesian) "Membalas diri sendiri" else "Replying to yourself"
-                                } else {
-                                    if (isIndonesian) "Membalas ${thread.friendName}" else "Replying to ${thread.friendName}"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFF40C8FF)
-                            )
-                            Text(
-                                text = rep.text,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color.White.copy(alpha = 0.78f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        IconButton(onClick = { replyTarget = null }, modifier = Modifier.size(28.dp)) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Cancel Reply", tint = Color.White.copy(alpha = 0.7f), modifier = Modifier.size(16.dp))
-                        }
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
                 ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = Color.White.copy(alpha = 0.14f),
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .clickable { showAttachSheet = true }
-                            .testTag("dm_attach_button")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.Rounded.Add, contentDescription = "Attach Track", tint = Color.White, modifier = Modifier.size(20.dp))
-                        }
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(22.dp))
-                            .background(Color(0xFF1F222B))
-                            .border(0.8.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(22.dp))
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        contentAlignment = Alignment.CenterStart
-                    ) {
-                        if (draft.isEmpty()) {
-                            Text(
-                                text = if (isIndonesian) "Pesan iOS Liquid Glass..." else "iOS Message...",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = Color.White.copy(alpha = 0.45f)
-                            )
-                        }
-                        BasicTextField(
-                            value = draft,
-                            onValueChange = { draft = it },
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = Color.White),
-                            cursorBrush = SolidColor(Color(0xFF0A84FF)),
-                            maxLines = 4,
+                    replyTarget?.let { rep ->
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .testTag("dm_message_input")
-                        )
+                                .padding(bottom = 6.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color.White.copy(alpha = 0.08f))
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (rep.senderIsMe) {
+                                        if (isIndonesian) "Membalas diri sendiri" else "Replying to yourself"
+                                    } else {
+                                        if (isIndonesian) "Membalas ${thread.friendName}" else "Replying to ${thread.friendName}"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF40C8FF)
+                                )
+                                Text(
+                                    text = rep.text,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color.White.copy(alpha = 0.78f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(
+                                onClick = { replyTarget = null },
+                                modifier = Modifier.minimumInteractiveComponentSize()
+                            ) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Cancel Reply", tint = Color.White.copy(alpha = 0.7f), modifier = Modifier.size(16.dp))
+                            }
+                        }
                     }
 
-                    val canSend = draft.isNotBlank()
-                    Surface(
-                        shape = CircleShape,
-                        color = if (canSend) Color(0xFF0A84FF) else Color.White.copy(alpha = 0.14f),
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .clickable(enabled = canSend) {
-                                val rep = replyTarget
-                                onSendMessage(draft.trim(), rep?.id, rep?.text, null, null)
-                                draft = ""
-                                replyTarget = null
-                            }
-                            .testTag("dm_send_button")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.Send,
-                                contentDescription = "Send",
-                                tint = Color.White,
-                                modifier = Modifier.size(18.dp)
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.White.copy(alpha = 0.12f),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .clickable { showAttachSheet = true }
+                                .testTag("dm_attach_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Rounded.Add, contentDescription = "Attach Track", tint = Color.White, modifier = Modifier.size(20.dp))
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(Color.White.copy(alpha = 0.06f))
+                                .border(0.7.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(22.dp))
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (draft.isEmpty()) {
+                                Text(
+                                    text = if (isIndonesian) "Tulis pesan..." else "Message...",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Color.White.copy(alpha = 0.45f)
+                                )
+                            }
+                            BasicTextField(
+                                value = draft,
+                                onValueChange = { draft = it },
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = Color.White),
+                                cursorBrush = SolidColor(Color(0xFF0A84FF)),
+                                maxLines = 4,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("dm_message_input")
                             )
+                        }
+
+                        val canSend = draft.isNotBlank()
+                        Surface(
+                            shape = CircleShape,
+                            color = if (canSend) Color(0xFF0A84FF) else Color.White.copy(alpha = 0.12f),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .clickable(enabled = canSend) {
+                                    val rep = replyTarget
+                                    onSendMessage(draft.trim(), rep?.id, rep?.text, null, null)
+                                    draft = ""
+                                    replyTarget = null
+                                }
+                                .testTag("dm_send_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.Send,
+                                    contentDescription = "Send",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -1024,12 +1071,22 @@ private fun NoctyDmChatRoomView(
 private fun SwipeableDmBubbleItem(
     message: DmMessage,
     isIndonesian: Boolean,
+    isGroupedWithPrev: Boolean = false,
+    isGroupedWithNext: Boolean = false,
     onSwipeReply: () -> Unit,
     onLongPress: () -> Unit,
     onPlayAttachedTrack: (Track) -> Unit,
     onShareSnitchCard: (DmMessage) -> Unit = {}
 ) {
     var dragOffsetX by remember(message.id) { mutableFloatStateOf(0f) }
+    var entered by remember(message.id) { mutableStateOf(false) }
+    LaunchedEffect(message.id) { entered = true }
+
+    val entranceProgress by animateFloatAsState(
+        targetValue = if (entered) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 460f),
+        label = "dmBubbleEntrance"
+    )
     val animOffset by animateFloatAsState(
         targetValue = dragOffsetX,
         animationSpec = spring(dampingRatio = 0.8f, stiffness = 500f),
@@ -1039,6 +1096,13 @@ private fun SwipeableDmBubbleItem(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .graphicsLayer {
+                alpha = entranceProgress
+                translationY = (1f - entranceProgress) * 18f
+                val s = 0.94f + 0.06f * entranceProgress
+                scaleX = s
+                scaleY = s
+            }
             .offset { IntOffset(animOffset.roundToInt(), 0) }
             .pointerInput(message.id) {
                 detectHorizontalDragGestures(
@@ -1070,6 +1134,8 @@ private fun SwipeableDmBubbleItem(
         DmBubbleCard(
             message = message,
             isIndonesian = isIndonesian,
+            isGroupedWithPrev = isGroupedWithPrev,
+            isGroupedWithNext = isGroupedWithNext,
             onPlayAttachedTrack = onPlayAttachedTrack,
             onShareSnitchCard = onShareSnitchCard
         )
@@ -1080,6 +1146,8 @@ private fun SwipeableDmBubbleItem(
 private fun DmBubbleCard(
     message: DmMessage,
     isIndonesian: Boolean,
+    isGroupedWithPrev: Boolean = false,
+    isGroupedWithNext: Boolean = false,
     onPlayAttachedTrack: (Track) -> Unit,
     onShareSnitchCard: (DmMessage) -> Unit = {}
 ) {
@@ -1087,10 +1155,21 @@ private fun DmBubbleCard(
         SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(message.timestampMs))
     }
     val bubbleShape = if (message.senderIsMe) {
-        RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp)
+        RoundedCornerShape(
+            topStart = 20.dp,
+            topEnd = if (isGroupedWithPrev) 6.dp else 20.dp,
+            bottomStart = 20.dp,
+            bottomEnd = 6.dp
+        )
     } else {
-        RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 6.dp, bottomEnd = 20.dp)
+        RoundedCornerShape(
+            topStart = if (isGroupedWithPrev) 6.dp else 20.dp,
+            topEnd = 20.dp,
+            bottomStart = 6.dp,
+            bottomEnd = 20.dp
+        )
     }
+    val showTimestampRow = message.isSnitchBot || !isGroupedWithNext || message.attachedTrack != null
 
     Box(modifier = Modifier.widthIn(max = 296.dp)) {
         Box(
@@ -1219,45 +1298,47 @@ private fun DmBubbleCard(
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = if (message.isSnitchBot) Arrangement.SpaceBetween else Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (message.isSnitchBot) {
-                        Surface(
-                            shape = CircleShape,
-                            color = Color.White.copy(alpha = 0.14f),
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .clickable { onShareSnitchCard(message) }
-                                .testTag("dm_snitch_share_button")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                if (showTimestampRow) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = if (message.isSnitchBot) Arrangement.SpaceBetween else Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (message.isSnitchBot) {
+                            Surface(
+                                shape = CircleShape,
+                                color = Color.White.copy(alpha = 0.14f),
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable { onShareSnitchCard(message) }
+                                    .testTag("dm_snitch_share_button")
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Share,
-                                    contentDescription = "Share Snitch Chat",
-                                    tint = Color(0xFF7CE8FF),
-                                    modifier = Modifier.size(12.dp)
-                                )
-                                Text(
-                                    text = if (isIndonesian) "Bagikan Chat (9:16)" else "Share Chat (9:16)",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Color.White
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Share,
+                                        contentDescription = "Share Snitch Chat",
+                                        tint = Color(0xFF7CE8FF),
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Text(
+                                        text = if (isIndonesian) "Bagikan Chat (9:16)" else "Share Chat (9:16)",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color.White
+                                    )
+                                }
                             }
                         }
+                        Text(
+                            text = timeLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = Color.White.copy(alpha = 0.52f)
+                        )
                     }
-                    Text(
-                        text = timeLabel,
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                        color = Color.White.copy(alpha = 0.68f)
-                    )
                 }
             }
         }

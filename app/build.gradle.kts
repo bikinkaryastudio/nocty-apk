@@ -22,8 +22,14 @@ android {
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     resourceConfigurations += listOf("id", "en")
-    buildConfigField("String", "SUPABASE_URL", "\"https://alwazmztlnnibcollkej.supabase.co\"")
-    buildConfigField("String", "SUPABASE_ANON_KEY", "\"sb_publishable_mvtI2R1_82OL5sm8EMqR7Q_o5FuZXVd\"")
+    val supabaseUrl = (System.getenv("SUPABASE_URL")
+      ?: (project.findProperty("SUPABASE_URL") as? String)
+      ?: "https://bcilgwrhhyafgszbdrco.supabase.co").replace("\"", "")
+    val supabaseAnonKey = (System.getenv("SUPABASE_ANON_KEY")
+      ?: (project.findProperty("SUPABASE_ANON_KEY") as? String)
+      ?: "sb_publishable_ErGgajlfXv9r5_b9fLVD_A_50Sq36bL").replace("\"", "")
+    buildConfigField("String", "SUPABASE_URL", "\"$supabaseUrl\"")
+    buildConfigField("String", "SUPABASE_ANON_KEY", "\"$supabaseAnonKey\"")
     val spotifyClientId = (System.getenv("SPOTIFY_CLIENT_ID")
       ?: (project.findProperty("SPOTIFY_CLIENT_ID") as? String)
       ?: "").replace("\"", "")
@@ -141,8 +147,10 @@ dependencies {
   // Supabase & Ktor
   implementation(libs.supabase.auth.kt)
   implementation(libs.supabase.postgrest.kt)
+  implementation(libs.supabase.realtime.kt)
   implementation(libs.supabase.storage.kt)
   implementation(libs.ktor.client.android)
+  implementation(libs.ktor.client.okhttp)
   implementation(libs.kotlinx.serialization.json)
   implementation(libs.androidx.room.ktx)
   implementation(libs.androidx.room.runtime)

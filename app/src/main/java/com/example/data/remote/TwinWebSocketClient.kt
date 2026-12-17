@@ -42,10 +42,12 @@ import okhttp3.WebSocketListener
 import java.util.UUID
 
 /**
- * Native OkHttp WebSocket client compatible with Nocty Twin `/ws/twin` protocol (`serverTwin.ts`),
- * with automatic Standby/Local room mode if the remote Twin backend is offline.
+ * Coordinates Nocty Twin rooms across Supabase Realtime (`twin_rooms` + `twin_members` + Broadcast)
+ * with optional WebSocket relay & automatic local standby fallback.
  */
-class TwinWebSocketClient {
+class TwinWebSocketClient(
+    private val supabaseRepo: SupabaseTwinAndDmRepository = SupabaseTwinAndDmRepository()
+) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _state = MutableStateFlow(TwinRoomUiState())
@@ -56,24 +58,110 @@ class TwinWebSocketClient {
     private var pulsePruneJob: Job? = null
     private var myParticipantId: String = "usr_${UUID.randomUUID().toString().take(8)}"
     private var myNickname: String = "Listener"
+    private var myAvatarUrl: String? = null
     private var myCritterId: String = "kapibara"
 
     private var onRemoteSyncPlayback: ((Track?, Boolean, Double) -> Unit)? = null
+
+    init {
+        observeSupabaseRealtime()
+        supabaseRepo.startLobbyRealtimeObserver()
+    }
+
+    private fun observeSupabaseRealtime() {
+        scope.launch {
+            supabaseRepo.twinSignals.collect { signal ->
+                when (signal) {
+                    is TwinRealtimeSignal.RoomsCatalogChanged -> {
+                        _state.update { it.copy(publicRooms = mergeWithCurrentPublicRoom(signal.rooms, it)) }
+                    }
+                    is TwinRealtimeSignal.RoomUpdated -> {
+                        val dto = signal.room
+                        val cur = _state.value
+                        if (cur.roomCode == dto.code) {
+                            val track = dto.toTrackOrNull()
+                            _state.update {
+                                it.copy(
+                                    connectionStatus = TwinConnectionStatus.CONNECTED,
+                                    roomName = dto.roomName,
+                                    vibeTag = dto.vibeTag,
+                                    genreTag = dto.genreTag,
+                                    bio = dto.bio,
+                                    syncedTrack = track ?: it.syncedTrack,
+                                    syncedIsPlaying = dto.isPlaying,
+                                    syncedPositionSec = dto.positionSec
+                                )
+                            }
+                            if (!cur.isHost && track != null) {
+                                onRemoteSyncPlayback?.invoke(track, dto.isPlaying, dto.positionSec)
+                            }
+                        }
+                    }
+                    is TwinRealtimeSignal.MembersUpdated -> {
+                        val cur = _state.value
+                        if (cur.roomCode == signal.roomCode) {
+                            val resolvedMembers = if (signal.members.any { it.id == myParticipantId }) {
+                                signal.members
+                            } else {
+                                val me = cur.participants.firstOrNull { it.id == myParticipantId }
+                                if (me != null) listOf(me) + signal.members else signal.members
+                            }
+                            _state.update { it.copy(participants = resolvedMembers) }
+                        }
+                    }
+                    is TwinRealtimeSignal.ChatReceived -> {
+                        _state.update { cur ->
+                            if (cur.messages.any { it.id == signal.message.id }) cur
+                            else cur.copy(messages = (cur.messages + signal.message).takeLast(60))
+                        }
+                    }
+                    is TwinRealtimeSignal.PulseReceived -> {
+                        pushFloatingPulse(signal.senderName, signal.emoji)
+                    }
+                    is TwinRealtimeSignal.PlaybackSynced -> {
+                        val cur = _state.value
+                        if (!cur.isHost) {
+                            _state.update {
+                                it.copy(
+                                    syncedTrack = signal.track ?: it.syncedTrack,
+                                    syncedIsPlaying = signal.isPlaying,
+                                    syncedPositionSec = signal.positionSec
+                                )
+                            }
+                            onRemoteSyncPlayback?.invoke(signal.track, signal.isPlaying, signal.positionSec)
+                        }
+                    }
+                    is TwinRealtimeSignal.RoomEnded -> {
+                        if (_state.value.roomCode == signal.roomCode && !_state.value.isHost) {
+                            closeSocket()
+                            supabaseRepo.unsubscribeFromRoom()
+                            _state.update {
+                                TwinRoomUiState(
+                                    publicRooms = it.publicRooms.filterNot { r -> r.code == signal.roomCode },
+                                    errorMessage = "Room telah ditutup oleh Host."
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     fun setPlaybackSyncCallback(callback: (Track?, Boolean, Double) -> Unit) {
         onRemoteSyncPlayback = callback
     }
 
     suspend fun fetchPublicRooms(wsUrl: String) = withContext(Dispatchers.IO) {
-        val httpUrl = wsUrlToHttpPublicRooms(wsUrl) ?: return@withContext
-        val body = runCatching {
-            val req = Request.Builder().url(httpUrl).get().build()
-            NoctyHttp.client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) null else resp.body?.string()
-            }
-        }.getOrNull() ?: return@withContext
+        val supabaseRooms = supabaseRepo.fetchPublicRoomsWithMembers()
 
-        val rooms = runCatching {
+        val wsRooms = runCatching {
+            val httpUrl = wsUrlToHttpPublicRooms(wsUrl) ?: return@runCatching emptyList()
+            val req = Request.Builder().url(httpUrl).get().build()
+            val body = NoctyHttp.client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) null else resp.body?.string()
+            } ?: return@runCatching emptyList()
+
             val root = NoctyHttp.json.parseToJsonElement(body).jsonObject
             val array = root["rooms"]?.jsonArray ?: return@runCatching emptyList()
             array.mapNotNull { elem ->
@@ -93,7 +181,8 @@ class TwinWebSocketClient {
             }
         }.getOrDefault(emptyList())
 
-        _state.update { it.copy(publicRooms = rooms) }
+        val combined = (supabaseRooms + wsRooms).distinctBy { it.code }
+        _state.update { cur -> cur.copy(publicRooms = mergeWithCurrentPublicRoom(combined, cur)) }
     }
 
     fun createRoom(
@@ -104,36 +193,86 @@ class TwinWebSocketClient {
         currentTrack: Track?,
         isPlaying: Boolean,
         positionSec: Double,
-        critterId: String = "kapibara"
+        critterId: String = "kapibara",
+        userId: String? = null,
+        avatarUrl: String? = null,
+        vibeTag: String = "Vibe Malam",
+        genreTag: String = "Indie & R&B",
+        bio: String = "Dengar lagu bareng secara langsung"
     ) {
+        val cleanUserId = supabaseRepo.resolveCurrentUserId(userId?.takeIf { it.isNotBlank() } ?: myParticipantId)
+        myParticipantId = cleanUserId
         myNickname = nickname.trim().ifBlank { "Nocty Host" }
+        myAvatarUrl = avatarUrl
         myCritterId = critterId
         val cleanRoomName = roomName.trim().ifBlank { "Midnight Glass Room" }
-        val payload = buildJsonObject {
-            put("type", "room:create")
-            put("name", myNickname)
-            put("roomName", cleanRoomName)
-            put("isPublic", isPublic)
-            put("allowAllPlayback", true)
-            put("critterId", critterId)
-            if (currentTrack != null) {
-                put("track", trackToJson(currentTrack))
-                put("isPlaying", isPlaying)
-                put("positionSec", positionSec)
-            }
-        }
-        connectAndSend(wsUrl, payload) {
-            activateLocalStandbyRoom(
-                code = generateRoomCode(),
+        val roomCode = generateRoomCode()
+
+        // Activate optimistically right away
+        activateLocalStandbyRoom(
+            code = roomCode,
+            roomName = cleanRoomName,
+            nickname = myNickname,
+            avatarUrl = avatarUrl,
+            critterId = critterId,
+            isHost = true,
+            isPublic = isPublic,
+            vibeTag = vibeTag,
+            genreTag = genreTag,
+            bio = bio,
+            track = currentTrack,
+            isPlaying = isPlaying,
+            positionSec = positionSec
+        )
+
+        // Sync to Supabase twin_rooms & twin_members + Realtime
+        scope.launch {
+            val roomDto = SupabaseTwinRoomDto(
+                code = roomCode,
                 roomName = cleanRoomName,
-                nickname = myNickname,
-                critterId = critterId,
-                isHost = true,
+                hostId = myParticipantId,
+                hostName = myNickname,
+                hostAvatarUrl = avatarUrl,
+                hostCritterId = critterId,
                 isPublic = isPublic,
-                track = currentTrack,
+                vibeTag = vibeTag,
+                genreTag = genreTag,
+                bio = bio,
+                trackId = currentTrack?.id,
+                trackTitle = currentTrack?.title,
+                trackArtist = currentTrack?.artist,
+                trackAlbum = currentTrack?.album,
+                trackCoverUrl = currentTrack?.coverUrl,
+                trackStreamUrl = currentTrack?.streamUrl,
+                trackPreviewUrl = currentTrack?.previewUrl,
+                trackDurationMs = currentTrack?.durationMs ?: 200_000L,
                 isPlaying = isPlaying,
                 positionSec = positionSec
             )
+            val roomOk = supabaseRepo.upsertRoom(roomDto)
+            val memberOk = supabaseRepo.upsertMember(
+                SupabaseTwinMemberDto(
+                    id = SupabaseTwinAndDmRepository.memberRowId(roomCode, myParticipantId),
+                    roomCode = roomCode,
+                    userId = myParticipantId,
+                    displayName = myNickname,
+                    avatarUrl = avatarUrl,
+                    critterId = critterId,
+                    isHost = true,
+                    inVoice = false,
+                    isMuted = true,
+                    isSpeaking = false,
+                    presenceStatus = TwinPresenceStatus.LISTENING.code
+                )
+            )
+            if (roomOk && memberOk) {
+                _state.update { it.copy(connectionStatus = TwinConnectionStatus.CONNECTED) }
+                supabaseRepo.subscribeToRoom(roomCode)
+                if (isPublic) {
+                    val refreshed = supabaseRepo.fetchPublicRoomsWithMembers()
+                    _state.update { cur -> cur.copy(publicRooms = mergeWithCurrentPublicRoom(refreshed, cur)) }
+                }
+            }
         }
     }
 
@@ -141,48 +280,185 @@ class TwinWebSocketClient {
         wsUrl: String,
         code: String,
         nickname: String,
-        critterId: String = "kapibara"
+        critterId: String = "kapibara",
+        userId: String? = null,
+        avatarUrl: String? = null
     ) {
         val cleanCode = code.trim().uppercase()
         if (cleanCode.isBlank()) return
+        val cleanUserId = supabaseRepo.resolveCurrentUserId(userId?.takeIf { it.isNotBlank() } ?: myParticipantId)
+        myParticipantId = cleanUserId
         myNickname = nickname.trim().ifBlank { "Nocty Guest" }
+        myAvatarUrl = avatarUrl
         myCritterId = critterId
-        val payload = buildJsonObject {
-            put("type", "room:join")
-            put("code", cleanCode)
-            put("name", myNickname)
-            put("critterId", critterId)
-        }
-        connectAndSend(wsUrl, payload) {
-            activateLocalStandbyRoom(
-                code = cleanCode,
-                roomName = "Nocty Twin ($cleanCode)",
-                nickname = myNickname,
+
+        val cachedSummary = _state.value.publicRooms.firstOrNull { it.code == cleanCode }
+        activateLocalStandbyRoom(
+            code = cleanCode,
+            roomName = cachedSummary?.name ?: "Nocty Twin ($cleanCode)",
+            nickname = myNickname,
+            avatarUrl = avatarUrl,
+            critterId = critterId,
+            isHost = false,
+            isPublic = cachedSummary != null,
+            vibeTag = cachedSummary?.vibeTag ?: "Vibe Malam",
+            genreTag = cachedSummary?.genreTag ?: "Indie & R&B",
+            bio = cachedSummary?.bio ?: "Dengar lagu bareng secara langsung",
+            track = null,
+            isPlaying = false,
+            positionSec = 0.0
+        )
+
+        scope.launch {
+            val (roomDto, existingMembers) = supabaseRepo.fetchRoomSnapshot(cleanCode)
+            val meDto = SupabaseTwinMemberDto(
+                id = SupabaseTwinAndDmRepository.memberRowId(cleanCode, myParticipantId),
+                roomCode = cleanCode,
+                userId = myParticipantId,
+                displayName = myNickname,
+                avatarUrl = avatarUrl,
                 critterId = critterId,
-                isHost = false,
-                isPublic = false,
-                track = null,
-                isPlaying = false,
-                positionSec = 0.0
+                isHost = roomDto?.hostId == myParticipantId,
+                inVoice = false,
+                isMuted = true,
+                isSpeaking = false,
+                presenceStatus = TwinPresenceStatus.LISTENING.code
             )
+            val joinedOk = supabaseRepo.upsertMember(meDto)
+            val mergedMembers = (existingMembers.filterNot { it.id == myParticipantId } + meDto.toParticipant())
+            val remoteTrack = roomDto?.toTrackOrNull()
+
+            _state.update { cur ->
+                cur.copy(
+                    connectionStatus = if (roomDto != null || joinedOk) TwinConnectionStatus.CONNECTED else cur.connectionStatus,
+                    roomName = roomDto?.roomName ?: cur.roomName,
+                    isHost = roomDto?.hostId == myParticipantId,
+                    isPublic = roomDto?.isPublic ?: cur.isPublic,
+                    vibeTag = roomDto?.vibeTag ?: cur.vibeTag,
+                    genreTag = roomDto?.genreTag ?: cur.genreTag,
+                    bio = roomDto?.bio ?: cur.bio,
+                    participants = mergedMembers,
+                    syncedTrack = remoteTrack ?: cur.syncedTrack,
+                    syncedIsPlaying = roomDto?.isPlaying ?: cur.syncedIsPlaying,
+                    syncedPositionSec = roomDto?.positionSec ?: cur.syncedPositionSec
+                )
+            }
+            if (remoteTrack != null && roomDto?.hostId != myParticipantId) {
+                onRemoteSyncPlayback?.invoke(remoteTrack, roomDto?.isPlaying == true, roomDto?.positionSec ?: 0.0)
+            }
+            supabaseRepo.subscribeToRoom(cleanCode)
         }
     }
 
     fun leaveOrEndRoom() {
         val current = _state.value
-        val type = if (current.isHost) "room:end" else "room:leave"
+        val code = current.roomCode
+        val wasHost = current.isHost
+        val type = if (wasHost) "room:end" else "room:leave"
         if (current.connectionStatus == TwinConnectionStatus.CONNECTED) {
             sendJson(buildJsonObject { put("type", type) })
         }
         closeSocket()
+        supabaseRepo.unsubscribeFromRoom()
+        if (!code.isNullOrBlank()) {
+            scope.launch {
+                if (wasHost) {
+                    supabaseRepo.deleteRoom(code)
+                } else {
+                    supabaseRepo.removeMember(code, myParticipantId)
+                }
+                val refreshed = supabaseRepo.fetchPublicRoomsWithMembers()
+                _state.update { it.copy(publicRooms = refreshed) }
+            }
+        }
         _state.update {
-            TwinRoomUiState(publicRooms = it.publicRooms)
+            TwinRoomUiState(publicRooms = it.publicRooms.filterNot { r -> wasHost && r.code == code })
+        }
+    }
+
+    fun toggleJoinVoiceChat() {
+        val cur = _state.value
+        val code = cur.roomCode ?: return
+        val me = cur.participants.firstOrNull { it.id == myParticipantId } ?: return
+        val nextInVoice = !me.inVoice
+        // Automatically muted when joining voice ("Mic otomatis mute di awal")
+        val nextMuted = true
+        val nextSpeaking = false
+
+        _state.update { room ->
+            room.copy(
+                participants = room.participants.map { p ->
+                    if (p.id == myParticipantId) {
+                        p.copy(inVoice = nextInVoice, isMuted = nextMuted, isSpeaking = nextSpeaking)
+                    } else p
+                }
+            )
+        }
+        scope.launch {
+            supabaseRepo.updateMemberVoiceState(
+                roomCode = code,
+                userId = myParticipantId,
+                inVoice = nextInVoice,
+                isMuted = nextMuted,
+                isSpeaking = nextSpeaking
+            )
+        }
+    }
+
+    fun toggleVoiceMute() {
+        val cur = _state.value
+        val code = cur.roomCode ?: return
+        val me = cur.participants.firstOrNull { it.id == myParticipantId } ?: return
+        if (!me.inVoice) return
+        val nextMuted = !me.isMuted
+        val nextSpeaking = !nextMuted
+
+        _state.update { room ->
+            room.copy(
+                participants = room.participants.map { p ->
+                    if (p.id == myParticipantId) {
+                        p.copy(isMuted = nextMuted, isSpeaking = nextSpeaking)
+                    } else p
+                }
+            )
+        }
+        scope.launch {
+            supabaseRepo.updateMemberVoiceState(
+                roomCode = code,
+                userId = myParticipantId,
+                inVoice = true,
+                isMuted = nextMuted,
+                isSpeaking = nextSpeaking
+            )
+        }
+    }
+
+    fun setVoiceSpeaking(speaking: Boolean) {
+        val cur = _state.value
+        val code = cur.roomCode ?: return
+        val me = cur.participants.firstOrNull { it.id == myParticipantId } ?: return
+        if (!me.inVoice || me.isMuted) return
+        _state.update { room ->
+            room.copy(
+                participants = room.participants.map { p ->
+                    if (p.id == myParticipantId) p.copy(isSpeaking = speaking) else p
+                }
+            )
+        }
+        scope.launch {
+            supabaseRepo.updateMemberVoiceState(
+                roomCode = code,
+                userId = myParticipantId,
+                inVoice = true,
+                isMuted = me.isMuted,
+                isSpeaking = speaking
+            )
         }
     }
 
     fun sendPlaybackSync(track: Track?, isPlaying: Boolean, positionSec: Double) {
         val current = _state.value
-        if (current.roomCode == null) return
+        val code = current.roomCode ?: return
         if (!current.isHost && !current.allowAllPlayback) return
 
         _state.update {
@@ -193,7 +469,10 @@ class TwinWebSocketClient {
             )
         }
 
-        if (current.connectionStatus == TwinConnectionStatus.CONNECTED) {
+        scope.launch {
+            supabaseRepo.updateRoomPlayback(code, track ?: current.syncedTrack, isPlaying, positionSec)
+        }
+        if (webSocket != null) {
             sendJson(buildJsonObject {
                 put("type", "playback:sync")
                 if (track != null) put("track", trackToJson(track))
@@ -207,7 +486,7 @@ class TwinWebSocketClient {
         val current = _state.value
         if (current.roomCode == null) return
 
-        if (current.connectionStatus == TwinConnectionStatus.CONNECTED) {
+        if (webSocket != null) {
             sendJson(buildJsonObject {
                 put("type", "queue:add")
                 put("track", trackToJson(track))
@@ -231,7 +510,7 @@ class TwinWebSocketClient {
 
     fun approveQueueItem(queueId: String) {
         val current = _state.value
-        if (current.connectionStatus == TwinConnectionStatus.CONNECTED) {
+        if (webSocket != null) {
             sendJson(buildJsonObject {
                 put("type", "queue:approve")
                 put("queueId", queueId)
@@ -248,8 +527,7 @@ class TwinWebSocketClient {
     }
 
     fun rejectQueueItem(queueId: String) {
-        val current = _state.value
-        if (current.connectionStatus == TwinConnectionStatus.CONNECTED) {
+        if (webSocket != null) {
             sendJson(buildJsonObject {
                 put("type", "queue:reject")
                 put("queueId", queueId)
@@ -267,20 +545,22 @@ class TwinWebSocketClient {
         val current = _state.value
         if (current.roomCode == null) return
 
-        if (current.connectionStatus == TwinConnectionStatus.CONNECTED) {
+        val msg = TwinChatMessage(
+            id = UUID.randomUUID().toString(),
+            senderId = myParticipantId,
+            senderName = myNickname,
+            text = clean,
+            timestampMs = System.currentTimeMillis()
+        )
+        _state.update { it.copy(messages = (it.messages + msg).takeLast(60)) }
+        scope.launch {
+            supabaseRepo.broadcastChat(myParticipantId, myNickname, msg)
+        }
+        if (webSocket != null) {
             sendJson(buildJsonObject {
                 put("type", "chat:send")
                 put("text", clean)
             })
-        } else {
-            val msg = TwinChatMessage(
-                id = UUID.randomUUID().toString(),
-                senderId = myParticipantId,
-                senderName = myNickname,
-                text = clean,
-                timestampMs = System.currentTimeMillis()
-            )
-            _state.update { it.copy(messages = (it.messages + msg).takeLast(60)) }
         }
     }
 
@@ -300,31 +580,29 @@ class TwinWebSocketClient {
             attachedTrack = track
         )
         _state.update { it.copy(messages = (it.messages + msg).takeLast(60)) }
-        if (current.connectionStatus == TwinConnectionStatus.CONNECTED) {
-            sendJson(buildJsonObject {
-                put("type", "chat:send")
-                put("text", "[Nocty Snitch] $clean")
-            })
+        scope.launch {
+            supabaseRepo.broadcastChat("nocty_snitch_ai", "Nocty AI • Snitch", msg)
         }
     }
 
     fun sendHeartPulse(emoji: String = "❤️") {
         val current = _state.value
         if (current.roomCode == null) return
-
-        if (current.connectionStatus == TwinConnectionStatus.CONNECTED) {
+        pushFloatingPulse(senderName = myNickname, emoji = emoji)
+        scope.launch {
+            supabaseRepo.broadcastPulse(myNickname, emoji)
+        }
+        if (webSocket != null) {
             sendJson(buildJsonObject {
                 put("type", "pulse:send")
                 put("emoji", emoji)
             })
-        } else {
-            pushFloatingPulse(senderName = myNickname, emoji = emoji)
         }
     }
 
     fun updatePresence(status: TwinPresenceStatus) {
         val current = _state.value
-        if (current.roomCode == null) return
+        val code = current.roomCode ?: return
         _state.update { room ->
             room.copy(
                 participants = room.participants.map { p ->
@@ -332,181 +610,51 @@ class TwinWebSocketClient {
                 }
             )
         }
-        if (current.connectionStatus == TwinConnectionStatus.CONNECTED) {
-            sendJson(buildJsonObject {
-                put("type", "presence:update")
-                put("presenceStatus", status.code)
-            })
+        scope.launch {
+            supabaseRepo.updateMemberPresence(code, myParticipantId, status)
         }
     }
 
-    private fun connectAndSend(
-        wsUrl: String,
-        initialPayload: JsonObject,
-        onFallbackLocal: () -> Unit
-    ) {
-        closeSocket()
-        val cleanUrl = normalizeWsUrl(wsUrl)
-        if (cleanUrl == null) {
-            onFallbackLocal()
-            return
-        }
-
-        _state.update {
-            it.copy(
-                connectionStatus = TwinConnectionStatus.CONNECTING,
-                errorMessage = null
-            )
-        }
-
-        var settled = false
-        val started = runCatching {
-            val request = Request.Builder().url(cleanUrl).build()
-            webSocket = NoctyHttp.client.newWebSocket(request, object : WebSocketListener() {
-                override fun onOpen(webSocket: WebSocket, response: Response) {
-                    settled = true
-                    _state.update { it.copy(connectionStatus = TwinConnectionStatus.CONNECTED) }
-                    runCatching { webSocket.send(initialPayload.toString()) }
-                    startHeartbeat()
-                }
-
-                override fun onMessage(webSocket: WebSocket, text: String) {
-                    runCatching { handleServerMessage(text) }
-                }
-
-                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    heartbeatJob?.cancel()
-                    if (!settled) {
-                        settled = true
-                        onFallbackLocal()
-                    } else {
-                        _state.update {
-                            it.copy(
-                                connectionStatus = TwinConnectionStatus.LOCAL_FALLBACK,
-                                errorMessage = t.localizedMessage
-                            )
-                        }
-                    }
-                }
-
-                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                    heartbeatJob?.cancel()
-                }
-            })
-        }
-        if (started.isFailure && !settled) {
-            settled = true
-            onFallbackLocal()
-        }
-    }
-
-    private fun handleServerMessage(raw: String) {
-        val obj = runCatching { NoctyHttp.json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return
-        when (obj["type"]?.jsonPrimitive?.content) {
-            "room:state" -> {
-                val room = obj["room"]?.jsonObject ?: return
-                val youId = obj["youId"]?.jsonPrimitive?.content ?: myParticipantId
-                myParticipantId = youId
-                val hostId = room["hostId"]?.jsonPrimitive?.content
-                val participants = room["participants"]?.jsonArray?.mapNotNull { parseParticipant(it) }.orEmpty()
-                val queue = room["queue"]?.jsonArray?.mapNotNull { parseQueueItem(it) }.orEmpty()
-                val pending = room["pendingRequests"]?.jsonArray?.mapNotNull { parseQueueItem(it) }.orEmpty()
-                val messages = room["messages"]?.jsonArray?.mapNotNull { parseChatMessage(it) }.orEmpty()
-                val playback = room["playback"]?.jsonObject
-                val syncedTrack = (playback?.get("track") as? JsonObject)?.let { jsonToTrack(it) }
-                val syncedPlaying = playback?.get("isPlaying")?.jsonPrimitive?.booleanOrNull ?: false
-                val syncedPos = playback?.get("positionSec")?.jsonPrimitive?.doubleOrNull ?: 0.0
-
-                _state.update {
-                    it.copy(
-                        connectionStatus = TwinConnectionStatus.CONNECTED,
-                        roomCode = room["code"]?.jsonPrimitive?.content,
-                        roomName = room["name"]?.jsonPrimitive?.content ?: "Nocty Twin",
-                        isHost = youId == hostId,
-                        isPublic = room["isPublic"]?.jsonPrimitive?.booleanOrNull ?: false,
-                        allowAllPlayback = room["allowAllPlayback"]?.jsonPrimitive?.booleanOrNull ?: true,
-                        participants = participants,
-                        queue = queue,
-                        pendingRequests = pending,
-                        messages = messages,
-                        syncedTrack = syncedTrack,
-                        syncedIsPlaying = syncedPlaying,
-                        syncedPositionSec = syncedPos,
-                        errorMessage = null
-                    )
-                }
-                if (youId != hostId && syncedTrack != null) {
-                    onRemoteSyncPlayback?.invoke(syncedTrack, syncedPlaying, syncedPos)
-                }
-            }
-
-            "playback:sync" -> {
-                val trackObj = obj["track"] as? JsonObject
-                val track = trackObj?.let { jsonToTrack(it) }
-                val isPlaying = obj["isPlaying"]?.jsonPrimitive?.booleanOrNull ?: false
-                val positionSec = obj["positionSec"]?.jsonPrimitive?.doubleOrNull ?: 0.0
-                _state.update {
-                    it.copy(
-                        syncedTrack = track ?: it.syncedTrack,
-                        syncedIsPlaying = isPlaying,
-                        syncedPositionSec = positionSec
-                    )
-                }
-                onRemoteSyncPlayback?.invoke(track, isPlaying, positionSec)
-            }
-
-            "queue:updated" -> {
-                val queue = obj["queue"]?.jsonArray?.mapNotNull { parseQueueItem(it) }.orEmpty()
-                val pending = obj["pendingRequests"]?.jsonArray?.mapNotNull { parseQueueItem(it) }.orEmpty()
-                _state.update { it.copy(queue = queue, pendingRequests = pending) }
-            }
-
-            "chat:message" -> {
-                val msg = (obj["message"] as? JsonObject)?.let { parseChatMessage(it) } ?: return
-                _state.update { it.copy(messages = (it.messages + msg).takeLast(60)) }
-            }
-
-            "pulse:broadcast" -> {
-                val sender = obj["senderName"]?.jsonPrimitive?.content ?: "Twin"
-                val emoji = obj["emoji"]?.jsonPrimitive?.content ?: "❤️"
-                pushFloatingPulse(sender, emoji)
-            }
-
-            "presence:updated" -> {
-                val pid = obj["participantId"]?.jsonPrimitive?.content ?: return
-                val status = TwinPresenceStatus.fromCode(obj["presenceStatus"]?.jsonPrimitive?.content)
-                _state.update { room ->
-                    room.copy(
-                        participants = room.participants.map { p ->
-                            if (p.id == pid) p.copy(presence = status) else p
-                        }
-                    )
-                }
-            }
-
-            "room:closed" -> {
-                closeSocket()
-                _state.update {
-                    TwinRoomUiState(
-                        publicRooms = it.publicRooms,
-                        errorMessage = obj["reason"]?.jsonPrimitive?.content
-                    )
-                }
-            }
-
-            "room:error" -> {
-                _state.update { it.copy(errorMessage = obj["message"]?.jsonPrimitive?.content) }
-            }
-        }
+    private fun mergeWithCurrentPublicRoom(
+        remoteRooms: List<TwinPublicRoomSummary>,
+        cur: TwinRoomUiState
+    ): List<TwinPublicRoomSummary> {
+        val code = cur.roomCode
+        if (!cur.isPublic || code.isNullOrBlank()) return remoteRooms
+        if (remoteRooms.any { it.code == code }) return remoteRooms
+        val host = cur.participants.firstOrNull { it.isHost } ?: cur.participants.firstOrNull()
+        val localSummary = TwinPublicRoomSummary(
+            code = code,
+            name = cur.roomName,
+            hostName = host?.name ?: myNickname,
+            participantCount = cur.participants.size.coerceAtLeast(1),
+            maxParticipants = 12,
+            currentTrackTitle = cur.syncedTrack?.title,
+            currentTrackArtist = cur.syncedTrack?.artist,
+            currentTrackCover = cur.syncedTrack?.coverUrl,
+            hostId = host?.id ?: myParticipantId,
+            hostAvatarUrl = host?.avatarUrl ?: myAvatarUrl,
+            hostCritterId = host?.critterId ?: myCritterId,
+            vibeTag = cur.vibeTag,
+            genreTag = cur.genreTag,
+            bio = cur.bio,
+            voiceCount = cur.participants.count { it.inVoice },
+            memberPreviews = cur.participants
+        )
+        return listOf(localSummary) + remoteRooms
     }
 
     private fun activateLocalStandbyRoom(
         code: String,
         roomName: String,
         nickname: String,
+        avatarUrl: String? = null,
         critterId: String = "kapibara",
         isHost: Boolean,
         isPublic: Boolean,
+        vibeTag: String = "Vibe Malam",
+        genreTag: String = "Indie & R&B",
+        bio: String = "Dengar lagu bareng secara langsung",
         track: Track?,
         isPlaying: Boolean,
         positionSec: Double
@@ -515,8 +663,12 @@ class TwinWebSocketClient {
             id = myParticipantId,
             name = nickname,
             isHost = isHost,
+            avatarUrl = avatarUrl,
             presence = TwinPresenceStatus.LISTENING,
-            critterId = critterId
+            critterId = critterId,
+            inVoice = false,
+            isMuted = true,
+            isSpeaking = false
         )
         val systemWelcome = TwinChatMessage(
             id = UUID.randomUUID().toString(),
@@ -526,14 +678,17 @@ class TwinWebSocketClient {
             timestampMs = System.currentTimeMillis(),
             isSystem = true
         )
-        _state.update {
-            it.copy(
+        _state.update { cur ->
+            val next = cur.copy(
                 connectionStatus = TwinConnectionStatus.LOCAL_FALLBACK,
                 roomCode = code,
                 roomName = roomName,
                 isHost = isHost,
                 isPublic = isPublic,
                 allowAllPlayback = true,
+                vibeTag = vibeTag,
+                genreTag = genreTag,
+                bio = bio,
                 participants = listOf(hostParticipant),
                 queue = emptyList(),
                 pendingRequests = emptyList(),
@@ -543,6 +698,7 @@ class TwinWebSocketClient {
                 syncedPositionSec = positionSec,
                 errorMessage = null
             )
+            next.copy(publicRooms = mergeWithCurrentPublicRoom(cur.publicRooms, next))
         }
     }
 
@@ -564,16 +720,6 @@ class TwinWebSocketClient {
         }
     }
 
-    private fun startHeartbeat() {
-        heartbeatJob?.cancel()
-        heartbeatJob = scope.launch {
-            while (isActive) {
-                delay(25_000L)
-                sendJson(buildJsonObject { put("type", "ping") })
-            }
-        }
-    }
-
     private fun sendJson(payload: JsonObject) {
         runCatching { webSocket?.send(payload.toString()) }
     }
@@ -587,47 +733,9 @@ class TwinWebSocketClient {
 
     fun release() {
         closeSocket()
+        supabaseRepo.release()
         pulsePruneJob?.cancel()
         scope.cancel()
-    }
-
-    private fun parseParticipant(elem: JsonElement): TwinParticipant? {
-        val obj = elem as? JsonObject ?: return null
-        val id = obj.str("id") ?: return null
-        val name = obj.str("name") ?: "Twin"
-        return TwinParticipant(
-            id = id,
-            name = name,
-            isHost = (obj["isHost"] as? JsonPrimitive)?.booleanOrNull ?: false,
-            avatarUrl = obj.str("avatarUrl"),
-            presence = TwinPresenceStatus.fromCode(obj.str("presenceStatus")),
-            critterId = obj.str("critterId") ?: if (id == myParticipantId) myCritterId else "kapibara"
-        )
-    }
-
-    private fun parseQueueItem(elem: JsonElement): TwinQueueItem? {
-        val obj = elem as? JsonObject ?: return null
-        val qid = obj.str("id") ?: UUID.randomUUID().toString()
-        val trackObj = obj["track"] as? JsonObject ?: return null
-        val track = jsonToTrack(trackObj) ?: return null
-        return TwinQueueItem(
-            queueId = qid,
-            track = track,
-            addedByName = obj.str("addedByName") ?: "Twin",
-            status = obj.str("status") ?: "approved"
-        )
-    }
-
-    private fun parseChatMessage(elem: JsonElement): TwinChatMessage? {
-        val obj = elem as? JsonObject ?: return null
-        return TwinChatMessage(
-            id = obj.str("id") ?: UUID.randomUUID().toString(),
-            senderId = obj.str("senderId") ?: "",
-            senderName = obj.str("senderName") ?: "Twin",
-            text = obj.str("text") ?: return null,
-            timestampMs = (obj["timestamp"] as? JsonPrimitive)?.longOrNull ?: System.currentTimeMillis(),
-            isSystem = (obj["isSystem"] as? JsonPrimitive)?.booleanOrNull ?: false
-        )
     }
 
     private fun trackToJson(track: Track): JsonObject = buildJsonObject {
@@ -641,23 +749,6 @@ class TwinWebSocketClient {
         put("duration", (track.durationMs / 1000L).toInt())
     }
 
-    private fun jsonToTrack(obj: JsonObject): Track? {
-        val id = obj.str("id") ?: return null
-        val title = obj.str("title") ?: return null
-        val artist = obj.str("artist") ?: "Unknown Artist"
-        val durationSec = (obj["duration"] as? JsonPrimitive)?.longOrNull ?: 200L
-        return Track(
-            id = id,
-            title = title,
-            artist = artist,
-            album = obj.str("album").orEmpty(),
-            coverUrl = obj.str("coverUrl") ?: obj.str("artworkUrl"),
-            previewUrl = obj.str("previewUrl"),
-            streamUrl = obj.str("streamUrl"),
-            durationMs = (durationSec * 1000L).coerceAtLeast(30_000L)
-        )
-    }
-
     private fun generateRoomCode(): String {
         val chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
         return "NCTY" + (1..4).map { chars.random() }.joinToString("")
@@ -669,7 +760,7 @@ class TwinWebSocketClient {
         val withScheme = when {
             trimmed.startsWith("wss://") -> trimmed
             trimmed.startsWith("https://") -> "wss://" + trimmed.removePrefix("https://")
-            trimmed.startsWith("ws://") || trimmed.startsWith("http://") -> null // cleartext disabled in manifest
+            trimmed.startsWith("ws://") || trimmed.startsWith("http://") -> null
             else -> "wss://$trimmed"
         } ?: return null
         return if (withScheme.endsWith("/ws/twin")) withScheme else withScheme.trimEnd('/') + "/ws/twin"

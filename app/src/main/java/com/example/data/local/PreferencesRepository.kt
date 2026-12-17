@@ -81,6 +81,7 @@ class PreferencesRepository(private val context: Context) {
         val DYNAMIC_ISLAND_MODEL = stringPreferencesKey("dynamic_island_model")
         val DYNAMIC_ISLAND_MATERIAL = stringPreferencesKey("dynamic_island_material")
         val DYNAMIC_ISLAND_OFFSET_X = intPreferencesKey("dynamic_island_offset_x")
+        val DYNAMIC_ISLAND_OFFSET_Y = intPreferencesKey("dynamic_island_offset_y")
         val DYNAMIC_ISLAND_NOTIF_DURATION = stringPreferencesKey("dynamic_island_notif_duration")
         val LOCK_SCREEN_WIDGET = booleanPreferencesKey("lock_screen_widget")
         val LOCK_SCREEN_STYLE = stringPreferencesKey("lock_screen_style")
@@ -163,6 +164,7 @@ class PreferencesRepository(private val context: Context) {
             dynamicIslandModel = DynamicIslandModel.fromCode(prefs[Keys.DYNAMIC_ISLAND_MODEL]),
             dynamicIslandMaterial = DynamicIslandMaterial.fromCode(prefs[Keys.DYNAMIC_ISLAND_MATERIAL]),
             dynamicIslandOffsetX = prefs[Keys.DYNAMIC_ISLAND_OFFSET_X] ?: 0,
+            dynamicIslandOffsetY = prefs[Keys.DYNAMIC_ISLAND_OFFSET_Y] ?: Int.MIN_VALUE,
             dynamicIslandNotifDuration = DynamicIslandNotifDuration.fromCode(prefs[Keys.DYNAMIC_ISLAND_NOTIF_DURATION]),
             lockScreenWidgetEnabled = prefs[Keys.LOCK_SCREEN_WIDGET] ?: true,
             lockScreenLyricsEnabled = prefs[Keys.LOCK_SCREEN_LYRICS_ENABLED] ?: true,
@@ -345,6 +347,7 @@ class PreferencesRepository(private val context: Context) {
                 dynamicIslandModel = DynamicIslandModel.fromCode(prefs[Keys.DYNAMIC_ISLAND_MODEL]),
                 dynamicIslandMaterial = DynamicIslandMaterial.fromCode(prefs[Keys.DYNAMIC_ISLAND_MATERIAL]),
                 dynamicIslandOffsetX = prefs[Keys.DYNAMIC_ISLAND_OFFSET_X] ?: 0,
+                dynamicIslandOffsetY = prefs[Keys.DYNAMIC_ISLAND_OFFSET_Y] ?: Int.MIN_VALUE,
                 dynamicIslandNotifDuration = DynamicIslandNotifDuration.fromCode(prefs[Keys.DYNAMIC_ISLAND_NOTIF_DURATION]),
                 lockScreenWidgetEnabled = prefs[Keys.LOCK_SCREEN_WIDGET] ?: true,
                 lockScreenLyricsEnabled = prefs[Keys.LOCK_SCREEN_LYRICS_ENABLED] ?: true,
@@ -402,7 +405,8 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.HAS_USER_SET_DYNAMIC_ISLAND] = updated.hasUserSetDynamicIsland
             prefs[Keys.DYNAMIC_ISLAND_MODEL] = updated.dynamicIslandModel.code
             prefs[Keys.DYNAMIC_ISLAND_MATERIAL] = updated.dynamicIslandMaterial.code
-            prefs[Keys.DYNAMIC_ISLAND_OFFSET_X] = updated.dynamicIslandOffsetX.coerceIn(-64, 64)
+            prefs[Keys.DYNAMIC_ISLAND_OFFSET_X] = updated.dynamicIslandOffsetX.coerceIn(-180, 180)
+            prefs[Keys.DYNAMIC_ISLAND_OFFSET_Y] = updated.dynamicIslandOffsetY
             prefs[Keys.DYNAMIC_ISLAND_NOTIF_DURATION] = updated.dynamicIslandNotifDuration.code
             prefs[Keys.LOCK_SCREEN_WIDGET] = updated.lockScreenWidgetEnabled
             prefs[Keys.LOCK_SCREEN_LYRICS_ENABLED] = updated.lockScreenLyricsEnabled

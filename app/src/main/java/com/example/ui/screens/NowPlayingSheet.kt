@@ -196,6 +196,7 @@ import com.example.i18n.LocalNoctyStrings
 import com.example.i18n.NoctyLanguage
 import com.example.player.PlaybackUiState
 import com.example.ui.components.AnimatedAudioWaveform
+import com.example.ui.components.AudioReactiveAmbientGlowWaves
 import com.example.ui.components.IosEmojiText
 import com.example.ui.components.LiquidGlassSurface
 import com.example.ui.components.LocalBackgroundHazeState
@@ -534,37 +535,53 @@ fun NowPlayingSheet(
                                                 label = "cardMixDissolve"
                                             )
                                             Box(
-                                                modifier = Modifier
-                                                    .fillMaxWidth(0.86f)
-                                                    .aspectRatio(1f)
-                                                    .shadow(
-                                                        elevation = 30.dp,
-                                                        shape = RoundedCornerShape(28.dp),
-                                                        ambientColor = playbackState.dominantColor,
-                                                        spotColor = playbackState.dominantColor
-                                                    )
-                                                    .clip(RoundedCornerShape(28.dp))
-                                                    .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(28.dp))
-                                                    .combinedClickable(
-                                                        onClick = { viewMode = NowPlayingViewMode.LYRICS },
-                                                        onDoubleClick = { isFullBleedArtwork = true }
-                                                    )
-                                                    .testTag("now_playing_artwork_stage")
+                                                modifier = Modifier.fillMaxWidth(),
+                                                contentAlignment = Alignment.Center
                                             ) {
-                                                NoctyCoverArt(
-                                                    coverUrl = track.coverUrl,
-                                                    contentDescription = track.title,
-                                                    modifier = Modifier.fillMaxSize()
+                                                AudioReactiveAmbientGlowWaves(
+                                                    primaryGlow = playbackState.dominantColor,
+                                                    secondaryGlow = playbackState.secondaryGlowColor,
+                                                    tertiaryGlow = playbackState.tertiaryGlowColor,
+                                                    isPlaying = playbackState.isPlaying,
+                                                    intensity = if (colors.isDark) 1.05f else 0.72f,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .aspectRatio(0.92f)
+                                                        .testTag("player_card_ambient_glow_waves")
                                                 )
-                                                val nextCover = playbackState.mixingNextTrack?.coverUrl
-                                                if (mixCardAlpha > 0.01f && !nextCover.isNullOrBlank()) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth(0.86f)
+                                                        .aspectRatio(1f)
+                                                        .shadow(
+                                                            elevation = 30.dp,
+                                                            shape = RoundedCornerShape(28.dp),
+                                                            ambientColor = playbackState.dominantColor,
+                                                            spotColor = playbackState.dominantColor
+                                                        )
+                                                        .clip(RoundedCornerShape(28.dp))
+                                                        .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(28.dp))
+                                                        .combinedClickable(
+                                                            onClick = { viewMode = NowPlayingViewMode.LYRICS },
+                                                            onDoubleClick = { isFullBleedArtwork = true }
+                                                        )
+                                                        .testTag("now_playing_artwork_stage")
+                                                ) {
                                                     NoctyCoverArt(
-                                                        coverUrl = nextCover,
-                                                        contentDescription = playbackState.mixingNextTrack?.title ?: track.title,
-                                                        modifier = Modifier
-                                                            .fillMaxSize()
-                                                            .alpha(mixCardAlpha)
+                                                        coverUrl = track.coverUrl,
+                                                        contentDescription = track.title,
+                                                        modifier = Modifier.fillMaxSize()
                                                     )
+                                                    val nextCover = playbackState.mixingNextTrack?.coverUrl
+                                                    if (mixCardAlpha > 0.01f && !nextCover.isNullOrBlank()) {
+                                                        NoctyCoverArt(
+                                                            coverUrl = nextCover,
+                                                            contentDescription = playbackState.mixingNextTrack?.title ?: track.title,
+                                                            modifier = Modifier
+                                                                .fillMaxSize()
+                                                                .alpha(mixCardAlpha)
+                                                        )
+                                                    }
                                                 }
                                             }
                                             if (!lyricWhisper.isNullOrBlank()) {
@@ -2082,6 +2099,15 @@ private fun NowPlayingAmbientBackdrop(
                 )
             )
         }
+
+        AudioReactiveAmbientGlowWaves(
+            primaryGlow = animPrimary,
+            secondaryGlow = animSecondary,
+            tertiaryGlow = animTertiary,
+            isPlaying = isPlaying,
+            intensity = if (colors.isDark) 0.68f else 0.42f,
+            modifier = Modifier.fillMaxSize()
+        )
     }
 }
 

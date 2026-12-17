@@ -3,30 +3,42 @@ package com.example.player
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.graphics.PixelFormat
+import android.graphics.RenderEffect as AndroidRenderEffect
+import android.graphics.Shader
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.WindowInsets
 import android.view.WindowManager
+import android.widget.FrameLayout
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -39,8 +51,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -48,7 +58,6 @@ import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -61,16 +70,24 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -83,10 +100,14 @@ import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import coil3.compose.AsyncImage
 import com.example.MainActivity
 import com.example.data.model.DynamicIslandMaterial
 import com.example.data.model.DynamicIslandModel
+import com.example.ui.components.LiveMiniWaveformBars
 import com.example.ui.components.NoctyCoverArt
+import com.example.ui.components.formatDurationMs
+import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.NoctyPalette
 import com.example.ui.theme.NoctyTheme
 import kotlinx.coroutines.CoroutineScope
@@ -99,9 +120,10 @@ import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /**
- * Inset-safe System Dynamic Island overlay ([WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY]).
- * Uses WRAP_CONTENT + FLAG_NOT_FOCUSABLE + FLAG_NOT_TOUCH_MODAL so background touches are never
- * intercepted, and computes safe top offset dynamically from statusBars + displayCutout insets.
+ * Ultra-premium Liquid Glass System Dynamic Island overlay ([WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY]).
+ * - Dynamically measures [WindowInsets.Type.statusBars] & [WindowInsets.Type.displayCutout] safe top offset.
+ * - Supports short-tap spring expansion, outside-touch auto-collapse via [WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH],
+ *   and long-press free X/Y finger dragging persisted in [SharedPreferences] + [NoctyOverlayStateBridge].
  */
 class NoctyDynamicIslandOverlayService :
     Service(),
@@ -109,14 +131,38 @@ class NoctyDynamicIslandOverlayService :
     SavedStateRegistryOwner,
     ViewModelStoreOwner {
 
+    companion object {
+        private const val PREFS_NAME = "nocty_dynamic_island_prefs"
+        private const val KEY_OFFSET_X_DP = "island_offset_x_dp"
+        private const val KEY_OFFSET_Y_DP = "island_offset_y_dp"
+        private const val SHADOW_HOST_PADDING_DP = 10
+    }
+
+    private class OverlayHostContainer(
+        context: Context,
+        private val onOutsideTouch: () -> Unit
+    ) : FrameLayout(context) {
+        override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+            if (ev.actionMasked == MotionEvent.ACTION_OUTSIDE) {
+                onOutsideTouch()
+            }
+            return super.dispatchTouchEvent(ev)
+        }
+    }
+
     private val lifecycleRegistry = LifecycleRegistry(this)
     private val savedStateRegistryController = SavedStateRegistryController.create(this)
     private val store = ViewModelStore()
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private var windowManager: WindowManager? = null
+    private var hostContainer: OverlayHostContainer? = null
     private var overlayView: ComposeView? = null
     private var layoutParams: WindowManager.LayoutParams? = null
+    private var prefs: SharedPreferences? = null
+
+    private var dragActive: Boolean = false
+    private var outsideCollapseHandler: (() -> Unit)? = null
 
     override val lifecycle: Lifecycle get() = lifecycleRegistry
     override val savedStateRegistry: SavedStateRegistry
@@ -142,8 +188,18 @@ class NoctyDynamicIslandOverlayService :
             stopSelf()
             return
         }
+        prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
 
-        val initialConfig = NoctyOverlayStateBridge.islandConfig.value
+        val bridgeCfg = NoctyOverlayStateBridge.islandConfig.value
+        val hasSavedCustomPos = prefs?.contains(KEY_OFFSET_X_DP) == true || prefs?.contains(KEY_OFFSET_Y_DP) == true
+        val savedX = prefs?.getInt(KEY_OFFSET_X_DP, bridgeCfg.offsetX) ?: bridgeCfg.offsetX
+        val savedY = prefs?.getInt(KEY_OFFSET_Y_DP, bridgeCfg.offsetY) ?: bridgeCfg.offsetY
+        if (hasSavedCustomPos && bridgeCfg.offsetX == 0 && bridgeCfg.offsetY == Int.MIN_VALUE) {
+            NoctyOverlayStateBridge.notifyOverlayOffsetDragged(savedX, savedY)
+        }
+        var lastConfigX = NoctyOverlayStateBridge.islandConfig.value.offsetX
+        var lastConfigY = NoctyOverlayStateBridge.islandConfig.value.offsetY
+
         val windowType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         } else {
@@ -155,21 +211,28 @@ class NoctyDynamicIslandOverlayService :
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             windowType,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            baseOverlayFlags(watchOutside = false),
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            x = dpToPx(initialConfig.offsetX)
-            y = computeSafeTopInsetPx()
+            x = clampXOffsetPx(dpToPx(savedX))
+            y = resolveEffectiveWindowYPx(savedY)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 layoutInDisplayCutoutMode =
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
         layoutParams = params
+
+        val host = OverlayHostContainer(this) {
+            outsideCollapseHandler?.invoke()
+        }.apply {
+            clipChildren = false
+            clipToPadding = false
+            setViewTreeLifecycleOwner(this@NoctyDynamicIslandOverlayService)
+            setViewTreeSavedStateRegistryOwner(this@NoctyDynamicIslandOverlayService)
+            setViewTreeViewModelStoreOwner(this@NoctyDynamicIslandOverlayService)
+        }
 
         val composeView = ComposeView(this).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
@@ -179,6 +242,22 @@ class NoctyDynamicIslandOverlayService :
             setContent {
                 NoctyTheme {
                     SystemDynamicIslandOverlayContent(
+                        onRegisterOutsideCollapse = { collapseFn ->
+                            outsideCollapseHandler = collapseFn
+                        },
+                        onExpandedStateChanged = { isExpandedOrNotif ->
+                            updateOutsideTouchFlag(isExpandedOrNotif)
+                        },
+                        onDragStart = {
+                            dragActive = true
+                        },
+                        onDragDeltaPx = { dx, dy ->
+                            applyLiveDragDelta(dx, dy)
+                        },
+                        onDragFinish = {
+                            dragActive = false
+                            persistCurrentWindowOffsets()
+                        },
                         onOpenApp = { openMainApp() },
                         onPrevious = { NoctyPlayerManager.instanceOrNull()?.skipPrevious() },
                         onTogglePlayPause = { NoctyPlayerManager.instanceOrNull()?.togglePlayPause() },
@@ -189,10 +268,21 @@ class NoctyDynamicIslandOverlayService :
             }
         }
 
+        host.addView(
+            composeView,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        hostContainer = host
         overlayView = composeView
+
         runCatching {
-            wm.addView(composeView, params)
+            wm.addView(host, params)
         }.onFailure {
+            hostContainer = null
             overlayView = null
             stopSelf()
             return
@@ -204,7 +294,12 @@ class NoctyDynamicIslandOverlayService :
                     stopSelf()
                     return@collectLatest
                 }
-                updateOverlayPosition(cfg.offsetX)
+                if (!dragActive && (cfg.offsetX != lastConfigX || cfg.offsetY != lastConfigY)) {
+                    lastConfigX = cfg.offsetX
+                    lastConfigY = cfg.offsetY
+                    syncPrefsFromConfig(cfg)
+                    updateOverlayPosition(cfg.offsetX, cfg.offsetY)
+                }
             }
         }
     }
@@ -214,23 +309,29 @@ class NoctyDynamicIslandOverlayService :
             stopSelf()
             return START_NOT_STICKY
         }
-        updateOverlayPosition(NoctyOverlayStateBridge.islandConfig.value.offsetX)
+        val cfg = NoctyOverlayStateBridge.islandConfig.value
+        val xDp = prefs?.getInt(KEY_OFFSET_X_DP, cfg.offsetX) ?: cfg.offsetX
+        val yDp = prefs?.getInt(KEY_OFFSET_Y_DP, cfg.offsetY) ?: cfg.offsetY
+        updateOverlayPosition(xDp, yDp)
         return START_STICKY
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        updateOverlayPosition(NoctyOverlayStateBridge.islandConfig.value.offsetX)
+        val cfg = NoctyOverlayStateBridge.islandConfig.value
+        updateOverlayPosition(cfg.offsetX, cfg.offsetY)
     }
 
     override fun onDestroy() {
+        outsideCollapseHandler = null
         serviceScope.cancel()
-        val view = overlayView
+        val host = hostContainer
+        hostContainer = null
         overlayView = null
-        if (view != null) {
+        if (host != null) {
             runCatching {
-                if (view.isAttachedToWindow) {
-                    windowManager?.removeViewImmediate(view)
+                if (host.isAttachedToWindow) {
+                    windowManager?.removeViewImmediate(host)
                 }
             }
         }
@@ -241,35 +342,134 @@ class NoctyDynamicIslandOverlayService :
         super.onDestroy()
     }
 
-    private fun updateOverlayPosition(offsetXDp: Int) {
-        val wm = windowManager ?: return
-        val view = overlayView ?: return
-        val params = layoutParams ?: return
-        if (!view.isAttachedToWindow) return
+    private fun baseOverlayFlags(watchOutside: Boolean): Int {
+        var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+        if (watchOutside) {
+            flags = flags or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+        }
+        return flags
+    }
 
-        val nextX = dpToPx(offsetXDp)
-        val nextY = computeSafeTopInsetPx()
-        if (params.x != nextX || params.y != nextY) {
-            params.x = nextX
-            params.y = nextY
-            runCatching { wm.updateViewLayout(view, params) }
+    private fun updateOutsideTouchFlag(watchOutside: Boolean) {
+        val wm = windowManager ?: return
+        val host = hostContainer ?: return
+        val params = layoutParams ?: return
+        if (!host.isAttachedToWindow) return
+
+        val desiredFlags = baseOverlayFlags(watchOutside)
+        if (params.flags != desiredFlags) {
+            params.flags = desiredFlags
+            runCatching { wm.updateViewLayout(host, params) }
         }
     }
 
+    private fun applyLiveDragDelta(dx: Float, dy: Float) {
+        val wm = windowManager ?: return
+        val host = hostContainer ?: return
+        val params = layoutParams ?: return
+        if (!host.isAttachedToWindow) return
+
+        val nextX = clampXOffsetPx(params.x + dx.roundToInt())
+        val nextY = clampYWindowPx(params.y + dy.roundToInt())
+        if (params.x != nextX || params.y != nextY) {
+            params.x = nextX
+            params.y = nextY
+            runCatching { wm.updateViewLayout(host, params) }
+        }
+    }
+
+    private fun persistCurrentWindowOffsets() {
+        val params = layoutParams ?: return
+        val xDp = pxToDp(params.x)
+        val visualTopPx = params.y + dpToPx(SHADOW_HOST_PADDING_DP)
+        val yDp = pxToDp(visualTopPx.coerceAtLeast(0))
+        prefs?.edit()
+            ?.putInt(KEY_OFFSET_X_DP, xDp)
+            ?.putInt(KEY_OFFSET_Y_DP, yDp)
+            ?.apply()
+        NoctyOverlayStateBridge.notifyOverlayOffsetDragged(xDp, yDp)
+    }
+
+    private fun syncPrefsFromConfig(cfg: NoctyIslandConfig) {
+        val editor = prefs?.edit() ?: return
+        editor.putInt(KEY_OFFSET_X_DP, cfg.offsetX)
+        if (cfg.offsetY == Int.MIN_VALUE) {
+            editor.remove(KEY_OFFSET_Y_DP)
+        } else {
+            editor.putInt(KEY_OFFSET_Y_DP, cfg.offsetY)
+        }
+        editor.apply()
+    }
+
+    private fun updateOverlayPosition(offsetXDp: Int, offsetYDp: Int) {
+        val wm = windowManager ?: return
+        val host = hostContainer ?: return
+        val params = layoutParams ?: return
+        if (!host.isAttachedToWindow) return
+
+        val nextX = clampXOffsetPx(dpToPx(offsetXDp))
+        val nextY = resolveEffectiveWindowYPx(offsetYDp)
+        if (params.x != nextX || params.y != nextY) {
+            params.x = nextX
+            params.y = nextY
+            runCatching { wm.updateViewLayout(host, params) }
+        }
+    }
+
+    private fun resolveEffectiveWindowYPx(offsetYDp: Int): Int {
+        val shadowPadPx = dpToPx(SHADOW_HOST_PADDING_DP)
+        return if (offsetYDp != Int.MIN_VALUE) {
+            clampYWindowPx(dpToPx(offsetYDp) - shadowPadPx)
+        } else {
+            clampYWindowPx(computeSafeTopInsetPx() - shadowPadPx)
+        }
+    }
+
+    /**
+     * Dynamically reads WindowInsets.statusBars and DisplayCutout safe top bounds so the pill
+     * aligns crisply in the status bar zone without colliding awkwardly with system icons.
+     */
     private fun computeSafeTopInsetPx(): Int {
         val fallbackStatusPx = getStatusBarHeightFallbackPx()
-        val cutoutOrStatusTop = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            runCatching {
-                val wm = windowManager ?: return@runCatching fallbackStatusPx
-                val insets = wm.currentWindowMetrics.windowInsets.getInsetsIgnoringVisibility(
-                    WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            return runCatching {
+                val wm = windowManager ?: return@runCatching fallbackStatusPx + dpToPx(4)
+                val metrics = wm.currentWindowMetrics
+                val statusInsets = metrics.windowInsets.getInsetsIgnoringVisibility(
+                    WindowInsets.Type.statusBars()
                 )
-                insets.top.coerceAtLeast(fallbackStatusPx)
-            }.getOrDefault(fallbackStatusPx)
-        } else {
-            fallbackStatusPx
+                val cutoutTop = metrics.windowInsets.displayCutout?.safeInsetTop ?: 0
+                val safeTop = maxOf(statusInsets.top, cutoutTop, fallbackStatusPx)
+                safeTop + dpToPx(4)
+            }.getOrDefault(fallbackStatusPx + dpToPx(4))
         }
-        return cutoutOrStatusTop + dpToPx(6)
+        return fallbackStatusPx + dpToPx(4)
+    }
+
+    private fun clampXOffsetPx(candidateX: Int): Int {
+        val screenWidthPx = getScreenDimensionsPx().first
+        val maxAbsX = (screenWidthPx * 0.42f).roundToInt().coerceAtLeast(dpToPx(96))
+        return candidateX.coerceIn(-maxAbsX, maxAbsX)
+    }
+
+    private fun clampYWindowPx(candidateWindowY: Int): Int {
+        val screenHeightPx = getScreenDimensionsPx().second
+        val minY = -dpToPx(SHADOW_HOST_PADDING_DP)
+        val maxY = (screenHeightPx - dpToPx(160)).coerceAtLeast(dpToPx(120))
+        return candidateWindowY.coerceIn(minY, maxY)
+    }
+
+    private fun getScreenDimensionsPx(): Pair<Int, Int> {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = windowManager?.currentWindowMetrics?.bounds
+            if (bounds != null && bounds.width() > 0 && bounds.height() > 0) {
+                return bounds.width() to bounds.height()
+            }
+        }
+        return resources.displayMetrics.widthPixels to resources.displayMetrics.heightPixels
     }
 
     private fun getStatusBarHeightFallbackPx(): Int {
@@ -279,6 +479,11 @@ class NoctyDynamicIslandOverlayService :
 
     private fun dpToPx(dp: Int): Int {
         return (dp * resources.displayMetrics.density).roundToInt()
+    }
+
+    private fun pxToDp(px: Int): Int {
+        val density = resources.displayMetrics.density.coerceAtLeast(1f)
+        return (px / density).roundToInt()
     }
 
     private fun openMainApp() {
@@ -291,6 +496,11 @@ class NoctyDynamicIslandOverlayService :
 
 @Composable
 private fun SystemDynamicIslandOverlayContent(
+    onRegisterOutsideCollapse: ((() -> Unit) -> Unit),
+    onExpandedStateChanged: (Boolean) -> Unit,
+    onDragStart: () -> Unit,
+    onDragDeltaPx: (Float, Float) -> Unit,
+    onDragFinish: () -> Unit,
     onOpenApp: () -> Unit,
     onPrevious: () -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -300,8 +510,11 @@ private fun SystemDynamicIslandOverlayContent(
     val snapshot by NoctyOverlayStateBridge.snapshot.collectAsStateWithLifecycle()
     val config by NoctyOverlayStateBridge.islandConfig.collectAsStateWithLifecycle()
     val incoming by NoctyOverlayStateBridge.incomingNotification.collectAsStateWithLifecycle()
+    val haptics = LocalHapticFeedback.current
 
     var expanded by remember { mutableStateOf(false) }
+    var isDragging by remember { mutableStateOf(false) }
+    var showElapsedRatio by remember { mutableStateOf(false) }
 
     val activeNotif = incoming
     LaunchedEffect(activeNotif?.id, config.notifDurationMs) {
@@ -311,26 +524,30 @@ private fun SystemDynamicIslandOverlayContent(
         NoctyOverlayStateBridge.clearIncomingNotification(notif.id)
     }
 
+    LaunchedEffect(Unit) {
+        onRegisterOutsideCollapse {
+            if (expanded) {
+                expanded = false
+            }
+        }
+    }
+
+    LaunchedEffect(expanded, activeNotif != null) {
+        onExpandedStateChanged(expanded || activeNotif != null)
+    }
+
     val track = snapshot.track
     if (track == null && activeNotif == null) {
         return
     }
 
     val isGlass = config.material == DynamicIslandMaterial.LIQUID_GLASS_BLUR
-    val surfaceBg = if (isGlass) Color(0xD9151720) else Color(0xF5050608)
-    val borderColor by animateColorAsState(
-        targetValue = when {
-            activeNotif != null -> NoctyPalette.CyanPrism.copy(alpha = 0.65f)
-            expanded -> Color.White.copy(alpha = 0.28f)
-            snapshot.isPlaying -> NoctyPalette.CyanPrism.copy(alpha = 0.40f)
-            else -> Color.White.copy(alpha = 0.22f)
-        },
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioLowBouncy,
-            stiffness = Spring.StiffnessMediumLow
-        ),
-        label = "systemIslandBorder"
-    )
+    // Frosted Dark Glass base (#0C0D12 with 0.89 alpha)
+    val baseGlassColor = if (isGlass) {
+        Color(0xFF0C0D12).copy(alpha = 0.88f)
+    } else {
+        Color(0xFF0C0D12).copy(alpha = 0.92f)
+    }
 
     val stage = when {
         activeNotif != null -> "notif"
@@ -338,311 +555,428 @@ private fun SystemDynamicIslandOverlayContent(
         else -> "compact"
     }
 
-    val cornerRadius = when {
-        stage != "compact" -> 26.dp
-        config.model == DynamicIslandModel.CONCAVE_NOTCH -> 22.dp
-        else -> 99.dp
+    val cornerRadius by animateDpAsState(
+        targetValue = when {
+            stage != "compact" -> 28.dp
+            config.model == DynamicIslandModel.CONCAVE_NOTCH -> 24.dp
+            else -> 100.dp
+        },
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
+        label = "systemIslandCorner"
+    )
+    val islandShape = RoundedCornerShape(cornerRadius)
+
+    val topBorderAlpha by animateColorAsState(
+        targetValue = when {
+            isDragging -> NoctyPalette.CyanPrism.copy(alpha = 0.72f)
+            activeNotif != null -> NoctyPalette.CyanPrism.copy(alpha = 0.45f)
+            else -> Color.White.copy(alpha = 0.15f)
+        },
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
+        label = "islandTopRim"
+    )
+    val bottomBorderAlpha by animateColorAsState(
+        targetValue = if (isDragging) NoctyPalette.CyanPrism.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.06f),
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
+        label = "islandBottomRim"
+    )
+    val rimBorderBrush = Brush.verticalGradient(listOf(topBorderAlpha, bottomBorderAlpha))
+
+    val blurModifier = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            Modifier.graphicsLayer {
+                renderEffect = AndroidRenderEffect
+                    .createBlurEffect(28f, 28f, Shader.TileMode.CLAMP)
+                    .asComposeRenderEffect()
+            }
+        } else {
+            Modifier
+        }
     }
 
-    Surface(
-        shape = RoundedCornerShape(cornerRadius),
-        color = surfaceBg,
-        border = BorderStroke(0.8.dp, borderColor),
-        shadowElevation = 14.dp,
+    // Outer 10.dp host margin prevents the 6.dp elevation drop shadow from clipping at WindowManager bounds
+    Box(
         modifier = Modifier
-            .widthIn(min = 168.dp, max = 340.dp)
-            .animateContentSize(
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioLowBouncy,
-                    stiffness = Spring.StiffnessMediumLow
+            .padding(10.dp)
+            .pointerInput(Unit) {
+                detectDragGesturesAfterLongPress(
+                    onDragStart = {
+                        isDragging = true
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onDragStart()
+                    },
+                    onDrag = { change, dragAmount ->
+                        change.consume()
+                        onDragDeltaPx(dragAmount.x, dragAmount.y)
+                    },
+                    onDragEnd = {
+                        isDragging = false
+                        onDragFinish()
+                    },
+                    onDragCancel = {
+                        isDragging = false
+                        onDragFinish()
+                    }
                 )
-            )
-            .testTag("system_dynamic_island_overlay")
+            }
     ) {
-        Box(
-            modifier = Modifier.background(
-                if (isGlass) {
-                    Brush.verticalGradient(
-                        listOf(
-                            Color.White.copy(alpha = 0.12f),
-                            Color.White.copy(alpha = 0.03f),
-                            Color.Black.copy(alpha = 0.24f)
-                        )
+        Surface(
+            shape = islandShape,
+            color = Color.Transparent,
+            border = BorderStroke(0.8.dp, rimBorderBrush),
+            modifier = Modifier
+                .widthIn(min = 164.dp, max = 352.dp)
+                .shadow(
+                    elevation = 6.dp,
+                    shape = islandShape,
+                    ambientColor = Color.Black.copy(alpha = 0.45f),
+                    spotColor = Color.Black.copy(alpha = 0.45f)
+                )
+                .clip(islandShape)
+                .animateContentSize(
+                    animationSpec = spring(
+                        dampingRatio = 0.82f,
+                        stiffness = 420f
                     )
-                } else {
-                    Brush.verticalGradient(
-                        listOf(
-                            Color.White.copy(alpha = 0.04f),
-                            Color.Transparent
-                        )
+                )
+                .testTag("system_dynamic_island_overlay")
+        ) {
+            Box {
+                val backdropCoverUrl = track?.coverUrl
+                if (!backdropCoverUrl.isNullOrBlank() && isGlass) {
+                    AsyncImage(
+                        model = backdropCoverUrl,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .matchParentSize()
+                            .alpha(0.24f)
+                            .then(blurModifier)
                     )
                 }
-            )
-        ) {
-            AnimatedContent(
-                targetState = stage,
-                transitionSpec = {
-                    val spec = spring<Float>(
-                        dampingRatio = Spring.DampingRatioLowBouncy,
-                        stiffness = Spring.StiffnessMediumLow
-                    )
-                    fadeIn(spec) togetherWith fadeOut(spec)
-                },
-                label = "systemIslandContent"
-            ) { currentStage ->
-                when (currentStage) {
-                    "notif" -> {
-                        val notif = activeNotif ?: return@AnimatedContent
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    NoctyOverlayStateBridge.clearIncomingNotification(notif.id)
-                                    onOpenApp()
-                                }
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .background(NoctyPalette.CyanPrism.copy(alpha = 0.20f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.NotificationsActive,
-                                    contentDescription = notif.sender,
-                                    tint = NoctyPalette.CyanPrism,
-                                    modifier = Modifier.size(18.dp)
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(baseGlassColor)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    Color.White.copy(alpha = if (isGlass) 0.08f else 0.04f),
+                                    Color.Transparent,
+                                    Color.Black.copy(alpha = 0.16f)
                                 )
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = notif.sender,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = notif.message,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = Color.White.copy(alpha = 0.80f),
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            IconButton(
-                                onClick = { NoctyOverlayStateBridge.clearIncomingNotification(notif.id) },
-                                modifier = Modifier.testTag("system_island_dismiss_notif")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "Tutup",
-                                    tint = Color.White.copy(alpha = 0.72f),
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                    }
+                            )
+                        )
+                )
 
-                    "expanded" -> {
-                        val activeTrack = track ?: return@AnimatedContent
-                        val safeDuration = snapshot.durationMs.coerceAtLeast(1_000L)
-                        val progress = (snapshot.positionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
-
-                        Column(
-                            modifier = Modifier
-                                .width(326.dp)
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
+                AnimatedContent(
+                    targetState = stage,
+                    transitionSpec = {
+                        val springSpec = spring<Float>(
+                            dampingRatio = 0.82f,
+                            stiffness = 420f
+                        )
+                        (fadeIn(springSpec) + scaleIn(springSpec, initialScale = 0.94f)) togetherWith
+                            (fadeOut(springSpec) + scaleOut(springSpec, targetScale = 0.94f))
+                    },
+                    label = "systemIslandContent"
+                ) { currentStage ->
+                    when (currentStage) {
+                        "notif" -> {
+                            val notif = activeNotif ?: return@AnimatedContent
                             Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .minimumInteractiveComponentSize()
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .clickable(onClick = onOpenApp)
-                                ) {
-                                    NoctyCoverArt(
-                                        coverUrl = activeTrack.coverUrl,
-                                        contentDescription = activeTrack.title,
-                                        modifier = Modifier
-                                            .size(44.dp)
-                                            .clip(RoundedCornerShape(12.dp))
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = activeTrack.title,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = Color.White,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = snapshot.currentLyricLine?.takeIf { it.isNotBlank() }
-                                                ?: activeTrack.artist,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (!snapshot.currentLyricLine.isNullOrBlank()) {
-                                                NoctyPalette.CyanPrism
-                                            } else {
-                                                Color.White.copy(alpha = 0.72f)
-                                            },
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-
-                                IconButton(
-                                    onClick = { expanded = false },
-                                    modifier = Modifier.testTag("system_island_collapse_btn")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.KeyboardArrowUp,
-                                        contentDescription = "Perkecil Dynamic Island",
-                                        tint = Color.White.copy(alpha = 0.75f),
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                            }
-
-                            LinearProgressIndicator(
-                                progress = { progress },
-                                color = NoctyPalette.CyanPrism,
-                                trackColor = Color.White.copy(alpha = 0.16f),
-                                strokeCap = StrokeCap.Round,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(3.dp)
-                                    .clip(CircleShape)
-                            )
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceEvenly,
-                                verticalAlignment = Alignment.CenterVertically
+                                    .clickable {
+                                        NoctyOverlayStateBridge.clearIncomingNotification(notif.id)
+                                        onOpenApp()
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                IconButton(
-                                    onClick = onPrevious,
-                                    modifier = Modifier.testTag("system_island_prev_btn")
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(NoctyPalette.CyanPrism.copy(alpha = 0.20f)),
+                                    contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.SkipPrevious,
-                                        contentDescription = "Sebelumnya",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(24.dp)
+                                        imageVector = Icons.Rounded.NotificationsActive,
+                                        contentDescription = notif.sender,
+                                        tint = NoctyPalette.CyanPrism,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = notif.sender,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = notif.message,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color(0xFFD2D4DC),
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { NoctyOverlayStateBridge.clearIncomingNotification(notif.id) },
+                                    modifier = Modifier.testTag("system_island_dismiss_notif")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Tutup",
+                                        tint = Color.White.copy(alpha = 0.78f),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        "expanded" -> {
+                            val activeTrack = track ?: return@AnimatedContent
+                            val safeDuration = snapshot.durationMs.coerceAtLeast(1_000L)
+                            val clampedPos = snapshot.positionMs.coerceIn(0L, safeDuration)
+                            val progress = (clampedPos.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
+                            val remainingMs = (safeDuration - clampedPos).coerceAtLeast(0L)
+                            val timeLabel = if (showElapsedRatio) {
+                                formatDurationMs(safeDuration)
+                            } else {
+                                "-${formatDurationMs(remainingMs)}"
+                            }
+                            val subStatusText = snapshot.currentLyricLine?.takeIf { it.isNotBlank() }
+                                ?: activeTrack.album.takeIf { it.isNotBlank() }
+                                ?: "NOCTY"
+
+                            Column(
+                                modifier = Modifier
+                                    .width(336.dp)
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                // Top Row: 46dp Cover Art | Bold Title + #D2D4DC Artist + #A0A4B0 Sub | Time Remaining
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .minimumInteractiveComponentSize()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable(onClick = onOpenApp)
+                                    ) {
+                                        NoctyCoverArt(
+                                            coverUrl = activeTrack.coverUrl,
+                                            contentDescription = activeTrack.title,
+                                            modifier = Modifier
+                                                .size(46.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .border(
+                                                    width = 0.6.dp,
+                                                    color = Color.White.copy(alpha = 0.16f),
+                                                    shape = RoundedCornerShape(10.dp)
+                                                )
+                                        )
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Text(
+                                                text = activeTrack.title,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color.White,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
+                                            )
+                                            Text(
+                                                text = activeTrack.artist,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = Color(0xFFD2D4DC),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = subStatusText,
+                                                fontSize = 10.sp,
+                                                color = Color(0xFFA0A4B0),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+
+                                    Text(
+                                        text = timeLabel,
+                                        fontSize = 11.sp,
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        color = Color(0xFFD2D4DC),
+                                        maxLines = 1,
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { showElapsedRatio = !showElapsedRatio }
+                                            .padding(horizontal = 4.dp, vertical = 4.dp)
+                                            .testTag("system_island_time_indicator")
                                     )
                                 }
 
-                                Surface(
-                                    shape = CircleShape,
-                                    color = Color.White,
+                                // Middle Row: Ultra-thin 2.5dp horizontal progress bar
+                                Box(
                                     modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .size(44.dp)
-                                        .clip(CircleShape)
-                                        .clickable(onClick = onTogglePlayPause)
-                                        .testTag("system_island_play_pause_btn")
+                                        .fillMaxWidth()
+                                        .height(2.5.dp)
+                                        .clip(RoundedCornerShape(100.dp))
+                                        .background(Color.White.copy(alpha = 0.20f))
                                 ) {
-                                    Box(contentAlignment = Alignment.Center) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(progress)
+                                            .height(2.5.dp)
+                                            .clip(RoundedCornerShape(100.dp))
+                                            .background(Color.White)
+                                    )
+                                }
+
+                                // Bottom Row: Live Waveform | Centered Playback Controls (48dp touch targets) | Mini Favorite Shortcut
+                                Box(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    LiveMiniWaveformBars(
+                                        isPlaying = snapshot.isPlaying,
+                                        barColor = Color.White.copy(alpha = 0.85f),
+                                        idleColor = Color.White.copy(alpha = 0.35f),
+                                        modifier = Modifier
+                                            .align(Alignment.CenterStart)
+                                            .padding(start = 4.dp)
+                                            .size(width = 18.dp, height = 14.dp)
+                                    )
+
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        IconButton(
+                                            onClick = onPrevious,
+                                            modifier = Modifier.testTag("system_island_prev_btn")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.SkipPrevious,
+                                                contentDescription = "Sebelumnya",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(26.dp)
+                                            )
+                                        }
+
+                                        IconButton(
+                                            onClick = onTogglePlayPause,
+                                            modifier = Modifier.testTag("system_island_play_pause_btn")
+                                        ) {
+                                            Icon(
+                                                imageVector = if (snapshot.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                                contentDescription = if (snapshot.isPlaying) "Jeda" else "Putar",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(30.dp)
+                                            )
+                                        }
+
+                                        IconButton(
+                                            onClick = onNext,
+                                            modifier = Modifier.testTag("system_island_next_btn")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.SkipNext,
+                                                contentDescription = "Berikutnya",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(26.dp)
+                                            )
+                                        }
+                                    }
+
+                                    IconButton(
+                                        onClick = onToggleFavorite,
+                                        modifier = Modifier
+                                            .align(Alignment.CenterEnd)
+                                            .testTag("system_island_fav_btn")
+                                    ) {
                                         Icon(
-                                            imageVector = if (snapshot.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                            contentDescription = if (snapshot.isPlaying) "Jeda" else "Putar",
-                                            tint = Color.Black,
-                                            modifier = Modifier.size(24.dp)
+                                            imageVector = if (snapshot.isFavorite) {
+                                                Icons.Rounded.Favorite
+                                            } else {
+                                                Icons.Rounded.FavoriteBorder
+                                            },
+                                            contentDescription = "Sukai lagu",
+                                            tint = if (snapshot.isFavorite) Color(0xFFFF375F) else Color.White.copy(alpha = 0.80f),
+                                            modifier = Modifier.size(19.dp)
                                         )
                                     }
                                 }
-
-                                IconButton(
-                                    onClick = onNext,
-                                    modifier = Modifier.testTag("system_island_next_btn")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.SkipNext,
-                                        contentDescription = "Berikutnya",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(24.dp)
-                                    )
-                                }
-
-                                IconButton(
-                                    onClick = onToggleFavorite,
-                                    modifier = Modifier.testTag("system_island_fav_btn")
-                                ) {
-                                    Icon(
-                                        imageVector = if (snapshot.isFavorite) {
-                                            Icons.Rounded.Favorite
-                                        } else {
-                                            Icons.Rounded.FavoriteBorder
-                                        },
-                                        contentDescription = "Sukai lagu",
-                                        tint = if (snapshot.isFavorite) Color(0xFFFF375F) else Color.White.copy(alpha = 0.78f),
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
                             }
                         }
-                    }
 
-                    else -> {
-                        val activeTrack = track ?: return@AnimatedContent
-                        val compactText = when (config.model) {
-                            DynamicIslandModel.MINI_LYRICS -> {
-                                snapshot.currentLyricLine?.takeIf { it.isNotBlank() } ?: activeTrack.title
+                        else -> {
+                            val activeTrack = track ?: return@AnimatedContent
+                            val compactText = when (config.model) {
+                                DynamicIslandModel.MINI_LYRICS -> {
+                                    snapshot.currentLyricLine?.takeIf { it.isNotBlank() } ?: activeTrack.title
+                                }
+                                else -> activeTrack.title
                             }
-                            DynamicIslandModel.COMPACT_MINIMAL -> activeTrack.title
-                            else -> activeTrack.title
-                        }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .clip(RoundedCornerShape(99.dp))
-                                .clickable { expanded = true }
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
-                                .testTag("system_island_compact_pill")
-                        ) {
-                            NoctyCoverArt(
-                                coverUrl = activeTrack.coverUrl,
-                                contentDescription = activeTrack.title,
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier
-                                    .size(26.dp)
-                                    .clip(CircleShape)
-                            )
-                            Text(
-                                text = compactText,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.widthIn(max = 148.dp)
-                            )
-                            Spacer(modifier = Modifier.width(2.dp))
-                            Icon(
-                                imageVector = if (snapshot.isPlaying) {
-                                    Icons.Rounded.GraphicEq
-                                } else {
-                                    Icons.Rounded.PlayArrow
-                                },
-                                contentDescription = if (snapshot.isPlaying) "Sedang memutar" else "Dijeda",
-                                tint = if (snapshot.isPlaying) NoctyPalette.CyanPrism else Color.White.copy(alpha = 0.72f),
-                                modifier = Modifier.size(16.dp)
-                            )
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(100.dp))
+                                    .clickable { expanded = true }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    .testTag("system_island_compact_pill")
+                            ) {
+                                NoctyCoverArt(
+                                    coverUrl = activeTrack.coverUrl,
+                                    contentDescription = activeTrack.title,
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .clip(CircleShape)
+                                        .border(
+                                            width = 0.6.dp,
+                                            color = Color.White.copy(alpha = 0.24f),
+                                            shape = CircleShape
+                                        )
+                                )
+                                Text(
+                                    text = compactText,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Clip,
+                                    modifier = Modifier
+                                        .widthIn(max = 124.dp)
+                                        .basicMarquee(iterations = Int.MAX_VALUE)
+                                )
+                                Spacer(modifier = Modifier.width(2.dp))
+                                LiveMiniWaveformBars(
+                                    isPlaying = snapshot.isPlaying,
+                                    barColor = Color.White.copy(alpha = 0.90f),
+                                    idleColor = Color.White.copy(alpha = 0.40f),
+                                    modifier = Modifier.size(width = 18.dp, height = 13.dp)
+                                )
+                            }
                         }
                     }
                 }

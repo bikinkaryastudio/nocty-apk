@@ -1522,26 +1522,43 @@ fun FloatingMiniPlayer(
     val strings = LocalNoctyStrings.current
     val progress = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
 
-    Ios26GlassPanel(
-        hazeState = hazeState,
-        shape = RoundedCornerShape(22.dp),
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp)
-            .border(
-                width = 1.dp,
-                brush = Brush.verticalGradient(
-                    listOf(
-                        Color.White.copy(alpha = 0.28f),
-                        Color.White.copy(alpha = 0.08f),
-                        Color.Transparent
-                    )
-                ),
-                shape = RoundedCornerShape(22.dp)
-            )
-            .clickable(onClick = onOpenNowPlaying)
-            .testTag("mini_player_card")
+            .padding(horizontal = 14.dp),
+        contentAlignment = Alignment.Center
     ) {
+        AudioReactiveAmbientGlowWaves(
+            primaryGlow = dominantGlow,
+            secondaryGlow = NoctyPalette.AuroraViolet,
+            tertiaryGlow = NoctyPalette.CyanPrism,
+            isPlaying = isPlaying,
+            intensity = if (colors.isDark) 0.72f else 0.45f,
+            compactMode = true,
+            modifier = Modifier
+                .matchParentSize()
+                .clip(RoundedCornerShape(22.dp))
+                .testTag("mini_player_ambient_glow_waves")
+        )
+        Ios26GlassPanel(
+            hazeState = hazeState,
+            shape = RoundedCornerShape(22.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(
+                    width = 1.dp,
+                    brush = Brush.verticalGradient(
+                        listOf(
+                            Color.White.copy(alpha = 0.28f),
+                            Color.White.copy(alpha = 0.08f),
+                            Color.Transparent
+                        )
+                    ),
+                    shape = RoundedCornerShape(22.dp)
+                )
+                .clickable(onClick = onOpenNowPlaying)
+                .testTag("mini_player_card")
+        ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
@@ -1648,6 +1665,7 @@ fun FloatingMiniPlayer(
                         )
                 )
             }
+        }
         }
     }
 }

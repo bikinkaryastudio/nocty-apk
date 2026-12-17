@@ -317,7 +317,7 @@ internal fun DynamicIslandLockSubPage(
                             OutlinedButton(
                                 onClick = {
                                     onUpdateSettings {
-                                        it.copy(dynamicIslandOffsetX = (it.dynamicIslandOffsetX - 8).coerceIn(-64, 64))
+                                        it.copy(dynamicIslandOffsetX = (it.dynamicIslandOffsetX - 8).coerceIn(-180, 180))
                                     }
                                 },
                                 shape = CircleShape,
@@ -327,7 +327,12 @@ internal fun DynamicIslandLockSubPage(
                             }
                             OutlinedButton(
                                 onClick = {
-                                    onUpdateSettings { it.copy(dynamicIslandOffsetX = 0) }
+                                    onUpdateSettings {
+                                        it.copy(
+                                            dynamicIslandOffsetX = 0,
+                                            dynamicIslandOffsetY = Int.MIN_VALUE
+                                        )
+                                    }
                                 },
                                 shape = CircleShape,
                                 modifier = Modifier.testTag("settings_island_offset_reset")
@@ -337,7 +342,7 @@ internal fun DynamicIslandLockSubPage(
                             OutlinedButton(
                                 onClick = {
                                     onUpdateSettings {
-                                        it.copy(dynamicIslandOffsetX = (it.dynamicIslandOffsetX + 8).coerceIn(-64, 64))
+                                        it.copy(dynamicIslandOffsetX = (it.dynamicIslandOffsetX + 8).coerceIn(-180, 180))
                                     }
                                 },
                                 shape = CircleShape,

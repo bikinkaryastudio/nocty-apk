@@ -93,6 +93,7 @@ import com.example.system.ApkInstallStatus
 import com.example.system.InAppApkInstaller
 import com.example.system.PermissionCheckerHelper
 import com.example.ui.components.AtmosphericMeshGlow
+import com.example.ui.components.BottomProgressiveBlurOverlay
 import com.example.ui.components.Ios26UnifiedMorphingDock
 import com.example.ui.components.LiquidGlassSurface
 import com.example.ui.components.LocalBackgroundHazeState
@@ -291,6 +292,13 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
     val scope = rememberCoroutineScope()
     val pendingShortcutRoute by viewModel.pendingShortcutRoute.collectAsStateWithLifecycle()
     val spotifyAuthToast by viewModel.spotifyAuthToast.collectAsStateWithLifecycle()
+    val requestedDmFriendId by viewModel.requestedDmFriendId.collectAsStateWithLifecycle()
+
+    LaunchedEffect(requestedDmFriendId) {
+        if (!requestedDmFriendId.isNullOrBlank()) {
+            showDmScreen = true
+        }
+    }
 
     LaunchedEffect(spotifyAuthToast) {
         val msg = spotifyAuthToast ?: return@LaunchedEffect
@@ -477,6 +485,7 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
             val recentTracks = remember(recentEntries) { recentEntries.map { it.track } }
 
             val showInAppTopHeader = selectedTab != NoctyTab.PROFILE &&
+                selectedTab != NoctyTab.TWIN &&
                 !isSearchOpen &&
                 !showNowPlaying &&
                 !showSettings &&
@@ -792,6 +801,7 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                                     mutualBlends = mutualBlendPreviews,
                                     dmThreads = dmThreads,
                                     dmUnreadCount = dmUnreadCount,
+                                    unreadNotificationsCount = dmUnreadCount + socialUnreadCount,
                                     pendingProfileHandle = pendingSocialProfileHandle,
                                     onConsumePendingProfileHandle = viewModel::consumePendingSocialProfileHandle,
                                     onUpdateListeningNote = viewModel::updateMyListeningNote,
@@ -803,6 +813,8 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                                     onInviteFriendToTwin = viewModel::inviteFriendToTwin,
                                     onSaveBlendToLibrary = viewModel::saveSocialBlendToLibrary,
                                     onOpenDm = { showDmScreen = true },
+                                    onOpenDmWithHost = viewModel::openDmWithRoomHost,
+                                    onOpenNotifications = { showNotificationCenter = true },
                                     onPlayTrack = viewModel::playTrack,
                                     twinState = twinState,
                                     twinServerUrl = twinServerUrl,
@@ -824,7 +836,10 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                                     onApproveTwinQueue = viewModel::approveTwinQueueItem,
                                     onRejectTwinQueue = viewModel::rejectTwinQueueItem,
                                     onUpdateTwinPresence = viewModel::updateTwinPresence,
-                                    onToggleSnitchMode = viewModel::toggleSnitchMode
+                                    onToggleSnitchMode = viewModel::toggleSnitchMode,
+                                    onToggleTwinVoiceJoin = viewModel::toggleTwinVoiceJoin,
+                                    onToggleTwinVoiceMute = viewModel::toggleTwinVoiceMute,
+                                    onSetTwinVoiceSpeaking = viewModel::setTwinVoiceSpeaking
                                 )
 
                                 NoctyTab.PROFILE -> ProfileScreen(
@@ -894,6 +909,22 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                         }
                         }
                         }
+                    }
+
+                    // Progressive blur + smooth dark gradient fade behind Mini Player & Floating Bottom Nav
+                    val showBottomBlurScrim = !isSearchOpen &&
+                        !showNowPlaying &&
+                        !showSettings &&
+                        !showStudio &&
+                        !showRecap &&
+                        !showEditProfile &&
+                        !showDmScreen
+                    if (showBottomBlurScrim) {
+                        BottomProgressiveBlurOverlay(
+                            hazeState = overlayHazeState,
+                            hasMiniPlayer = showMiniPlayer,
+                            modifier = Modifier.align(Alignment.BottomCenter)
+                        )
                     }
 
                     // Unified 3-Mode Morphing Liquid Glass Bottom Navigation & Mini Player
@@ -1276,7 +1307,9 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                             viewModel.selectTab(NoctyTab.TWIN)
                         },
                         snitchModeEnabled = settings.snitchModeEnabled,
-                        onToggleSnitchMode = viewModel::toggleSnitchMode
+                        onToggleSnitchMode = viewModel::toggleSnitchMode,
+                        initialFriendId = requestedDmFriendId,
+                        onConsumedInitialFriendId = viewModel::consumeRequestedDmFriendId
                     )
                 }
 

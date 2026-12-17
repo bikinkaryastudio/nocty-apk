@@ -16,6 +16,7 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
@@ -27,7 +28,11 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.BitmapLoader
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.TeeAudioProcessor
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
@@ -59,6 +64,115 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.nio.ByteBuffer
+import kotlin.math.abs
+import kotlin.math.sqrt
+
+@OptIn(UnstableApi::class)
+private class RealTimeAudioAnalyzerSink(
+    private val isPrimaryActive: () -> Boolean
+) : TeeAudioProcessor.AudioBufferSink {
+    private var encoding: Int = C.ENCODING_PCM_16BIT
+    private var channels: Int = 2
+    private var lastEmitMs: Long = 0L
+    private var lpSlow: Float = 0f
+    private var lpMid: Float = 0f
+    private var prevSample: Float = 0f
+    private var beatFollow: Float = 0f
+    private var smoothEnergy: Float = 0f
+
+    override fun flush(sampleRateHz: Int, channelCount: Int, encoding: Int) {
+        this.encoding = encoding
+        this.channels = channelCount.coerceAtLeast(1)
+        lpSlow = 0f
+        lpMid = 0f
+        prevSample = 0f
+        beatFollow = 0f
+        smoothEnergy = 0f
+    }
+
+    override fun handleBuffer(buffer: ByteBuffer) {
+        if (!isPrimaryActive()) return
+        val nowMs = SystemClock.uptimeMillis()
+        if (nowMs - lastEmitMs < 28L) return
+
+        val start = buffer.position()
+        val end = buffer.limit()
+        val remaining = end - start
+        if (remaining < 16) return
+
+        val isFloat = encoding == C.ENCODING_PCM_FLOAT
+        val bytesPerSample = if (isFloat) 4 else 2
+        val frameStepBytes = bytesPerSample * channels * 4
+        if (frameStepBytes <= 0) return
+
+        var sumSq = 0f
+        var bassSq = 0f
+        var lowMidSq = 0f
+        var highMidSq = 0f
+        var trebleSq = 0f
+        var count = 0
+
+        var idx = start
+        while (idx + bytesPerSample <= end && count < 96) {
+            val sample = if (isFloat) {
+                val b0 = buffer.get(idx).toInt() and 0xFF
+                val b1 = (buffer.get(idx + 1).toInt() and 0xFF) shl 8
+                val b2 = (buffer.get(idx + 2).toInt() and 0xFF) shl 16
+                val b3 = (buffer.get(idx + 3).toInt() and 0xFF) shl 24
+                java.lang.Float.intBitsToFloat(b0 or b1 or b2 or b3).coerceIn(-1f, 1f)
+            } else {
+                val lo = buffer.get(idx).toInt() and 0xFF
+                val hi = buffer.get(idx + 1).toInt()
+                ((hi shl 8) or lo).toShort() / 32768f
+            }
+
+            lpSlow += (sample - lpSlow) * 0.12f
+            lpMid += (sample - lpMid) * 0.36f
+            val bassPart = lpSlow
+            val lowMidPart = lpMid - lpSlow
+            val highMidPart = (sample - lpMid) * 0.85f
+            val treblePart = sample - prevSample
+            prevSample = sample
+
+            sumSq += sample * sample
+            bassSq += bassPart * bassPart
+            lowMidSq += lowMidPart * lowMidPart
+            highMidSq += highMidPart * highMidPart
+            trebleSq += treblePart * treblePart
+
+            count++
+            idx += frameStepBytes
+        }
+
+        if (count <= 0) return
+        val inv = 1f / count
+        val rms = (sqrt(sumSq * inv) * 2.75f).coerceIn(0f, 1f)
+        val bass = (sqrt(bassSq * inv) * 3.4f).coerceIn(0f, 1f)
+        val lowMid = (sqrt(lowMidSq * inv) * 4.2f).coerceIn(0f, 1f)
+        val highMid = (sqrt(highMidSq * inv) * 4.8f).coerceIn(0f, 1f)
+        val treble = (sqrt(trebleSq * inv) * 5.2f).coerceIn(0f, 1f)
+
+        val delta = (bass * 0.65f + rms * 0.35f) - smoothEnergy
+        smoothEnergy += delta * 0.25f
+        if (delta > 0.05f) {
+            beatFollow = (beatFollow + delta * 2.4f).coerceIn(0f, 1f)
+        } else {
+            beatFollow = (beatFollow * 0.86f).coerceIn(0f, 1f)
+        }
+
+        lastEmitMs = nowMs
+        NoctyOverlayStateBridge.updateAudioTelemetry(
+            energy = abs(rms),
+            bass = bass,
+            lowMid = lowMid,
+            highMid = highMid,
+            treble = treble,
+            beatPulse = beatFollow,
+            timestampMs = nowMs
+        )
+    }
+}
 
 object NoctyDspEngine {
     private var equalizer: Equalizer? = null
@@ -540,13 +654,32 @@ class NoctyPlaybackService : MediaSessionService() {
             .build()
 
         fun createDeckPlayer(): ExoPlayer {
-            val deck = ExoPlayer.Builder(this)
+            var deckRef: ExoPlayer? = null
+            val analyzerSink = RealTimeAudioAnalyzerSink {
+                val d = deckRef
+                d != null && ::activeDeck.isInitialized && d === activeDeck && d.isPlaying && d.volume > 0.05f
+            }
+            val renderersFactory = object : DefaultRenderersFactory(this) {
+                override fun buildAudioSink(
+                    context: Context,
+                    enableFloatOutput: Boolean,
+                    enableAudioTrackPlaybackParams: Boolean
+                ): AudioSink {
+                    return DefaultAudioSink.Builder(context)
+                        .setEnableFloatOutput(enableFloatOutput)
+                        .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                        .setAudioProcessors(arrayOf(TeeAudioProcessor(analyzerSink)))
+                        .build()
+                }
+            }
+            val deck = ExoPlayer.Builder(this, renderersFactory)
                 .setMediaSourceFactory(mediaSourceFactory)
                 .setLoadControl(loadControl)
                 .setAudioAttributes(audioAttributes, true)
                 .setHandleAudioBecomingNoisy(true)
                 .setWakeMode(C.WAKE_MODE_NETWORK)
                 .build()
+            deckRef = deck
             deck.addListener(object : Player.Listener {
                 override fun onAudioSessionIdChanged(audioSessionId: Int) {
                     if (deck == activeDeck) {
@@ -556,6 +689,9 @@ class NoctyPlaybackService : MediaSessionService() {
 
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
                     if (deck != activeDeck) return
+                    if (!isPlaying) {
+                        NoctyOverlayStateBridge.resetAudioTelemetry()
+                    }
                     val active = isPlaying || deck.playbackState == Player.STATE_BUFFERING
                     if (active) {
                         taskRemovedCleanupJob?.cancel()
@@ -1002,6 +1138,7 @@ class NoctyPlaybackService : MediaSessionService() {
         serviceScope.cancel()
         updatePowerAndWifiLocks(false)
         NoctyDspEngine.release()
+        NoctyOverlayStateBridge.resetAudioTelemetry()
         runCatching { standbyDeck.release() }
         runCatching { activeDeck.release() }
         mediaSession?.run {

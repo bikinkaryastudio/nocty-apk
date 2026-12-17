@@ -516,6 +516,7 @@ data class NoctySettingsState(
     val dynamicIslandModel: DynamicIslandModel = DynamicIslandModel.CAPSULE,
     val dynamicIslandMaterial: DynamicIslandMaterial = DynamicIslandMaterial.OLED_BLACK,
     val dynamicIslandOffsetX: Int = 0,
+    val dynamicIslandOffsetY: Int = Int.MIN_VALUE,
     val dynamicIslandNotifDuration: DynamicIslandNotifDuration = DynamicIslandNotifDuration.THREE_SEC,
     val lockScreenWidgetEnabled: Boolean = true,
     val lockScreenLyricsEnabled: Boolean = true,
@@ -679,7 +680,10 @@ data class TwinParticipant(
     val isHost: Boolean,
     val avatarUrl: String? = null,
     val presence: TwinPresenceStatus = TwinPresenceStatus.LISTENING,
-    val critterId: String = "kapibara"
+    val critterId: String = "kapibara",
+    val inVoice: Boolean = false,
+    val isMuted: Boolean = true,
+    val isSpeaking: Boolean = false
 )
 
 data class TwinChatMessage(
@@ -753,7 +757,15 @@ data class TwinPublicRoomSummary(
     val maxParticipants: Int,
     val currentTrackTitle: String?,
     val currentTrackArtist: String?,
-    val currentTrackCover: String?
+    val currentTrackCover: String?,
+    val hostId: String = "",
+    val hostAvatarUrl: String? = null,
+    val hostCritterId: String = "kapibara",
+    val vibeTag: String = "Vibe Malam",
+    val genreTag: String = "Indie & R&B",
+    val bio: String = "Dengar lagu bareng secara langsung",
+    val voiceCount: Int = 0,
+    val memberPreviews: List<TwinParticipant> = emptyList()
 )
 
 data class TwinRoomUiState(
@@ -763,6 +775,9 @@ data class TwinRoomUiState(
     val isHost: Boolean = false,
     val isPublic: Boolean = false,
     val allowAllPlayback: Boolean = true,
+    val vibeTag: String = "Vibe Malam",
+    val genreTag: String = "Indie & R&B",
+    val bio: String = "Dengar lagu bareng secara langsung",
     val participants: List<TwinParticipant> = emptyList(),
     val queue: List<TwinQueueItem> = emptyList(),
     val pendingRequests: List<TwinQueueItem> = emptyList(),

@@ -73,6 +73,7 @@ import com.example.data.remote.NoctyRadioDjClient
 import com.example.data.remote.NoctyRepository
 import com.example.data.remote.PlaybackHistorySyncRepository
 import com.example.data.remote.SpotifyImportManager
+import com.example.data.remote.SupabaseTwinAndDmRepository
 import com.example.data.remote.TwinWebSocketClient
 import com.example.data.remote.YtMusicOAuthManager
 import com.example.i18n.NoctyLanguage
@@ -142,7 +143,8 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
     private val moodRadioEngine = MoodRadioEngine(repository.musicCatalogApi)
     private val smartMoodDetector = SmartContextMoodDetector(application)
     private val ambientEngine = AmbientSoundscapeEngine()
-    private val twinClient = TwinWebSocketClient()
+    private val supabaseTwinAndDmRepo = SupabaseTwinAndDmRepository()
+    private val twinClient = TwinWebSocketClient(supabaseTwinAndDmRepo)
     private val socialStore = NoctySocialStore(application)
     private val socialJson = Json { ignoreUnknownKeys = true }
     private val radioDjClient = NoctyRadioDjClient(application)
@@ -350,6 +352,13 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
     val dmThreads: StateFlow<List<DmFriendThread>> = preferencesRepository.dmThreadsFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
+    private val _requestedDmFriendId = MutableStateFlow<String?>(null)
+    val requestedDmFriendId: StateFlow<String?> = _requestedDmFriendId.asStateFlow()
+
+    fun consumeRequestedDmFriendId() {
+        _requestedDmFriendId.value = null
+    }
+
     // Nocty Shazam Recognition History
     val shazamHistory: StateFlow<List<ShazamHistoryItem>> = preferencesRepository.shazamHistoryFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -497,6 +506,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         observeMoodAndRadioQueueLifecycle()
         observeAiRadioDjListeningTimer()
         setupTwinCallbacks()
+        observeRealtimeDm()
         NoctyOverlayStateBridge.setOnToggleFavoriteHandler {
             playbackState.value.currentTrack?.let { toggleFavorite(it) }
         }
@@ -507,6 +517,17 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun observeSettingsToPlayer() {
+        NoctyOverlayStateBridge.setOnOffsetChangedHandler { xDp, yDp ->
+            val current = settings.value
+            if (current.dynamicIslandOffsetX != xDp || current.dynamicIslandOffsetY != yDp) {
+                updateSettings {
+                    it.copy(
+                        dynamicIslandOffsetX = xDp,
+                        dynamicIslandOffsetY = yDp
+                    )
+                }
+            }
+        }
         viewModelScope.launch {
             settings.collect { s ->
                 playerManager.setAudioQuality(s.audioQuality)
@@ -528,6 +549,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                         model = s.dynamicIslandModel,
                         material = s.dynamicIslandMaterial,
                         offsetX = s.dynamicIslandOffsetX,
+                        offsetY = s.dynamicIslandOffsetY,
                         notifDurationMs = s.dynamicIslandNotifDuration.durationMs,
                         lockScreenStyle = s.lockScreenStyle,
                         lockScreenWidgetEnabled = s.lockScreenWidgetEnabled,
@@ -622,6 +644,8 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                         _authLoading.value = false
                         _authError.value = null
                         refreshHomeFeed()
+                        refreshPublicTwinRooms()
+                        supabaseTwinAndDmRepo.startDmRealtimeObserver(profile.id)
                         playbackHistorySyncRepository.triggerBackgroundSync()
                         launch { playbackHistorySyncRepository.pullRemoteHistory() }
                     }
@@ -2171,6 +2195,11 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         isPublic: Boolean = settings.value.defaultTwinRoomPublic
     ) {
         val cur = playbackState.value
+        val profile = (_authState.value as? AuthState.Authenticated)?.profile
+        val moodVibe = moodContextState.value.shortLabelId
+            .replace(Regex("[^\\p{L}\\p{N} &+]"), "")
+            .trim()
+            .ifBlank { "Vibe Malam" }
         twinClient.createRoom(
             wsUrl = twinServerUrl.value,
             nickname = nickname,
@@ -2179,20 +2208,34 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
             currentTrack = cur.currentTrack,
             isPlaying = cur.isPlaying,
             positionSec = cur.positionMs / 1000.0,
-            critterId = critterState.value.activeCritterId
+            critterId = critterState.value.activeCritterId,
+            userId = profile?.id,
+            avatarUrl = profile?.localAvatarUri?.takeIf { it.isNotBlank() } ?: profile?.avatarUrl,
+            vibeTag = moodVibe,
+            genreTag = cur.currentTrack?.album?.ifBlank { "Indie & R&B" } ?: "Indie & R&B",
+            bio = "Dengar bareng secara langsung di NOCTY"
         )
     }
 
     fun joinTwinRoom(code: String, nickname: String) {
+        val profile = (_authState.value as? AuthState.Authenticated)?.profile
         twinClient.joinRoom(
             wsUrl = twinServerUrl.value,
             code = code,
             nickname = nickname,
-            critterId = critterState.value.activeCritterId
+            critterId = critterState.value.activeCritterId,
+            userId = profile?.id,
+            avatarUrl = profile?.localAvatarUri?.takeIf { it.isNotBlank() } ?: profile?.avatarUrl
         )
     }
 
     fun leaveOrEndTwinRoom() = twinClient.leaveOrEndRoom()
+
+    fun toggleTwinVoiceJoin() = twinClient.toggleJoinVoiceChat()
+
+    fun toggleTwinVoiceMute() = twinClient.toggleVoiceMute()
+
+    fun setTwinVoiceSpeaking(speaking: Boolean) = twinClient.setVoiceSpeaking(speaking)
 
     fun sendTwinChat(text: String) = twinClient.sendChat(text)
 
@@ -2213,6 +2256,44 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
     fun rejectTwinQueueItem(queueId: String) = twinClient.rejectQueueItem(queueId)
 
     fun updateTwinPresence(status: TwinPresenceStatus) = twinClient.updatePresence(status)
+
+    fun openDmWithRoomHost(room: com.example.data.model.TwinPublicRoomSummary) {
+        viewModelScope.launch {
+            val hostId = room.hostId.ifBlank { "host_${room.hostName.lowercase().replace(Regex("[^a-z0-9]"), "_")}" }
+            val current = dmThreads.value
+            val existing = current.firstOrNull {
+                it.friendId == hostId || it.friendName.equals(room.hostName, ignoreCase = true)
+            }
+            val targetId = if (existing != null) {
+                existing.friendId
+            } else {
+                val trackObj = if (!room.currentTrackTitle.isNullOrBlank()) {
+                    Track(
+                        id = "room_${room.code}",
+                        title = room.currentTrackTitle,
+                        artist = room.currentTrackArtist.orEmpty().ifBlank { room.hostName },
+                        album = room.name,
+                        coverUrl = room.currentTrackCover
+                    )
+                } else null
+                val newThread = DmFriendThread(
+                    friendId = hostId,
+                    friendName = room.hostName,
+                    friendHandle = room.hostName.lowercase().replace(Regex("[^a-z0-9_]"), "").ifBlank { "host" },
+                    friendAvatarUrl = room.hostAvatarUrl,
+                    friendTierNumber = 4,
+                    nowPlayingText = room.currentTrackTitle ?: room.name,
+                    nowPlayingTrack = trackObj,
+                    critterId = room.hostCritterId,
+                    messages = emptyList(),
+                    unreadCount = 0
+                )
+                preferencesRepository.saveDmThreads(listOf(newThread) + current)
+                hostId
+            }
+            _requestedDmFriendId.value = targetId
+        }
+    }
 
     // Dual-Deck Audio Transition & Automix Configuration
     fun setTransitionMode(mode: TransitionMode) {
@@ -2796,6 +2877,70 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         _playlistImportProgress.value = PlaylistImportProgress()
     }
 
+    private fun observeRealtimeDm() {
+        viewModelScope.launch {
+            val myId = (_authState.value as? AuthState.Authenticated)?.profile?.id
+            if (!myId.isNullOrBlank() && myId != "guest") {
+                supabaseTwinAndDmRepo.startDmRealtimeObserver(myId)
+            }
+            supabaseTwinAndDmRepo.dmEvents.collect { event ->
+                val profile = (_authState.value as? AuthState.Authenticated)?.profile ?: return@collect
+                val myUserId = profile.id
+                val dto = event.dto
+                val peerId = if (dto.senderId == myUserId) dto.recipientId else dto.senderId
+                val attachedTrack = dto.attachedTrackJson?.let {
+                    runCatching { socialJson.decodeFromString<Track>(it) }.getOrNull()
+                }
+                val incomingMsg = DmMessage(
+                    id = dto.id,
+                    senderIsMe = dto.senderId == myUserId,
+                    text = dto.text,
+                    timestampMs = dto.createdAtMs,
+                    replyToMessageId = dto.replyToId,
+                    replyToPreview = dto.replyPreview,
+                    attachedTrack = attachedTrack,
+                    attachedLyricQuote = dto.attachedLyricQuote,
+                    reactionEmoji = dto.reactionEmoji
+                )
+                val current = dmThreads.value
+                val existing = current.firstOrNull { it.friendId == peerId }
+                val updatedThreads = if (existing != null) {
+                    current.map { thread ->
+                        if (thread.friendId != peerId) thread
+                        else {
+                            val merged = if (thread.messages.any { it.id == incomingMsg.id }) {
+                                thread.messages.map { if (it.id == incomingMsg.id) incomingMsg else it }
+                            } else {
+                                (thread.messages + incomingMsg).sortedBy { it.timestampMs }
+                            }
+                            val unreadDelta = if (!incomingMsg.senderIsMe && thread.messages.none { it.id == incomingMsg.id }) 1 else 0
+                            thread.copy(
+                                messages = merged,
+                                unreadCount = thread.unreadCount + unreadDelta
+                            )
+                        }
+                    }
+                } else {
+                    val peerProfile = socialUsers.value.firstOrNull { it.id == peerId }
+                    val newThread = DmFriendThread(
+                        friendId = peerId,
+                        friendName = peerProfile?.displayName ?: dto.senderName,
+                        friendHandle = peerProfile?.username ?: dto.senderName.lowercase().replace(" ", "_"),
+                        friendAvatarUrl = peerProfile?.avatarUrl,
+                        friendTierNumber = peerProfile?.tierNumber ?: 4,
+                        nowPlayingText = attachedTrack?.let { "${it.title} — ${it.artist}" } ?: "Nocty DM",
+                        nowPlayingTrack = attachedTrack,
+                        critterId = peerProfile?.critterId ?: "kapibara",
+                        messages = listOf(incomingMsg),
+                        unreadCount = if (incomingMsg.senderIsMe) 0 else 1
+                    )
+                    listOf(newThread) + current
+                }
+                preferencesRepository.saveDmThreads(updatedThreads)
+            }
+        }
+    }
+
     // Nocty DM Mutual Friends Inbox & Chat Room Actions
     fun markDmThreadRead(friendId: String) {
         viewModelScope.launch {
@@ -2833,23 +2978,36 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                 } else thread
             }
             preferencesRepository.saveDmThreads(updated)
+
+            val profile = (_authState.value as? AuthState.Authenticated)?.profile
+            val myUserId = supabaseTwinAndDmRepo.resolveCurrentUserId(profile?.id ?: "guest")
+            val myName = profile?.displayName ?: "Nocty Listener"
+            supabaseTwinAndDmRepo.sendDmMessageRemote(
+                myUserId = myUserId,
+                myDisplayName = myName,
+                recipientId = friendId,
+                message = msg
+            )
         }
     }
 
     fun reactDmMessage(friendId: String, messageId: String, emoji: String) {
         viewModelScope.launch {
+            var nextReaction: String? = null
             val updated = dmThreads.value.map { thread ->
                 if (thread.friendId != friendId) thread
                 else thread.copy(
                     messages = thread.messages.map { msg ->
                         if (msg.id == messageId) {
                             val nextEmoji = if (msg.reactionEmoji == emoji) null else emoji
+                            nextReaction = nextEmoji
                             msg.copy(reactionEmoji = nextEmoji)
                         } else msg
                     }
                 )
             }
             preferencesRepository.saveDmThreads(updated)
+            supabaseTwinAndDmRepo.updateDmReactionRemote(messageId, nextReaction)
         }
     }
 
@@ -2860,6 +3018,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                 else thread.copy(messages = thread.messages.filterNot { it.id == messageId })
             }
             preferencesRepository.saveDmThreads(updated)
+            supabaseTwinAndDmRepo.deleteDmMessageRemote(messageId)
         }
     }
 
@@ -3053,6 +3212,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        NoctyOverlayStateBridge.setOnOffsetChangedHandler(null)
         playerManager.setPlaybackChangedCallback(null)
         playerManager.setTrackCompletedNaturallyCallback(null)
         playerManager.setQueueExhaustedCallback(null)

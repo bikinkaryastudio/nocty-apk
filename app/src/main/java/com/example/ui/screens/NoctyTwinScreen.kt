@@ -128,6 +128,10 @@ import com.example.ui.theme.NoctyTheme
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
+import com.example.data.model.TwinPublicRoomSummary
+import com.example.ui.components.TwinRoomCoverPreviewModal
+import com.example.ui.components.TwinVoiceChatPill
+
 @Composable
 fun NoctyTwinScreen(
     profile: UserProfile,
@@ -156,15 +160,20 @@ fun NoctyTwinScreen(
     onPlayTrack: (Track, List<Track>) -> Unit = { _, _ -> },
     hasIntegratedTopHeader: Boolean = false,
     lobbyHeaderContent: (@Composable () -> Unit)? = null,
+    onOpenDmWithHost: (TwinPublicRoomSummary) -> Unit = {},
+    onToggleVoiceJoin: () -> Unit = {},
+    onToggleVoiceMute: () -> Unit = {},
+    onSetVoiceSpeaking: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val strings = LocalNoctyStrings.current
     val isIndonesian = strings.language == NoctyLanguage.INDONESIAN
+    val myNickname = profile.displayName.replace("\n", " ").trim()
 
     Box(modifier = modifier.fillMaxSize()) {
         if (twinState.roomCode == null) {
             TwinLobbyContent(
-                defaultNickname = profile.displayName.replace("\n", " ").trim(),
+                defaultNickname = myNickname,
                 defaultIsPublic = defaultIsPublic,
                 twinState = twinState,
                 twinServerUrl = twinServerUrl,
@@ -172,6 +181,7 @@ fun NoctyTwinScreen(
                 bottomContentPadding = bottomContentPadding,
                 onCreateRoom = onCreateRoom,
                 onJoinRoom = onJoinRoom,
+                onOpenDmWithHost = onOpenDmWithHost,
                 onRefreshPublicRooms = onRefreshPublicRooms,
                 onUpdateServerUrl = onUpdateServerUrl,
                 hasIntegratedTopHeader = hasIntegratedTopHeader,
@@ -180,6 +190,7 @@ fun NoctyTwinScreen(
         } else {
             TwinActiveRoomContent(
                 twinState = twinState,
+                myDisplayName = myNickname,
                 currentTrack = twinState.syncedTrack ?: currentTrack,
                 isPlaying = isPlaying,
                 isIndonesian = isIndonesian,
@@ -196,6 +207,9 @@ fun NoctyTwinScreen(
                 onApproveQueue = onApproveQueue,
                 onRejectQueue = onRejectQueue,
                 onUpdatePresence = onUpdatePresence,
+                onToggleVoiceJoin = onToggleVoiceJoin,
+                onToggleVoiceMute = onToggleVoiceMute,
+                onSetVoiceSpeaking = onSetVoiceSpeaking,
                 onPlayTrack = onPlayTrack,
                 hasIntegratedTopHeader = hasIntegratedTopHeader
             )
@@ -224,6 +238,7 @@ private fun TwinLobbyContent(
     bottomContentPadding: Dp,
     onCreateRoom: (String, String, Boolean) -> Unit,
     onJoinRoom: (String, String) -> Unit,
+    onOpenDmWithHost: (TwinPublicRoomSummary) -> Unit,
     onRefreshPublicRooms: () -> Unit,
     onUpdateServerUrl: (String) -> Unit,
     hasIntegratedTopHeader: Boolean = false,
@@ -240,6 +255,7 @@ private fun TwinLobbyContent(
     var editedServerUrl by remember(twinServerUrl) { mutableStateOf(twinServerUrl) }
     var showCreateRoomSheet by remember { mutableStateOf(false) }
     var showJoinCodeSheet by remember { mutableStateOf(false) }
+    var previewRoom by remember { mutableStateOf<TwinPublicRoomSummary?>(null) }
 
     val safeBottomPadding = maxOf(bottomContentPadding + 28.dp, 116.dp)
 
@@ -569,11 +585,11 @@ private fun TwinLobbyContent(
         } else {
             items(twinState.publicRooms, key = { it.code }) { room ->
                 LiquidGlassSurface(
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(22.dp),
                     elevated = true,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onJoinRoom(room.code, nickname) }
+                        .clickable { previewRoom = room }
                 ) {
                     Row(
                         modifier = Modifier
@@ -627,6 +643,21 @@ private fun TwinLobbyContent(
                 }
             }
         }
+    }
+
+    previewRoom?.let { selectedRoom ->
+        TwinRoomCoverPreviewModal(
+            room = selectedRoom,
+            onDismiss = { previewRoom = null },
+            onEnterRoom = { target ->
+                previewRoom = null
+                onJoinRoom(target.code, nickname)
+            },
+            onDmHost = { target ->
+                previewRoom = null
+                onOpenDmWithHost(target)
+            }
+        )
     }
 
     // Liquid Glass Modal Bottom Sheet: + Buat Ruang Twin
@@ -965,6 +996,7 @@ private fun TwinGlassBorderlessField(
 @Composable
 private fun TwinActiveRoomContent(
     twinState: TwinRoomUiState,
+    myDisplayName: String,
     currentTrack: Track?,
     isPlaying: Boolean,
     isIndonesian: Boolean,
@@ -981,6 +1013,9 @@ private fun TwinActiveRoomContent(
     onApproveQueue: (String) -> Unit,
     onRejectQueue: (String) -> Unit,
     onUpdatePresence: (TwinPresenceStatus) -> Unit,
+    onToggleVoiceJoin: () -> Unit,
+    onToggleVoiceMute: () -> Unit,
+    onSetVoiceSpeaking: (Boolean) -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
     hasIntegratedTopHeader: Boolean = false
 ) {
@@ -992,20 +1027,21 @@ private fun TwinActiveRoomContent(
     var chatDraft by remember { mutableStateOf("") }
     var showQrInviteSheet by remember { mutableStateOf(false) }
 
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .then(if (hasIntegratedTopHeader) Modifier else Modifier.statusBarsPadding()),
-        contentPadding = PaddingValues(
-            start = 16.dp,
-            end = 16.dp,
-            top = topOverlayPadding + 10.dp,
-            bottom = maxOf(bottomContentPadding + 28.dp, 116.dp)
-        ),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        item {
-            LiquidGlassSurface(accentBorderColor = NoctyPalette.AuroraViolet, modifier = Modifier.fillMaxWidth()) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(if (hasIntegratedTopHeader) Modifier else Modifier.statusBarsPadding()),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = topOverlayPadding + 68.dp,
+                bottom = maxOf(bottomContentPadding + 28.dp, 116.dp)
+            ),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item {
+                LiquidGlassSurface(accentBorderColor = NoctyPalette.AuroraViolet, modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1475,6 +1511,20 @@ private fun TwinActiveRoomContent(
                 }
             }
         }
+    }
+
+        // Floating Expandable Voice Chat Pill pinned cleanly at top of active Twin Room
+        TwinVoiceChatPill(
+            participants = twinState.participants,
+            myName = myDisplayName,
+            onToggleJoinVoice = onToggleVoiceJoin,
+            onToggleMute = onToggleVoiceMute,
+            onSetSpeaking = onSetVoiceSpeaking,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .then(if (hasIntegratedTopHeader) Modifier else Modifier.statusBarsPadding())
+                .padding(horizontal = 16.dp, vertical = topOverlayPadding + 8.dp)
+        )
     }
 
     val roomCodeForQr = twinState.roomCode
