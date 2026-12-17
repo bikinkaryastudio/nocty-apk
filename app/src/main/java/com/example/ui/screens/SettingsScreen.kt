@@ -607,10 +607,64 @@ private fun SettingsIosInsetHomeList(
             }
         }
 
-        // 4. Layar Kunci & Notifikasi Media
+        // 4. Dynamic Island & Layar Kunci
         item {
-            IosSectionHeader(strings.settingsSectionIslandLock)
+            val islandMatLabel = if (settings.dynamicIslandMaterial == com.example.data.model.DynamicIslandMaterial.LIQUID_GLASS_BLUR) {
+                "Liquid Glass"
+            } else {
+                "OLED"
+            }
+            val islandSizeLabel = when {
+                settings.dynamicIslandScale <= 0.92f -> if (isIndo) "Kecil" else "Small"
+                settings.dynamicIslandScale >= 1.08f -> if (isIndo) "Besar" else "Large"
+                else -> if (isIndo) "Standar" else "Standard"
+            }
+            val islandModeLabel = when (settings.dynamicIslandModel) {
+                com.example.data.model.DynamicIslandModel.MINI_LYRICS -> if (isIndo) "Mini Lirik" else "Lyrics"
+                com.example.data.model.DynamicIslandModel.COMPACT_MINIMAL -> "Minimal"
+                else -> "Capsule"
+            }
+            val overlayGranted = remember(permSnapshot, context) {
+                PermissionCheckerHelper.isOverlayPermissionGranted(context)
+            }
+            IosSectionHeader(if (isIndo) "Dynamic Island & Layar Kunci" else "Dynamic Island & Lock Screen")
             IosInsetGroupedContainer {
+                IosInsetGroupedToggleRow(
+                    icon = Icons.Outlined.NotificationsActive,
+                    title = "Dynamic Island Overlay",
+                    checked = settings.floatingDynamicIslandEnabled && overlayGranted,
+                    badgeText = if (overlayGranted) strings.permStatusAllowedBadge else strings.permStatusNeededBadge,
+                    badgeGranted = overlayGranted,
+                    onCheckedChange = { checked ->
+                        if (checked && !overlayGranted) {
+                            onUpdateSettings {
+                                it.copy(
+                                    floatingDynamicIslandEnabled = true,
+                                    hasUserSetDynamicIsland = true
+                                )
+                            }
+                            PermissionCheckerHelper.openOverlayPermissionSettings(context)
+                        } else {
+                            onUpdateSettings {
+                                it.copy(
+                                    floatingDynamicIslandEnabled = checked,
+                                    hasUserSetDynamicIsland = true
+                                )
+                            }
+                        }
+                    },
+                    onRowLabelClick = { onSelectCategory(SettingsCategory.DYNAMIC_ISLAND_LOCK) },
+                    showDivider = true,
+                    testTag = "settings_toggle_floating_island_main"
+                )
+                IosInsetGroupedNavRow(
+                    icon = Icons.Outlined.Smartphone,
+                    title = if (isIndo) "Posisi, Ukuran & Mode Dynamic Island" else "Dynamic Island Position, Size & Mode",
+                    valueText = "$islandMatLabel • $islandSizeLabel • $islandModeLabel",
+                    onClick = { onSelectCategory(SettingsCategory.DYNAMIC_ISLAND_LOCK) },
+                    showDivider = true,
+                    testTag = "settings_row_dynamic_island_setup"
+                )
                 IosInsetGroupedNavRow(
                     icon = Icons.Outlined.NotificationsActive,
                     title = if (isIndo) "Gaya Layar Kunci & Notifikasi" else "Lock Screen & Media Style",

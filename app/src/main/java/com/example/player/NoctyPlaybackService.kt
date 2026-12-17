@@ -699,6 +699,20 @@ class NoctyPlaybackService : MediaSessionService() {
                     updatePowerAndWifiLocks(shouldHold = active)
                 }
 
+                override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                    if (deck == standbyDeck) {
+                        android.util.Log.w("NoctyAudio", "Standby deck precue error: ${error.errorCodeName}")
+                        standbyReadyTrackId = null
+                        precuedTrackId = null
+                        runCatching {
+                            standbyDeck.stop()
+                            standbyDeck.clearMediaItems()
+                        }
+                        return
+                    }
+                    android.util.Log.e("NoctyAudio", "Active deck playback error: ${error.errorCodeName} - ${error.message}", error)
+                }
+
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     if (deck == standbyDeck) {
                         val readyId = if (playbackState == Player.STATE_READY) precuedTrackId else null

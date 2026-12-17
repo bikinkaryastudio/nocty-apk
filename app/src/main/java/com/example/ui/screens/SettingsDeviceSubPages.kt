@@ -96,6 +96,7 @@ import com.example.ui.components.NoctyWaveLogo
 import com.example.ui.components.formatApkDownloadSizeText
 import com.example.ui.theme.NoctyPalette
 import com.example.ui.theme.NoctyTheme
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @Composable
@@ -299,6 +300,52 @@ internal fun DynamicIslandLockSubPage(
                         }
                     }
 
+                    Text(
+                        text = if (isIndo) "Ukuran Dynamic Island" else "Dynamic Island Size",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.textSecondary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(
+                            0.86f to (if (isIndo) "Kecil" else "Small"),
+                            1.00f to (if (isIndo) "Standar" else "Standard"),
+                            1.16f to (if (isIndo) "Besar" else "Large")
+                        ).forEach { (scaleVal, label) ->
+                            val selected = abs(settings.dynamicIslandScale - scaleVal) < 0.05f
+                            Surface(
+                                shape = CircleShape,
+                                color = if (selected) NoctyPalette.CyanPrism.copy(alpha = 0.22f) else colors.pillBackground,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (selected) NoctyPalette.CyanPrism else colors.glassBorderMid
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        onUpdateSettings { it.copy(dynamicIslandScale = scaleVal) }
+                                    }
+                                    .testTag("settings_island_scale_${(scaleVal * 100).toInt()}")
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(vertical = 12.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (selected) NoctyPalette.CyanPrism else colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -349,6 +396,58 @@ internal fun DynamicIslandLockSubPage(
                                 modifier = Modifier.testTag("settings_island_offset_right")
                             ) {
                                 Text("+8")
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        val yText = if (settings.dynamicIslandOffsetY == Int.MIN_VALUE) {
+                            "Auto"
+                        } else {
+                            "${settings.dynamicIslandOffsetY}dp"
+                        }
+                        Text(
+                            text = if (isIndo) "Posisi Vertikal ($yText)" else "Vertical Offset ($yText)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.textSecondary
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    onUpdateSettings {
+                                        val base = if (it.dynamicIslandOffsetY == Int.MIN_VALUE) 36 else it.dynamicIslandOffsetY
+                                        it.copy(dynamicIslandOffsetY = (base - 6).coerceIn(0, 420))
+                                    }
+                                },
+                                shape = CircleShape,
+                                modifier = Modifier.testTag("settings_island_offset_up")
+                            ) {
+                                Text("-6")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    onUpdateSettings { it.copy(dynamicIslandOffsetY = Int.MIN_VALUE) }
+                                },
+                                shape = CircleShape,
+                                modifier = Modifier.testTag("settings_island_offset_y_auto")
+                            ) {
+                                Text("Auto")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    onUpdateSettings {
+                                        val base = if (it.dynamicIslandOffsetY == Int.MIN_VALUE) 36 else it.dynamicIslandOffsetY
+                                        it.copy(dynamicIslandOffsetY = (base + 6).coerceIn(0, 420))
+                                    }
+                                },
+                                shape = CircleShape,
+                                modifier = Modifier.testTag("settings_island_offset_down")
+                            ) {
+                                Text("+6")
                             }
                         }
                     }
@@ -833,11 +932,27 @@ internal fun StorageAndUpdatesSubPage(
                             )
                         }
                     } else if (apkInstallState.status == ApkInstallStatus.FAILED && !apkInstallState.errorMessage.isNullOrBlank()) {
-                        Text(
-                            text = apkInstallState.errorMessage.orEmpty(),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = NoctyPalette.ErrorRose
-                        )
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = apkInstallState.errorMessage.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = NoctyPalette.ErrorRose
+                            )
+                            if (apkInstallState.pendingApkUrl.isNotBlank()) {
+                                OutlinedButton(
+                                    onClick = { InAppApkInstaller.retryDownload(context) },
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("settings_retry_update_download_button")
+                                ) {
+                                    Text(if (isIndo) "Lanjutkan Unduhan" else "Resume Download")
+                                }
+                            }
+                        }
                     }
 
                 }

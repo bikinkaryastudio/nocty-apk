@@ -20,9 +20,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
 import com.example.player.NoctyOverlayStateBridge
 import kotlin.math.PI
@@ -133,8 +130,6 @@ fun AudioReactiveAmbientGlowWaves(
     )
 
     val waveState = remember { AudioReactiveWaveState() }
-    val wavePaths = remember { Array(3) { Path() } }
-    val fillPaths = remember { Array(3) { Path() } }
 
     LaunchedEffect(isPlaying) {
         waveState.lastFrameNanos = 0L
@@ -159,16 +154,13 @@ fun AudioReactiveAmbientGlowWaves(
         val b = (waveState.bass * intensity).coerceIn(0f, 1.35f)
         val lm = (waveState.lowMid * intensity).coerceIn(0f, 1.35f)
         val hm = (waveState.highMid * intensity).coerceIn(0f, 1.35f)
-        val tr = (waveState.treble * intensity).coerceIn(0f, 1.35f)
         val beat = (waveState.beatPulse * intensity).coerceIn(0f, 1.35f)
         val ph = waveState.phase
 
-        val baseGlowFloor = if (isPlaying) 0.16f else 0.08f
-        val energyGain = max(e, b * 0.85f)
         val center = Offset(w * 0.5f, h * 0.5f)
         val minDim = kotlin.math.min(w, h)
 
-        // 1. Central bass-reactive halo aura behind the player card
+        // Central bass-reactive halo aura behind the player card (without crossing wave lines)
         val primaryHaloRadius = minDim * (0.56f + b * 0.24f + beat * 0.10f)
         drawCircle(
             brush = Brush.radialGradient(
@@ -206,116 +198,6 @@ fun AudioReactiveAmbientGlowWaves(
             radius = secondaryHaloRadius,
             blendMode = BlendMode.Screen
         )
-
-        // 2. Three layered audio-reactive sine/harmonic ambient glow waves behind the card
-        val segments = if (compactMode) 28 else 40
-        val yRatios = floatArrayOf(0.32f, 0.52f, 0.70f)
-        val ampLevels = floatArrayOf(
-            baseGlowFloor + b * 0.92f + beat * 0.22f,
-            baseGlowFloor * 0.9f + lm * 0.84f + hm * 0.26f,
-            baseGlowFloor * 0.8f + hm * 0.68f + tr * 0.42f
-        )
-        val freqs = floatArrayOf(1.65f, 2.25f, 2.95f)
-        val waveColors = arrayOf(animPrimary, animSecondary, animTertiary)
-        val bandEnergies = floatArrayOf(
-            (b * 0.75f + energyGain * 0.35f).coerceIn(0f, 1.3f),
-            (lm * 0.65f + hm * 0.40f).coerceIn(0f, 1.3f),
-            (hm * 0.50f + tr * 0.60f).coerceIn(0f, 1.3f)
-        )
-        val speedMultipliers = floatArrayOf(1.0f, -1.32f, 1.72f)
-        val maxWaveAmp = if (compactMode) h * 0.22f else h * 0.14f
-
-        for (layer in 0 until 3) {
-            val yRatio = yRatios[layer]
-            val ampLevel = ampLevels[layer]
-            val freq = freqs[layer]
-            val waveColor = waveColors[layer]
-            val strokePath = wavePaths[layer]
-            val fillPath = fillPaths[layer]
-            strokePath.reset()
-            fillPath.reset()
-
-            val baseY = h * yRatio
-            val amplitude = maxWaveAmp * ampLevel.coerceIn(0.06f, 1.25f)
-            val layerPhase = ph * speedMultipliers[layer] + layer * 1.4f
-            val bandValue = bandEnergies[layer]
-
-            var prevX = 0f
-            var prevY = baseY
-            for (step in 0..segments) {
-                val u = step.toFloat() / segments.toFloat()
-                val x = u * w
-                // Window envelope feathers edges smoothly to 0 so glow waves never clip harshly
-                val envelope = sin(u * PI.toFloat())
-                val harmonic1 = sin(u * freq * 2f * PI.toFloat() + layerPhase)
-                val harmonic2 = cos(u * (freq * 1.6f) * 2f * PI.toFloat() - layerPhase * 0.75f) * 0.45f
-                val y = baseY + (harmonic1 + harmonic2) * amplitude * envelope
-
-                if (step == 0) {
-                    strokePath.moveTo(x, y)
-                    fillPath.moveTo(x, h)
-                    fillPath.lineTo(x, y)
-                } else {
-                    val midX = (prevX + x) * 0.5f
-                    val midY = (prevY + y) * 0.5f
-                    strokePath.quadraticTo(prevX, prevY, midX, midY)
-                    fillPath.quadraticTo(prevX, prevY, midX, midY)
-                }
-                prevX = x
-                prevY = y
-            }
-            strokePath.lineTo(w, prevY)
-            fillPath.lineTo(w, prevY)
-            fillPath.lineTo(w, h)
-            fillPath.close()
-
-            val veilAlpha = ((0.06f + bandValue * 0.16f) * intensity).coerceIn(0f, 0.34f)
-            drawPath(
-                path = fillPath,
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        waveColor.copy(alpha = veilAlpha),
-                        waveColor.copy(alpha = veilAlpha * 0.35f),
-                        Color.Transparent
-                    ),
-                    startY = (baseY - amplitude).coerceAtLeast(0f),
-                    endY = h
-                ),
-                blendMode = BlendMode.Screen
-            )
-
-            val outerWidthPx = ((if (compactMode) 10.dp else 24.dp).toPx()) * (0.75f + bandValue * 0.65f)
-            val outerAlpha = ((0.14f + bandValue * 0.30f) * intensity).coerceIn(0f, 0.55f)
-            drawPath(
-                path = strokePath,
-                brush = Brush.horizontalGradient(
-                    colors = listOf(
-                        Color.Transparent,
-                        waveColor.copy(alpha = outerAlpha),
-                        animSecondary.copy(alpha = outerAlpha * 0.9f),
-                        Color.Transparent
-                    )
-                ),
-                style = Stroke(width = outerWidthPx, cap = StrokeCap.Round),
-                blendMode = BlendMode.Screen
-            )
-
-            val coreWidthPx = ((if (compactMode) 1.6.dp else 2.6.dp).toPx()) * (0.85f + beat * 0.45f)
-            val coreAlpha = ((0.22f + bandValue * 0.46f) * intensity).coerceIn(0f, 0.85f)
-            drawPath(
-                path = strokePath,
-                brush = Brush.horizontalGradient(
-                    colors = listOf(
-                        Color.Transparent,
-                        Color.White.copy(alpha = coreAlpha * 0.7f),
-                        waveColor.copy(alpha = coreAlpha),
-                        Color.Transparent
-                    )
-                ),
-                style = Stroke(width = coreWidthPx, cap = StrokeCap.Round),
-                blendMode = BlendMode.Screen
-            )
-        }
     }
 }
 

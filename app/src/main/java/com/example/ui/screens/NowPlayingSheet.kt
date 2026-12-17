@@ -977,7 +977,7 @@ fun NowPlayingSheet(
 
                 Spacer(modifier = Modifier.height(4.dp))
 
-                // Pure Apple Music iOS 26 Capsule Scrubber (`5.dp` resting -> `8.dp` when touched/dragged)
+                // Clean minimalist flat seek bar: thin translucent track, solid white progress, smooth round thumb
                 NoctyGlassSlider(
                     value = sliderPosition,
                     onValueChange = {
@@ -990,9 +990,9 @@ fun NowPlayingSheet(
                         onSeekTo(targetMs)
                     },
                     activeColor = Color.White,
-                    trackHeight = 5.dp,
-                    showThumb = false,
-                    isCapsuleScrubber = true,
+                    trackHeight = 4.dp,
+                    showThumb = true,
+                    isCapsuleScrubber = false,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("now_playing_slider")
@@ -2112,15 +2112,6 @@ private fun NowPlayingAmbientBackdrop(
                 )
             )
         }
-
-        AudioReactiveAmbientGlowWaves(
-            primaryGlow = animPrimary,
-            secondaryGlow = animSecondary,
-            tertiaryGlow = animTertiary,
-            isPlaying = isPlaying,
-            intensity = if (colors.isDark) 0.68f else 0.42f,
-            modifier = Modifier.fillMaxSize()
-        )
     }
 }
 

@@ -2,10 +2,12 @@ package com.example.player
 
 import android.content.Context
 import android.net.Uri
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.cache.CacheDataSource
@@ -16,6 +18,7 @@ import com.example.data.model.Track
 import com.example.data.remote.NoctyHttp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
@@ -281,8 +284,19 @@ object NoctyMediaCache {
                             }
                         }
 
-                        // Current 256 KB chunk reached EOF — transparently chain next 256 KB chunk if stream continues
-                        val openedNext = runCatching { openNextChunk() }.getOrDefault(false)
+                        // Current 256 KB chunk reached EOF — transparently chain next 256 KB chunk with single retry
+                        var openedNext = runCatching { openNextChunk() }
+                            .onFailure { err -> Log.w("NoctyAudio", "Chunk open failed at $cursorPos: ${err.message}") }
+                            .getOrDefault(false)
+                        if (!openedNext &&
+                            (totalResourceLength <= 0L || cursorPos < totalResourceLength) &&
+                            (requestedLength == androidx.media3.common.C.LENGTH_UNSET.toLong() || totalBytesRead < requestedLength)
+                        ) {
+                            runCatching { Thread.sleep(140L) }
+                            openedNext = runCatching { openNextChunk() }
+                                .onFailure { err -> Log.w("NoctyAudio", "Chunk retry failed at $cursorPos: ${err.message}") }
+                                .getOrDefault(false)
+                        }
                         if (!openedNext) {
                             return androidx.media3.common.C.RESULT_END_OF_INPUT
                         }
@@ -340,18 +354,61 @@ object NoctyMediaCache {
             return Uri.fromFile(webmFile).toString()
         }
 
-        // Check SimpleCache span coverage if stream URL was previously buffered completely
+        // Check SimpleCache span coverage if stream URL was previously buffered substantially
         val cachedStream = track.streamUrl?.takeIf { it.startsWith("https://") }
         if (!cachedStream.isNullOrBlank()) {
             val cachedBytes = runCatching {
                 getSimpleCache(context).getCachedBytes(cachedStream, 0L, 1_000_000L)
             }.getOrDefault(0L)
-            if (cachedBytes >= 256L * 1024L) {
+            if (cachedBytes >= 192L * 1024L) {
                 return cachedStream
             }
         }
 
         return null
+    }
+
+    /**
+     * Background rolling buffer pre-fetch: warms ExoPlayer's [SimpleCache] with the opening
+     * chunk of an upcoming stream URL so track switches and low-connectivity fallbacks start
+     * instantaneously with zero audio gap.
+     */
+    suspend fun prefetchRollingBuffer(
+        context: Context,
+        streamUrl: String,
+        maxBytes: Long = 512L * 1024L
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (!streamUrl.startsWith("https://")) return@withContext false
+        val cache = getSimpleCache(context)
+        val alreadyCached = runCatching {
+            cache.getCachedBytes(streamUrl, 0L, maxBytes)
+        }.getOrDefault(0L)
+        if (alreadyCached >= minOf(192L * 1024L, maxBytes)) {
+            return@withContext true
+        }
+        withTimeoutOrNull(6_000L) {
+            runCatching {
+                val ds = buildCacheDataSourceFactory(context).createDataSource()
+                try {
+                    val spec = DataSpec.Builder()
+                        .setUri(Uri.parse(streamUrl))
+                        .setPosition(0L)
+                        .setLength(maxBytes)
+                        .build()
+                    ds.open(spec)
+                    val buf = ByteArray(16 * 1024)
+                    var total = 0L
+                    while (total < maxBytes) {
+                        val read = ds.read(buf, 0, minOf(buf.size.toLong(), maxBytes - total).toInt())
+                        if (read == androidx.media3.common.C.RESULT_END_OF_INPUT || read <= 0) break
+                        total += read
+                    }
+                    total >= 64L * 1024L
+                } finally {
+                    runCatching { ds.close() }
+                }
+            }.getOrDefault(false)
+        } ?: false
     }
 
     suspend fun downloadTrackToOffline(

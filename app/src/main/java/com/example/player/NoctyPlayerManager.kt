@@ -17,9 +17,11 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
+import java.util.concurrent.atomic.AtomicLong
 import androidx.palette.graphics.Palette
 import coil3.ImageLoader
 import coil3.request.ImageRequest
@@ -101,75 +103,181 @@ class NoctyPlayerManager(
 ) {
     private val context: Context = context.applicationContext
     private val preferencesRepository by lazy { PreferencesRepository(this.context) }
+    private data class AudioDoorResolution(
+        val verifiedOfflineUri: String?,
+        val stream: ResolvedStream,
+        val diagnosticError: String? = null
+    )
+
     /**
      * Single-Door On-Demand Audio Resolver:
-     * Tier 1 Local -> Tier 2 Verified Offline -> Tier 3a InnerTube (ANDROID_MUSIC/IOS_MUSIC)
-     * -> Tier 3b Piped/Invidious (4s mirror timeout) -> Tier 3c Hidden WebView Bridge,
-     * strictly locked to the same [Track.videoId].
+     * Tier 1 Local -> Tier 2 Verified Offline -> Tier 3a InnerTube (max 8s)
+     * -> Tier 3b Piped/Invidious fallback relays (max 8s) -> Tier 3c Hidden WebView Bridge (max 8s)
+     * -> Tier 3d JioSaavn fallback (max 6s), logging real errors via Log.e.
      */
     private suspend fun resolveAudioSingleDoor(
         track: Track,
-        quality: AudioQuality
-    ): Pair<String?, ResolvedStream> {
+        quality: AudioQuality,
+        requestToken: Long
+    ): AudioDoorResolution {
+        val errorNotes = mutableListOf<String>()
+
         val dlEntity = runCatching { localLibraryRepository?.getDownload(track.id) }.getOrNull()
-        val verifiedOfflineUri = withContext(Dispatchers.IO) {
-            NoctyMediaCache.verifyOfflineUri(context, track, dlEntity)
-        }
-
-        if (track.isLocalAudio || track.localUri?.startsWith("local:") == true || !verifiedOfflineUri.isNullOrBlank()) {
-            val fastLocal = musicCatalogApi.resolvePlayableAudioUrl(
-                track = track,
-                quality = quality,
-                offlineUri = verifiedOfflineUri
-            )
-            return verifiedOfflineUri to fastLocal
-        }
-
-        val resolved = runCatching {
-            musicCatalogApi.resolvePlayableAudioUrl(
-                track = track,
-                quality = quality,
-                offlineUri = null
-            )
-        }.getOrElse {
-            ResolvedStream(url = null, isFullStream = false, durationMs = track.durationMs)
-        }
-
-        if (!resolved.url.isNullOrBlank()) {
-            return null to resolved
-        }
-
-        val lockedVideoId = resolved.permanentMediaId
-            ?: track.videoId?.takeIf { it.isNotBlank() }
-            ?: track.id.takeIf { it.startsWith("yt_") }?.removePrefix("yt_")
-            ?: runCatching { musicCatalogApi.resolveOrLockVideoId(track) }.getOrNull()
-
-        if (!lockedVideoId.isNullOrBlank()) {
-            val webViewCandidate = NoctyWebViewAudioBridge.extractAudioStreamByVideoId(
-                context = context,
-                videoId = lockedVideoId,
-                quality = quality,
-                fallbackDurationMs = track.durationMs
-            )
-            if (webViewCandidate != null) {
-                return null to ResolvedStream(
-                    url = webViewCandidate.url,
-                    isFullStream = true,
-                    durationMs = webViewCandidate.durationMs.takeIf { it > 60_000L } ?: track.durationMs,
-                    tier = AudioStreamTier.TIER3_FULL_STREAM,
-                    bitrateKbps = webViewCandidate.bitrateKbps,
-                    codec = webViewCandidate.codec,
-                    sampleRateHz = webViewCandidate.sampleRateHz,
-                    userAgent = webViewCandidate.userAgent,
-                    useBrowserReferer = webViewCandidate.useBrowserReferer,
-                    fallbackCandidates = listOf(webViewCandidate),
-                    permanentMediaId = lockedVideoId,
-                    permanentSourceType = "YOUTUBE"
-                )
+        val verifiedOfflineUri = withTimeoutOrNull(2_500L) {
+            withContext(Dispatchers.IO) {
+                NoctyMediaCache.verifyOfflineUri(context, track, dlEntity)
             }
         }
 
-        return null to resolved
+        if (requestToken != playbackRequestToken.get()) {
+            return AudioDoorResolution(null, ResolvedStream(url = null, durationMs = track.durationMs), "Cancelled")
+        }
+
+        if (track.isLocalAudio || track.localUri?.startsWith("local:") == true || !verifiedOfflineUri.isNullOrBlank()) {
+            val fastLocal = runCatching {
+                musicCatalogApi.resolvePlayableAudioUrl(
+                    track = track,
+                    quality = quality,
+                    offlineUri = verifiedOfflineUri
+                )
+            }.getOrNull()
+            if (fastLocal != null && !fastLocal.url.isNullOrBlank()) {
+                return AudioDoorResolution(verifiedOfflineUri, fastLocal)
+            }
+        }
+
+        // Tier 3a: Primary InnerTube / Extractor (strict 8s cap)
+        var primaryError: String? = null
+        val resolvedPrimary = withTimeoutOrNull(RESOLVE_ATTEMPT_TIMEOUT_MS) {
+            runCatching {
+                musicCatalogApi.resolvePlayableAudioUrl(
+                    track = track,
+                    quality = quality,
+                    offlineUri = null
+                )
+            }.onFailure { err ->
+                primaryError = err.message ?: err.javaClass.simpleName
+                Log.e("NoctyAudio", "Tier 3a primary resolver error for '${track.title}': $primaryError", err)
+            }.getOrNull()
+        }
+        if (resolvedPrimary == null) {
+            val msg = primaryError ?: "Timeout resolver utama (>8 dtk)"
+            errorNotes += msg
+            Log.e("NoctyAudio", "Tier 3a primary resolver failed/timed out for '${track.title}': $msg")
+        } else if (!resolvedPrimary.url.isNullOrBlank()) {
+            return AudioDoorResolution(null, resolvedPrimary)
+        } else {
+            errorNotes += "Sumber utama tidak mengembalikan URL audio"
+            Log.e("NoctyAudio", "Tier 3a primary resolver returned empty stream for '${track.title}'")
+        }
+
+        if (requestToken != playbackRequestToken.get()) {
+            return AudioDoorResolution(null, ResolvedStream(url = null, durationMs = track.durationMs), "Cancelled")
+        }
+
+        // Tier 3b: Fallback Relays (Piped / Invidious) (strict 8s cap)
+        val relayCandidates = withTimeoutOrNull(RESOLVE_ATTEMPT_TIMEOUT_MS) {
+            runCatching {
+                musicCatalogApi.resolveAudioViaFallbackRelays(track, quality)
+            }.onFailure { err ->
+                Log.e("NoctyAudio", "Tier 3b relay error for '${track.title}': ${err.message}", err)
+            }.getOrDefault(emptyList())
+        }.orEmpty()
+        if (relayCandidates.isNotEmpty()) {
+            val best = relayCandidates.first()
+            return AudioDoorResolution(
+                verifiedOfflineUri = null,
+                stream = ResolvedStream(
+                    url = best.url,
+                    isFullStream = true,
+                    durationMs = best.durationMs.takeIf { it > 30_000L } ?: track.durationMs,
+                    tier = AudioStreamTier.TIER3_FULL_STREAM,
+                    bitrateKbps = best.bitrateKbps,
+                    codec = best.codec,
+                    sampleRateHz = best.sampleRateHz,
+                    userAgent = best.userAgent,
+                    useBrowserReferer = best.useBrowserReferer,
+                    fallbackCandidates = relayCandidates,
+                    permanentMediaId = best.permanentMediaId ?: track.videoId,
+                    permanentSourceType = "YOUTUBE"
+                )
+            )
+        } else {
+            errorNotes += "Mirror Piped/Invidious timeout atau gagal"
+            Log.e("NoctyAudio", "Tier 3b fallback relays returned no streams for '${track.title}'")
+        }
+
+        if (requestToken != playbackRequestToken.get()) {
+            return AudioDoorResolution(null, ResolvedStream(url = null, durationMs = track.durationMs), "Cancelled")
+        }
+
+        // Tier 3c: Hidden WebView Audio Bridge (strict 8s cap)
+        val lockedVideoId = resolvedPrimary?.permanentMediaId
+            ?: track.videoId?.takeIf { it.isNotBlank() }
+            ?: track.id.takeIf { it.startsWith("yt_") }?.removePrefix("yt_")
+            ?: withTimeoutOrNull(4_500L) {
+                runCatching { musicCatalogApi.resolveOrLockVideoId(track) }.getOrNull()
+            }
+
+        if (!lockedVideoId.isNullOrBlank()) {
+            val webViewCandidate = withTimeoutOrNull(RESOLVE_ATTEMPT_TIMEOUT_MS) {
+                runCatching {
+                    NoctyWebViewAudioBridge.extractAudioStreamByVideoId(
+                        context = context,
+                        videoId = lockedVideoId,
+                        quality = quality,
+                        fallbackDurationMs = track.durationMs
+                    )
+                }.onFailure { err ->
+                    Log.e("NoctyAudio", "Tier 3c WebView bridge error for '$lockedVideoId': ${err.message}", err)
+                }.getOrNull()
+            }
+            if (webViewCandidate != null) {
+                return AudioDoorResolution(
+                    verifiedOfflineUri = null,
+                    stream = ResolvedStream(
+                        url = webViewCandidate.url,
+                        isFullStream = true,
+                        durationMs = webViewCandidate.durationMs.takeIf { it > 30_000L } ?: track.durationMs,
+                        tier = AudioStreamTier.TIER3_FULL_STREAM,
+                        bitrateKbps = webViewCandidate.bitrateKbps,
+                        codec = webViewCandidate.codec,
+                        sampleRateHz = webViewCandidate.sampleRateHz,
+                        userAgent = webViewCandidate.userAgent,
+                        useBrowserReferer = webViewCandidate.useBrowserReferer,
+                        fallbackCandidates = listOf(webViewCandidate),
+                        permanentMediaId = lockedVideoId,
+                        permanentSourceType = "YOUTUBE"
+                    )
+                )
+            }
+            errorNotes += "WebView bridge gagal ekstrak audio"
+            Log.e("NoctyAudio", "Tier 3c WebView bridge returned null for '$lockedVideoId'")
+        }
+
+        if (requestToken != playbackRequestToken.get()) {
+            return AudioDoorResolution(null, ResolvedStream(url = null, durationMs = track.durationMs), "Cancelled")
+        }
+
+        // Tier 3d: JioSaavn catalog fallback when YouTube streams fail/403
+        val saavnFallback = withTimeoutOrNull(6_000L) {
+            runCatching {
+                musicCatalogApi.resolveAudioViaJioSaavnFallback(track, quality)
+            }.onFailure { err ->
+                Log.e("NoctyAudio", "Tier 3d JioSaavn fallback error for '${track.title}': ${err.message}", err)
+            }.getOrNull()
+        }
+        if (saavnFallback != null && !saavnFallback.url.isNullOrBlank()) {
+            return AudioDoorResolution(null, saavnFallback)
+        }
+        errorNotes += "Semua jalur fallback tidak tersedia"
+        val summary = errorNotes.distinct().lastOrNull() ?: "Sumber stream tidak merespons"
+        Log.e("NoctyAudio", "All audio resolvers failed for '${track.title}' (${track.id}): $summary")
+        return AudioDoorResolution(
+            verifiedOfflineUri = null,
+            stream = resolvedPrimary ?: ResolvedStream(url = null, isFullStream = false, durationMs = track.durationMs),
+            diagnosticError = summary
+        )
     }
 
     companion object {
@@ -177,6 +285,8 @@ class NoctyPlayerManager(
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
         const val MIRROR_CONNECT_TIMEOUT_MS = 4_000
         const val MIRROR_READ_TIMEOUT_MS = 8_000
+        const val RESOLVE_ATTEMPT_TIMEOUT_MS = 8_000L
+        const val PREPARE_TIMEOUT_MS = 8_000L
 
         @Volatile
         private var sharedInstance: NoctyPlayerManager? = null
@@ -214,13 +324,10 @@ class NoctyPlayerManager(
         extraHeaders: Map<String, String> = emptyMap()
     ): DefaultHttpDataSource.Factory {
         val candidateUa = userAgentOverride?.trim().orEmpty()
-        val effectiveUserAgent = if (candidateUa.contains("com.google.android.youtube")) {
-            candidateUa
-        } else {
-            BROWSER_USER_AGENT
-        }
+        val effectiveUserAgent = candidateUa.ifBlank { BROWSER_USER_AGENT }
         val requestHeaders = buildMap {
             put("User-Agent", effectiveUserAgent)
+            put("Accept", "*/*")
             putAll(extraHeaders)
         }
         return DefaultHttpDataSource.Factory()
@@ -234,6 +341,7 @@ class NoctyPlayerManager(
     private val _state = MutableStateFlow(PlaybackUiState())
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
 
+    private val playbackRequestToken = AtomicLong(0L)
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
     private var progressJob: Job? = null
@@ -242,6 +350,7 @@ class NoctyPlayerManager(
     private var mvResolveJob: Job? = null
     private var sleepTimerJob: Job? = null
     private var precueJob: Job? = null
+    private var rollingWarmJob: Job? = null
     private var pendingResolveAndPlay: Pair<Track, List<Track>>? = null
     private var startPositionAfterPrepareMs: Long = 0L
     private var lastRetriedTrackId: String? = null
@@ -254,6 +363,8 @@ class NoctyPlayerManager(
 
     private var plannedNextForTrackId: String? = null
     private var plannedNextTrack: Track? = null
+    private var rollingPrefetchedPairKey: String? = null
+    private var rollingPrefetchedStreamUrl: String? = null
     private var precuedPairKey: String? = null
     private var precuedReadyPairKey: String? = null
     private var precuedNextStreamUrl: String? = null
@@ -330,7 +441,10 @@ class NoctyPlayerManager(
                         uriStr.contains("youtube.com", ignoreCase = true)
                     )
             ) {
-                mapOf("Referer" to "https://www.youtube.com/")
+                mapOf(
+                    "Referer" to "https://www.youtube.com/",
+                    "Origin" to "https://www.youtube.com"
+                )
             } else {
                 emptyMap()
             }
@@ -446,10 +560,12 @@ class NoctyPlayerManager(
     }
 
     fun pauseAndStopFromNotificationClose() {
+        playbackRequestToken.incrementAndGet()
         resolveJob?.cancel()
         relayRecoveryJob?.cancel()
         mirrorWatchdogJob?.cancel()
         precueJob?.cancel()
+        rollingWarmJob?.cancel()
         cancelActiveTransition()
         resetDeckPlanning()
         _state.update {
@@ -467,12 +583,24 @@ class NoctyPlayerManager(
         NoctyOverlayStateBridge.update(cur.currentTrack, false, cur.positionMs, cur.durationMs)
     }
 
+    private fun extractPlayerErrorSummary(error: PlaybackException): String {
+        val cause = error.cause
+        return when (cause) {
+            is HttpDataSource.InvalidResponseCodeException ->
+                "HTTP ${cause.responseCode} (${error.errorCodeName})"
+            is HttpDataSource.HttpDataSourceException ->
+                "Jaringan gagal (${cause.cause?.javaClass?.simpleName ?: error.errorCodeName})"
+            else -> "${error.errorCodeName}: ${error.message ?: "Error pemutar"}"
+        }
+    }
+
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _state.update {
                 it.copy(
                     isPlaying = isPlaying,
                     isConnecting = if (isPlaying) false else it.isConnecting,
+                    isResolvingStream = if (isPlaying) false else it.isResolvingStream,
                     isBuffering = if (isPlaying) false else it.isBuffering,
                     relayStatusMessage = if (isPlaying) null else it.relayStatusMessage,
                     playbackError = if (isPlaying) null else it.playbackError
@@ -520,11 +648,13 @@ class NoctyPlayerManager(
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            Log.w("NoctyAudio", "ExoPlayer onPlayerError code=${error.errorCodeName}: ${error.message}")
+            val errorDetail = extractPlayerErrorSummary(error)
+            Log.e("NoctyAudio", "ExoPlayer onPlayerError: $errorDetail", error)
             NoctyMediaCache.evictCachedUrl(context, currentActiveUrl)
             val cur = _state.value
             val track = cur.currentTrack
             val controller = mediaController
+            val tokenAtError = playbackRequestToken.get()
             if (track != null) {
                 musicCatalogApi.evictStreamCacheForTrack(track.id, track.videoId)
             }
@@ -541,7 +671,7 @@ class NoctyPlayerManager(
                 val updatedTrack = track.copy(
                     streamUrl = if (track.isLocalAudio) track.streamUrl else nextCand.url,
                     videoId = nextCand.permanentMediaId ?: track.videoId,
-                    durationMs = nextCand.durationMs.takeIf { it > 60_000L } ?: track.durationMs
+                    durationMs = nextCand.durationMs.takeIf { it > 30_000L } ?: track.durationMs
                 )
                 currentActiveUrl = nextCand.url
                 _state.update {
@@ -549,7 +679,7 @@ class NoctyPlayerManager(
                         currentTrack = updatedTrack,
                         isBuffering = true,
                         isConnecting = true,
-                        relayStatusMessage = "Menghubungkan jalur audio...",
+                        relayStatusMessage = "Mengalihkan jalur audio (${nextCand.sourceLabel})...",
                         resolvedBitrateKbps = nextCand.bitrateKbps.takeIf { k -> k > 0 } ?: it.resolvedBitrateKbps,
                         streamCodecLabel = nextCand.codec.ifBlank { it.streamCodecLabel },
                         streamSampleRateHz = nextCand.sampleRateHz.takeIf { hz -> hz > 0 } ?: it.streamSampleRateHz,
@@ -557,97 +687,22 @@ class NoctyPlayerManager(
                     )
                 }
                 Log.i("NoctyAudio", "Auto-fallback to candidate #$activeCandidateIndex (${nextCand.sourceLabel}) for ${track.title}")
-                prepareAndPlayMediaItem(controller, updatedTrack, nextCand.url, cur.positionMs)
+                prepareAndPlayMediaItem(controller, updatedTrack, nextCand.url, cur.positionMs, tokenAtError)
                 return
             }
 
-            // Tier 2 / Tier 3 Recovery on the exact same locked videoId: 4s Mirrors -> Hidden WebView Bridge
+            // Tier 2 / Tier 3 Sequential Recovery (Relays -> WebView Bridge -> JioSaavn fallback)
             if (track != null && controller != null && relayRecoveryTrackId != track.id) {
-                relayRecoveryTrackId = track.id
-                _state.update {
-                    it.copy(
-                        isBuffering = true,
-                        isConnecting = true,
-                        relayStatusMessage = "Menghubungkan jalur audio...",
-                        playbackError = null
-                    )
-                }
-                relayRecoveryJob?.cancel()
-                relayRecoveryJob = scope.launch {
-                    val relayCandidates = runCatching {
-                        musicCatalogApi.resolveAudioViaFallbackRelays(track, _state.value.audioQuality)
-                    }.getOrElse { emptyList() }.toMutableList()
-
-                    if (relayCandidates.isEmpty()) {
-                        val lockedVid = track.videoId
-                            ?: track.id.takeIf { it.startsWith("yt_") }?.removePrefix("yt_")
-                            ?: runCatching { musicCatalogApi.resolveOrLockVideoId(track) }.getOrNull()
-                        if (!lockedVid.isNullOrBlank()) {
-                            NoctyWebViewAudioBridge.extractAudioStreamByVideoId(
-                                context = context,
-                                videoId = lockedVid,
-                                quality = _state.value.audioQuality,
-                                fallbackDurationMs = track.durationMs
-                            )?.let { relayCandidates += it }
-                        }
-                    }
-
-                    val activeCtrl = mediaController
-                    if (relayCandidates.isNotEmpty() && activeCtrl != null && _state.value.currentTrack?.id == track.id) {
-                        activeCandidates = relayCandidates
-                        activeCandidateIndex = 0
-                        val best = relayCandidates.first()
-                        relayCandidates.forEach { cand ->
-                            NoctyStreamHeaderBridge.rememberForUrl(cand.url, cand.userAgent, cand.useBrowserReferer)
-                        }
-                        currentActiveUrl = best.url
-                        val updatedTrack = track.copy(
-                            streamUrl = if (track.isLocalAudio) track.streamUrl else best.url,
-                            videoId = best.permanentMediaId ?: track.videoId,
-                            durationMs = best.durationMs.takeIf { d -> d > 60_000L } ?: track.durationMs
-                        )
-                        _state.update {
-                            it.copy(
-                                currentTrack = updatedTrack,
-                                isBuffering = true,
-                                isConnecting = true,
-                                relayStatusMessage = "Menghubungkan jalur audio...",
-                                resolvedBitrateKbps = best.bitrateKbps,
-                                streamCodecLabel = best.codec,
-                                streamSampleRateHz = best.sampleRateHz,
-                                playbackError = null
-                            )
-                        }
-                        prepareAndPlayMediaItem(activeCtrl, updatedTrack, best.url, cur.positionMs)
-                        return@launch
-                    }
-
-                    if (lastRetriedTrackId != track.id && activeCtrl != null && _state.value.currentTrack?.id == track.id) {
-                        lastRetriedTrackId = track.id
-                        musicCatalogApi.evictStreamCacheForTrack(track.id, track.videoId)
-                        resolveAndPlayInternal(activeCtrl, track.copy(streamUrl = null), cur.queue, cur.positionMs)
-                    } else if (_state.value.currentTrack?.id == track.id) {
-                        _state.update {
-                            it.copy(
-                                isBuffering = false,
-                                isResolvingStream = false,
-                                isConnecting = false,
-                                isPlaying = false,
-                                relayStatusMessage = null,
-                                playbackError = "Jalur audio sibuk — Ketuk untuk muat ulang"
-                            )
-                        }
-                    }
-                }
+                triggerSequentialFallbackRecovery(
+                    controller = controller,
+                    track = track,
+                    positionMs = cur.positionMs,
+                    requestToken = tokenAtError,
+                    initialErrorReason = errorDetail
+                )
                 return
             }
 
-            if (track != null && controller != null && lastRetriedTrackId != track.id) {
-                lastRetriedTrackId = track.id
-                musicCatalogApi.evictStreamCacheForTrack(track.id, track.videoId)
-                resolveAndPlayInternal(controller, track.copy(streamUrl = null), cur.queue, cur.positionMs)
-                return
-            }
             _state.update {
                 it.copy(
                     isBuffering = false,
@@ -655,7 +710,7 @@ class NoctyPlayerManager(
                     isConnecting = false,
                     isPlaying = false,
                     relayStatusMessage = null,
-                    playbackError = "Jalur audio sibuk — Ketuk untuk muat ulang"
+                    playbackError = "Gagal memutar ($errorDetail) — Ketuk Coba Lagi"
                 )
             }
         }
@@ -685,22 +740,25 @@ class NoctyPlayerManager(
                 applyPlaybackParametersToController(controller)
                 pendingResolveAndPlay?.let { (track, queue) ->
                     pendingResolveAndPlay = null
-                    resolveAndPlayInternal(controller, track, queue, startPositionAfterPrepareMs)
+                    val tok = playbackRequestToken.get()
+                    resolveAndPlayInternal(controller, track, queue, startPositionAfterPrepareMs, tok)
                 }
             }, ContextCompat.getMainExecutor(context))
         } catch (e: Throwable) {
-            e.printStackTrace()
+            Log.e("NoctyAudio", "Failed connecting MediaController: ${e.message}", e)
             controllerFuture = null
         }
     }
 
     fun playTrack(track: Track, queue: List<Track>, startPositionMs: Long = 0L) {
+        val requestToken = playbackRequestToken.incrementAndGet()
         val effectiveQueue = if (queue.any { it.id == track.id }) queue else listOf(track) + queue
         // Immediately stop prior extraction jobs, mirror watchdogs, and active/standby decks so old songs never stick
         resolveJob?.cancel()
         relayRecoveryJob?.cancel()
         mirrorWatchdogJob?.cancel()
         mvResolveJob?.cancel()
+        rollingWarmJob?.cancel()
         cancelActiveTransition()
         resetDeckPlanning()
         mediaController?.let { ctrl ->
@@ -747,7 +805,7 @@ class NoctyPlayerManager(
             pendingResolveAndPlay = track to effectiveQueue
             ensureConnected()
         } else {
-            resolveAndPlayInternal(controller, track, effectiveQueue, startPositionAfterPrepareMs)
+            resolveAndPlayInternal(controller, track, effectiveQueue, startPositionAfterPrepareMs, requestToken)
         }
     }
 
@@ -755,73 +813,167 @@ class NoctyPlayerManager(
         val cur = _state.value
         val track = cur.currentTrack ?: return
         lastRetriedTrackId = null
+        relayRecoveryTrackId = null
         musicCatalogApi.evictStreamCacheForTrack(track.id, track.videoId)
         playTrack(track.copy(streamUrl = null), cur.queue, cur.positionMs)
+    }
+
+    private fun triggerSequentialFallbackRecovery(
+        controller: MediaController,
+        track: Track,
+        positionMs: Long,
+        requestToken: Long,
+        initialErrorReason: String
+    ) {
+        relayRecoveryTrackId = track.id
+        _state.update {
+            it.copy(
+                isBuffering = true,
+                isConnecting = true,
+                relayStatusMessage = "Mencoba jalur audio cadangan...",
+                playbackError = null
+            )
+        }
+        relayRecoveryJob?.cancel()
+        relayRecoveryJob = scope.launch {
+            val pool = mutableListOf<StreamCandidate>()
+
+            // Step 1: Fallback relays (Piped/Invidious) - max 8s
+            val relays = withTimeoutOrNull(RESOLVE_ATTEMPT_TIMEOUT_MS) {
+                runCatching {
+                    musicCatalogApi.resolveAudioViaFallbackRelays(track, _state.value.audioQuality)
+                }.onFailure { err ->
+                    Log.e("NoctyAudio", "Fallback relay exception for '${track.title}': ${err.message}", err)
+                }.getOrDefault(emptyList())
+            }.orEmpty()
+            pool += relays
+
+            if (requestToken != playbackRequestToken.get() || _state.value.currentTrack?.id != track.id) return@launch
+
+            // Step 2: Hidden WebView bridge - max 8s
+            if (pool.isEmpty()) {
+                val lockedVid = track.videoId
+                    ?: track.id.takeIf { it.startsWith("yt_") }?.removePrefix("yt_")
+                    ?: withTimeoutOrNull(4_500L) {
+                        runCatching { musicCatalogApi.resolveOrLockVideoId(track) }.getOrNull()
+                    }
+                if (!lockedVid.isNullOrBlank()) {
+                    withTimeoutOrNull(RESOLVE_ATTEMPT_TIMEOUT_MS) {
+                        runCatching {
+                            NoctyWebViewAudioBridge.extractAudioStreamByVideoId(
+                                context = context,
+                                videoId = lockedVid,
+                                quality = _state.value.audioQuality,
+                                fallbackDurationMs = track.durationMs
+                            )
+                        }.onFailure { err ->
+                            Log.e("NoctyAudio", "WebView fallback exception for '$lockedVid': ${err.message}", err)
+                        }.getOrNull()
+                    }?.let { pool += it }
+                }
+            }
+
+            if (requestToken != playbackRequestToken.get() || _state.value.currentTrack?.id != track.id) return@launch
+
+            // Step 3: JioSaavn fallback - max 6s
+            if (pool.isEmpty()) {
+                val saavn = withTimeoutOrNull(6_000L) {
+                    runCatching {
+                        musicCatalogApi.resolveAudioViaJioSaavnFallback(track, _state.value.audioQuality)
+                    }.onFailure { err ->
+                        Log.e("NoctyAudio", "JioSaavn fallback exception for '${track.title}': ${err.message}", err)
+                    }.getOrNull()
+                }
+                val saavnUrl = normalizePlayableUrl(saavn?.url)
+                if (saavn != null && !saavnUrl.isNullOrBlank()) {
+                    pool += StreamCandidate(
+                        url = saavnUrl,
+                        userAgent = saavn.resolvedUserAgent,
+                        useBrowserReferer = false,
+                        bitrateKbps = saavn.bitrateKbps,
+                        codec = saavn.codec,
+                        sampleRateHz = saavn.sampleRateHz,
+                        durationMs = saavn.durationMs,
+                        sourceLabel = "JioSaavn"
+                    )
+                }
+            }
+
+            val activeCtrl = mediaController
+            if (pool.isNotEmpty() && activeCtrl != null &&
+                requestToken == playbackRequestToken.get() &&
+                _state.value.currentTrack?.id == track.id
+            ) {
+                activeCandidates = pool
+                activeCandidateIndex = 0
+                val best = pool.first()
+                pool.forEach { cand ->
+                    NoctyStreamHeaderBridge.rememberForUrl(cand.url, cand.userAgent, cand.useBrowserReferer)
+                }
+                currentActiveUrl = best.url
+                val updatedTrack = track.copy(
+                    streamUrl = if (track.isLocalAudio) track.streamUrl else best.url,
+                    videoId = best.permanentMediaId ?: track.videoId,
+                    durationMs = best.durationMs.takeIf { d -> d > 30_000L } ?: track.durationMs
+                )
+                _state.update {
+                    it.copy(
+                        currentTrack = updatedTrack,
+                        isBuffering = true,
+                        isConnecting = true,
+                        relayStatusMessage = "Memutar dari jalur cadangan (${best.sourceLabel})...",
+                        resolvedBitrateKbps = best.bitrateKbps,
+                        streamCodecLabel = best.codec,
+                        streamSampleRateHz = best.sampleRateHz,
+                        playbackError = null
+                    )
+                }
+                prepareAndPlayMediaItem(activeCtrl, updatedTrack, best.url, positionMs, requestToken)
+                return@launch
+            }
+
+            if (requestToken == playbackRequestToken.get() && _state.value.currentTrack?.id == track.id) {
+                Log.e("NoctyAudio", "All recovery tiers failed for '${track.title}': $initialErrorReason")
+                runCatching {
+                    activeCtrl?.pause()
+                    activeCtrl?.stop()
+                }
+                _state.update {
+                    it.copy(
+                        isBuffering = false,
+                        isResolvingStream = false,
+                        isConnecting = false,
+                        isPlaying = false,
+                        relayStatusMessage = null,
+                        playbackError = "Gagal memutar ($initialErrorReason) — Ketuk Coba Lagi"
+                    )
+                }
+            }
+        }
     }
 
     private fun resolveAndPlayInternal(
         controller: MediaController,
         track: Track,
         queue: List<Track>,
-        startPositionMs: Long
+        startPositionMs: Long,
+        requestToken: Long = playbackRequestToken.get()
     ) {
         resolveJob?.cancel()
         resolveJob = scope.launch {
-            val resolution = withTimeoutOrNull(22_000L) {
-                resolveAudioSingleDoor(
-                    track = track,
-                    quality = _state.value.audioQuality
-                )
-            }
+            val resolution = resolveAudioSingleDoor(
+                track = track,
+                quality = _state.value.audioQuality,
+                requestToken = requestToken
+            )
 
             // Abort cleanly if user tapped another song while resolving
-            if (_state.value.currentTrack?.id != track.id) return@launch
-
-            if (resolution == null) {
-                Log.w("NoctyAudio", "Stream resolution timed out for ${track.title}, trying 4s mirror relays")
-                val relayCandidates = runCatching {
-                    musicCatalogApi.resolveAudioViaFallbackRelays(track, _state.value.audioQuality)
-                }.getOrElse { emptyList() }
-                if (_state.value.currentTrack?.id != track.id) return@launch
-                if (relayCandidates.isEmpty()) {
-                    _state.update {
-                        it.copy(
-                            isBuffering = false,
-                            isResolvingStream = false,
-                            isConnecting = false,
-                            isPlaying = false,
-                            activeStreamTier = null,
-                            isCurrentTrackCachedOffline = false,
-                            relayStatusMessage = null,
-                            playbackError = "Jalur audio sibuk — Ketuk untuk muat ulang"
-                        )
-                    }
-                    return@launch
-                }
-                activeCandidates = relayCandidates
-                activeCandidateIndex = 0
-                val firstRelay = relayCandidates.first()
-                relayCandidates.forEach { NoctyStreamHeaderBridge.rememberForUrl(it.url, it.userAgent, it.useBrowserReferer) }
-                currentActiveUrl = firstRelay.url
-                val updatedTrack = track.copy(streamUrl = firstRelay.url, durationMs = firstRelay.durationMs.takeIf { d -> d > 0L } ?: track.durationMs)
-                _state.update {
-                    it.copy(
-                        currentTrack = updatedTrack,
-                        isResolvingStream = false,
-                        isConnecting = false,
-                        relayStatusMessage = null,
-                        durationMs = updatedTrack.durationMs,
-                        resolvedBitrateKbps = firstRelay.bitrateKbps,
-                        streamCodecLabel = firstRelay.codec,
-                        streamSampleRateHz = firstRelay.sampleRateHz,
-                        playbackError = null
-                    )
-                }
-                prepareAndPlayMediaItem(controller, updatedTrack, firstRelay.url, startPositionMs)
+            if (requestToken != playbackRequestToken.get() || _state.value.currentTrack?.id != track.id) {
                 return@launch
             }
 
-            val (verifiedOfflineUri, resolved) = resolution
+            val verifiedOfflineUri = resolution.verifiedOfflineUri
+            val resolved = resolution.stream
             val candidatePool = buildList {
                 val primaryUrl = normalizePlayableUrl(resolved.url)
                 if (!primaryUrl.isNullOrBlank()) {
@@ -844,12 +996,11 @@ class NoctyPlayerManager(
                         add(cand.copy(url = normalized))
                     }
                 }
-            }.ifEmpty {
-                musicCatalogApi.resolveAudioViaFallbackRelays(track, _state.value.audioQuality)
             }
 
             if (candidatePool.isEmpty()) {
-                Log.w("NoctyAudio", "No playable stream URL found for ${track.title}")
+                val reason = resolution.diagnosticError ?: "Stream audio tidak tersedia"
+                Log.e("NoctyAudio", "No playable stream URL found for '${track.title}': $reason")
                 _state.update {
                     it.copy(
                         isBuffering = false,
@@ -859,7 +1010,7 @@ class NoctyPlayerManager(
                         activeStreamTier = null,
                         isCurrentTrackCachedOffline = false,
                         relayStatusMessage = null,
-                        playbackError = "Jalur audio sibuk — Ketuk untuk muat ulang"
+                        playbackError = "Gagal memutar ($reason) — Ketuk Coba Lagi"
                     )
                 }
                 return@launch
@@ -888,7 +1039,7 @@ class NoctyPlayerManager(
                 streamUrl = if (track.isLocalAudio) track.streamUrl else streamUrl,
                 previewUrl = null,
                 videoId = resolvedTrackVideoId,
-                durationMs = resolved.durationMs.takeIf { it > 60_000L } ?: track.durationMs
+                durationMs = resolved.durationMs.takeIf { it > 30_000L } ?: track.durationMs
             )
             val updatedQueue = queue.map { if (it.id == updatedTrack.id) updatedTrack else it }
             val isOfflineReady = resolved.tier == AudioStreamTier.TIER1_LOCAL ||
@@ -912,7 +1063,7 @@ class NoctyPlayerManager(
                 )
             }
 
-            prepareAndPlayMediaItem(controller, updatedTrack, streamUrl, startPositionMs)
+            prepareAndPlayMediaItem(controller, updatedTrack, streamUrl, startPositionMs, requestToken)
         }
     }
 
@@ -1018,8 +1169,10 @@ class NoctyPlayerManager(
         controller: MediaController,
         track: Track,
         playableUrl: String,
-        startPositionMs: Long
+        startPositionMs: Long,
+        requestToken: Long = playbackRequestToken.get()
     ) {
+        if (requestToken != playbackRequestToken.get()) return
         val safeCover = normalizePlayableUrl(track.coverUrl)
         val metadata = MediaMetadata.Builder()
             .setTitle(track.title)
@@ -1042,24 +1195,28 @@ class NoctyPlayerManager(
         controller.prepare()
         controller.play()
         NoctyOverlayStateBridge.update(track, true, startPositionMs, track.durationMs)
-        scheduleMirrorStallWatchdog(controller, track, startPositionMs)
+        scheduleMirrorStallWatchdog(controller, track, startPositionMs, requestToken)
     }
 
     private fun scheduleMirrorStallWatchdog(
         controller: MediaController,
         track: Track,
-        positionMs: Long
+        positionMs: Long,
+        requestToken: Long
     ) {
         mirrorWatchdogJob?.cancel()
         if (track.isLocalAudio) return
         mirrorWatchdogJob = scope.launch {
-            delay(4_800L)
+            delay(PREPARE_TIMEOUT_MS)
+            if (requestToken != playbackRequestToken.get()) return@launch
             val cur = _state.value
-            if (cur.currentTrack?.id == track.id &&
-                !cur.isPlaying &&
-                controller.playbackState == Player.STATE_BUFFERING &&
-                activeCandidateIndex + 1 < activeCandidates.size
-            ) {
+            val stillPreparingOrStuck = cur.currentTrack?.id == track.id &&
+                !controller.isPlaying &&
+                controller.playbackState != Player.STATE_READY
+
+            if (!stillPreparingOrStuck) return@launch
+
+            if (activeCandidateIndex + 1 < activeCandidates.size) {
                 activeCandidateIndex += 1
                 val nextCand = activeCandidates[activeCandidateIndex]
                 NoctyStreamHeaderBridge.rememberForUrl(
@@ -1075,13 +1232,39 @@ class NoctyPlayerManager(
                 _state.update {
                     it.copy(
                         currentTrack = updatedTrack,
+                        relayStatusMessage = "Mengalihkan mirror audio (${nextCand.sourceLabel})...",
                         resolvedBitrateKbps = nextCand.bitrateKbps.takeIf { k -> k > 0 } ?: it.resolvedBitrateKbps,
                         streamCodecLabel = nextCand.codec.ifBlank { it.streamCodecLabel },
                         streamSampleRateHz = nextCand.sampleRateHz.takeIf { hz -> hz > 0 } ?: it.streamSampleRateHz
                     )
                 }
-                Log.i("NoctyAudio", "Mirror watchdog switched to #${activeCandidateIndex} (${nextCand.sourceLabel})")
-                prepareAndPlayMediaItem(controller, updatedTrack, nextCand.url, positionMs)
+                Log.w("NoctyAudio", "Prepare timeout 8s; switching to candidate #$activeCandidateIndex (${nextCand.sourceLabel}) for '${track.title}'")
+                prepareAndPlayMediaItem(controller, updatedTrack, nextCand.url, positionMs, requestToken)
+            } else if (relayRecoveryTrackId != track.id) {
+                Log.w("NoctyAudio", "Prepare timeout 8s on primary candidates; running sequential fallback recovery for '${track.title}'")
+                triggerSequentialFallbackRecovery(
+                    controller = controller,
+                    track = track,
+                    positionMs = positionMs,
+                    requestToken = requestToken,
+                    initialErrorReason = "Timeout prepare ExoPlayer (8 dtk)"
+                )
+            } else {
+                Log.e("NoctyAudio", "Prepare timeout 8s for '${track.title}' — all fallback candidates exhausted")
+                runCatching {
+                    controller.pause()
+                    controller.stop()
+                }
+                _state.update {
+                    it.copy(
+                        isBuffering = false,
+                        isResolvingStream = false,
+                        isConnecting = false,
+                        isPlaying = false,
+                        relayStatusMessage = null,
+                        playbackError = "Timeout koneksi audio (8 dtk) — Ketuk Coba Lagi"
+                    )
+                }
             }
         }
     }
@@ -1231,6 +1414,25 @@ class NoctyPlayerManager(
         runCatching {
             controller.playbackParameters = PlaybackParameters(dsp.playbackSpeed.coerceIn(0.5f, 2.0f), pitch)
         }
+    }
+
+    fun playNext(track: Track) {
+        _state.update { state ->
+            val currentId = state.currentTrack?.id
+            if (currentId == track.id) return@update state
+            val cleaned = state.queue.filterNot { it.id == track.id }.toMutableList()
+            val curIdx = if (currentId != null) cleaned.indexOfFirst { it.id == currentId } else -1
+            val insertIdx = if (curIdx >= 0) curIdx + 1 else 0
+            cleaned.add(insertIdx.coerceIn(0, cleaned.size), track)
+            if (plannedNextForTrackId == currentId) {
+                plannedNextTrack = track
+            }
+            state.copy(queue = cleaned)
+        }
+        precuedPairKey = null
+        precuedReadyPairKey = null
+        rollingPrefetchedPairKey = null
+        rollingPrefetchedStreamUrl = null
     }
 
     fun addToQueue(track: Track) {
@@ -1462,8 +1664,12 @@ class NoctyPlayerManager(
     private fun resetDeckPlanning() {
         precueJob?.cancel()
         precueJob = null
+        rollingWarmJob?.cancel()
+        rollingWarmJob = null
         plannedNextForTrackId = null
         plannedNextTrack = null
+        rollingPrefetchedPairKey = null
+        rollingPrefetchedStreamUrl = null
         precuedPairKey = null
         precuedReadyPairKey = null
         precuedNextStreamUrl = null
@@ -1505,23 +1711,91 @@ class NoctyPlayerManager(
         return nextTrack
     }
 
+    /**
+     * Background Rolling Buffer Pre-Fetch:
+     * Checks offline cache first for zero-gap offline fallback, or resolves + warms the opening
+     * 512 KB into SimpleCache early so low connectivity never causes end-of-track audio gaps.
+     */
+    private fun warmNextTrackRollingBuffer(curTrackId: String, nextTrack: Track) {
+        val pairKey = "$curTrackId->${nextTrack.id}"
+        if (rollingPrefetchedPairKey == pairKey || rollingWarmJob?.isActive == true) return
+        rollingPrefetchedPairKey = pairKey
+        val activeToken = playbackRequestToken.get()
+        rollingWarmJob = scope.launch(Dispatchers.IO) {
+            val dlEntity = runCatching { localLibraryRepository?.getDownload(nextTrack.id) }.getOrNull()
+            val offlineUri = NoctyMediaCache.verifyOfflineUri(context, nextTrack, dlEntity)
+            if (!offlineUri.isNullOrBlank()) {
+                if (activeToken == playbackRequestToken.get() && _state.value.currentTrack?.id == curTrackId) {
+                    rollingPrefetchedStreamUrl = offlineUri
+                }
+                return@launch
+            }
+            if (nextTrack.isLocalAudio) {
+                val localUrl = normalizePlayableUrl(nextTrack.localUri ?: nextTrack.streamUrl)
+                if (!localUrl.isNullOrBlank() && activeToken == playbackRequestToken.get()) {
+                    rollingPrefetchedStreamUrl = localUrl
+                }
+                return@launch
+            }
+            val resolved = withTimeoutOrNull(RESOLVE_ATTEMPT_TIMEOUT_MS) {
+                runCatching {
+                    musicCatalogApi.resolvePlayableAudioUrl(
+                        track = nextTrack,
+                        quality = _state.value.audioQuality,
+                        offlineUri = null
+                    )
+                }.getOrNull()
+            }
+            val candidateUrl = normalizePlayableUrl(resolved?.url)
+                ?: normalizePlayableUrl(nextTrack.streamUrl)
+                ?: return@launch
+            if (activeToken != playbackRequestToken.get() || _state.value.currentTrack?.id != curTrackId) {
+                return@launch
+            }
+            NoctyStreamHeaderBridge.rememberForUrl(
+                url = candidateUrl,
+                userAgent = resolved?.resolvedUserAgent ?: BROWSER_USER_AGENT,
+                useBrowserReferer = resolved?.useBrowserReferer ?: true
+            )
+            NoctyMediaCache.prefetchRollingBuffer(context, candidateUrl, maxBytes = 512L * 1024L)
+            if (activeToken == playbackRequestToken.get() && _state.value.currentTrack?.id == curTrackId) {
+                rollingPrefetchedStreamUrl = candidateUrl
+            }
+        }
+    }
+
     private fun precueNextTrackOnDeckB(curTrackId: String, nextTrack: Track) {
         val pairKey = "$curTrackId->${nextTrack.id}"
         precuedPairKey = pairKey
         precueJob?.cancel()
+        val activeToken = playbackRequestToken.get()
         precueJob = scope.launch {
-            val (_, resolved) = withTimeoutOrNull(12_000L) {
-                resolveAudioSingleDoor(
-                    track = nextTrack,
-                    quality = _state.value.audioQuality
-                )
-            } ?: (null to ResolvedStream(url = null, durationMs = nextTrack.durationMs))
-            val streamUrl = normalizePlayableUrl(resolved.url)
-                ?: normalizePlayableUrl(nextTrack.streamUrl)
-                ?: return@launch
-            NoctyStreamHeaderBridge.rememberForUrl(streamUrl, resolved.resolvedUserAgent, resolved.useBrowserReferer)
+            val warmedUrl = if (rollingPrefetchedPairKey == pairKey) rollingPrefetchedStreamUrl else null
+            val streamUrl = if (!warmedUrl.isNullOrBlank()) {
+                warmedUrl
+            } else {
+                val resolution = withTimeoutOrNull(RESOLVE_ATTEMPT_TIMEOUT_MS) {
+                    resolveAudioSingleDoor(
+                        track = nextTrack,
+                        quality = _state.value.audioQuality,
+                        requestToken = activeToken
+                    )
+                }
+                val resolved = resolution?.stream
+                val rawUrl = resolution?.verifiedOfflineUri
+                    ?: normalizePlayableUrl(resolved?.url)
+                    ?: normalizePlayableUrl(nextTrack.streamUrl)
+                    ?: return@launch
+                if (resolved != null) {
+                    NoctyStreamHeaderBridge.rememberForUrl(rawUrl, resolved.resolvedUserAgent, resolved.useBrowserReferer)
+                }
+                if (rawUrl.startsWith("https://", ignoreCase = true)) {
+                    NoctyMediaCache.prefetchRollingBuffer(context, rawUrl, maxBytes = 512L * 1024L)
+                }
+                rawUrl
+            }
             val controller = mediaController ?: return@launch
-            if (_state.value.currentTrack?.id != curTrackId) return@launch
+            if (activeToken != playbackRequestToken.get() || _state.value.currentTrack?.id != curTrackId) return@launch
             val args = Bundle().apply {
                 putString(NoctyPlaybackService.EXTRA_NEXT_TRACK_ID, nextTrack.id)
                 putString(NoctyPlaybackService.EXTRA_NEXT_STREAM_URL, streamUrl)
@@ -1543,7 +1817,7 @@ class NoctyPlayerManager(
 
     private fun maybeAdvanceDualDeck(cur: PlaybackUiState, pos: Long, dur: Long) {
         val curTrack = cur.currentTrack ?: return
-        if (cur.isMixing || dur <= 22_000L || pos <= 1_000L) return
+        if (cur.isMixing || dur <= 12_000L || pos <= 1_000L) return
         val mode = when {
             cur.transitionMode == TransitionMode.OFF && cur.gaplessPlayback -> TransitionMode.GAPLESS
             else -> cur.transitionMode
@@ -1559,9 +1833,17 @@ class NoctyPlayerManager(
         val nextTrack = resolvePlannedNextTrack(cur) ?: return
         val pairKey = "${curTrack.id}->${nextTrack.id}"
 
-        // Smart 15-Second Pre-Fetch: only prepare 1 next track on Deck B when <= 15s remain on Deck A
+        // Early background rolling buffer warm-up once current song settles (>= 4.5s)
+        if (pos >= 4_500L && rollingPrefetchedPairKey != pairKey && rollingWarmJob?.isActive != true) {
+            warmNextTrackRollingBuffer(curTrack.id, nextTrack)
+        }
+
+        // Pre-cue Standby Deck B at <= 25s remaining (or early for short tracks) for zero-gap transitions
         val remainingMs = (dur - pos).coerceAtLeast(0L)
-        if (remainingMs <= 15_000L && precuedPairKey != pairKey && precueJob?.isActive != true) {
+        if ((remainingMs <= 25_000L || dur <= 35_000L) &&
+            precuedPairKey != pairKey &&
+            precueJob?.isActive != true
+        ) {
             precueNextTrackOnDeckB(curTrack.id, nextTrack)
             return
         }
@@ -1690,6 +1972,7 @@ class NoctyPlayerManager(
         mirrorWatchdogJob?.cancel()
         sleepTimerJob?.cancel()
         precueJob?.cancel()
+        rollingWarmJob?.cancel()
         mediaController?.removeListener(playerListener)
         controllerFuture?.let { MediaController.releaseFuture(it) }
         scope.cancel()

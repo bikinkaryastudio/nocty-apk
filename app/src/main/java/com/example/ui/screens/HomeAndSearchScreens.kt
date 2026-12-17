@@ -7,11 +7,13 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -80,8 +82,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -96,10 +100,12 @@ import coil3.compose.AsyncImage
 import com.example.data.model.CuratedMoodChannel
 import com.example.data.model.ShazamHistoryItem
 import com.example.data.model.Track
+import com.example.data.model.UserPlaylist
 import com.example.data.model.UserProfile
 import com.example.i18n.LocalNoctyStrings
 import com.example.i18n.NoctyLanguage
 import com.example.ui.components.Ios26GlassPanel
+import com.example.ui.components.IosTrackContextMenuOverlay
 import com.example.ui.components.LiquidGlassSurface
 import com.example.ui.components.NoctyCoverArt
 import com.example.ui.components.formatDurationMs
@@ -838,6 +844,7 @@ fun HomeScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SearchOverlayScreen(
     query: String,
@@ -850,11 +857,18 @@ fun SearchOverlayScreen(
     bottomContentPadding: Dp,
     shazamCatalogPool: List<Track> = emptyList(),
     shazamHistory: List<ShazamHistoryItem> = emptyList(),
+    playlists: List<UserPlaylist> = emptyList(),
+    favoriteTrackIds: Set<String> = emptySet(),
     onQueryChange: (String) -> Unit,
     onSubmitQuery: (String) -> Unit,
     onClearHistory: () -> Unit,
     onSelectChannel: (CuratedMoodChannel) -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
+    onPlayNext: (Track) -> Unit = {},
+    onAddToQueue: (Track) -> Unit = {},
+    onDownloadOffline: (Track) -> Unit = {},
+    onAddToPlaylist: (String, Track) -> Unit = { _, _ -> },
+    onCreatePlaylistWithTrack: (String, Track) -> Unit = { _, _ -> },
     onRecordShazamMatch: (Track) -> Unit = {},
     onToggleFavorite: (Track) -> Unit,
     onOpenArtist: (String) -> Unit,
@@ -864,11 +878,13 @@ fun SearchOverlayScreen(
     val strings = LocalNoctyStrings.current
     val colors = NoctyTheme.colors
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val isIndonesian = strings.language == NoctyLanguage.INDONESIAN
     val keyboard = LocalSoftwareKeyboardController.current
     val searchScrollHaze = remember { HazeState() }
 
+    var contextMenuTrack by remember { mutableStateOf<Track?>(null) }
     var shazamListening by remember { mutableStateOf(false) }
     var shazamBands by remember { mutableStateOf(List(8) { 0.25f }) }
     var shazamStatus by remember { mutableStateOf<String?>(null) }
@@ -981,9 +997,15 @@ fun SearchOverlayScreen(
                                 accentBorderColor = if (track.id == currentTrackId) track.accentColor else null,
                                 modifier = Modifier
                                     .width(232.dp)
-                                    .clickable {
-                                        onPlayTrack(track, shazamHistory.map { it.track })
-                                    }
+                                    .combinedClickable(
+                                        onClick = {
+                                            onPlayTrack(track, shazamHistory.map { it.track })
+                                        },
+                                        onLongClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            contextMenuTrack = track
+                                        }
+                                    )
                                     .testTag("shazam_history_${item.id}")
                             ) {
                                 Row(
@@ -1124,7 +1146,11 @@ fun SearchOverlayScreen(
                         isPlaying = track.id == currentTrackId && isPlaying,
                         onPlay = { onPlayTrack(track, listOf(track)) },
                         onToggleFavorite = { onToggleFavorite(track) },
-                        onOpenArtist = { onOpenArtist(track.artist) }
+                        onOpenArtist = { onOpenArtist(track.artist) },
+                        onLongClick = {
+                            keyboard?.hide()
+                            contextMenuTrack = track
+                        }
                     )
                 }
             }
@@ -1290,6 +1316,22 @@ fun SearchOverlayScreen(
                 }
             }
         }
+
+        IosTrackContextMenuOverlay(
+            track = contextMenuTrack,
+            isFavorite = contextMenuTrack?.let { it.isFavorite || it.id in favoriteTrackIds } == true,
+            playlists = playlists,
+            hazeState = searchScrollHaze,
+            onDismiss = { contextMenuTrack = null },
+            onPlayNow = { target -> onPlayTrack(target, listOf(target)) },
+            onPlayNext = onPlayNext,
+            onAddToQueue = onAddToQueue,
+            onToggleFavorite = onToggleFavorite,
+            onDownloadOffline = onDownloadOffline,
+            onAddToPlaylist = onAddToPlaylist,
+            onCreatePlaylistWithTrack = onCreatePlaylistWithTrack,
+            onOpenArtist = onOpenArtist
+        )
     }
 }
 
@@ -1564,6 +1606,7 @@ private fun ChannelCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TrackListRow(
     track: Track,
@@ -1573,16 +1616,28 @@ fun TrackListRow(
     onPlay: () -> Unit,
     onToggleFavorite: () -> Unit,
     onOpenArtist: () -> Unit = {},
+    onLongClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = NoctyTheme.colors
+    val haptics = LocalHapticFeedback.current
+    val triggerLongClick: (() -> Unit)? = if (onLongClick != null) {
+        {
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            onLongClick()
+        }
+    } else null
+
     LiquidGlassSurface(
         shape = RoundedCornerShape(20.dp),
         elevated = isCurrent,
         accentBorderColor = if (isCurrent) track.accentColor else null,
         modifier = modifier
             .fillMaxWidth()
-            .clickable(onClick = onPlay)
+            .combinedClickable(
+                onClick = onPlay,
+                onLongClick = triggerLongClick
+            )
             .testTag("track_row_${track.id}")
     ) {
         Row(
@@ -1621,7 +1676,10 @@ fun TrackListRow(
                     color = colors.textSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.clickable(onClick = onOpenArtist)
+                    modifier = Modifier.combinedClickable(
+                        onClick = onOpenArtist,
+                        onLongClick = triggerLongClick
+                    )
                 )
             }
             if (isPlaying) {
@@ -1633,7 +1691,7 @@ fun TrackListRow(
                         .padding(end = 6.dp)
                         .size(18.dp)
                 )
-            } else {
+            } else if (track.durationMs > 0L && track.durationMs != 205_000L) {
                 Text(
                     text = formatDurationMs(track.durationMs),
                     style = MaterialTheme.typography.labelMedium,

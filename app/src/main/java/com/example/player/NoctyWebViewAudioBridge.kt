@@ -33,7 +33,7 @@ import kotlinx.serialization.json.intOrNull
 object NoctyWebViewAudioBridge {
 
     private const val TAG = "NoctyWebViewBridge"
-    private const val BRIDGE_TIMEOUT_MS = 9_500L
+    private const val BRIDGE_TIMEOUT_MS = 8_000L
     private const val MOBILE_BROWSER_UA =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
 
@@ -42,7 +42,7 @@ object NoctyWebViewAudioBridge {
         context: Context,
         videoId: String,
         quality: AudioQuality,
-        fallbackDurationMs: Long = 205_000L
+        fallbackDurationMs: Long = 0L
     ): StreamCandidate? = withContext(Dispatchers.Main.immediate) {
         val cleanId = videoId.trim()
         if (cleanId.isBlank()) return@withContext null

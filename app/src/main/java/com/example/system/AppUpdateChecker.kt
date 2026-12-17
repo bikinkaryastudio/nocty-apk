@@ -29,12 +29,21 @@ data class AppUpdateInfo(
     val downloadUrl: String,
     val apkUrl: String = "",
     val apkSizeBytes: Long = 0L,
+    val apkSha256: String = "",
+    val packUrl: String = "",
+    val packSizeBytes: Long = 0L,
+    val packSha256: String = "",
+    val packFromVersionCode: Int = 0,
     val releasePageUrl: String = "https://github.com/bikinkaryastudio/nocty-apk/releases",
     val checkedAtMs: Long = System.currentTimeMillis()
 ) {
     val hasDirectApk: Boolean
         get() = apkUrl.isNotBlank() &&
             (apkUrl.endsWith(".apk", ignoreCase = true) || apkUrl.contains(".apk?", ignoreCase = true))
+
+    val hasDirectPackForCurrentVersion: Boolean
+        get() = packUrl.isNotBlank() &&
+            (packFromVersionCode <= 0 || packFromVersionCode == currentVersionCode)
 }
 
 private interface GitHubReleaseRetrofitService {
@@ -54,6 +63,11 @@ object NoctyUpdateChecker {
     private const val KEY_CACHED_CHANGELOG = "cached_changelog"
     private const val KEY_CACHED_APK_URL = "cached_apk_url"
     private const val KEY_CACHED_APK_SIZE_BYTES = "cached_apk_size_bytes"
+    private const val KEY_CACHED_APK_SHA256 = "cached_apk_sha256"
+    private const val KEY_CACHED_PACK_URL = "cached_pack_url"
+    private const val KEY_CACHED_PACK_SIZE_BYTES = "cached_pack_size_bytes"
+    private const val KEY_CACHED_PACK_SHA256 = "cached_pack_sha256"
+    private const val KEY_CACHED_PACK_FROM_CODE = "cached_pack_from_code"
     private const val KEY_CACHED_PAGE_URL = "cached_page_url"
     private const val FALLBACK_MANIFEST_URL =
         "https://raw.githubusercontent.com/bikinkaryastudio/nocty-apk/main/version.json"
@@ -64,6 +78,7 @@ object NoctyUpdateChecker {
         pattern = "(?:versionCode|version_code)\\s*[:=]\\s*(\\d+)",
         option = RegexOption.IGNORE_CASE
     )
+    private val SHA256_REGEX = Regex("([a-fA-F0-9]{64})")
 
     private val service: GitHubReleaseRetrofitService by lazy {
         Retrofit.Builder()
@@ -101,6 +116,11 @@ object NoctyUpdateChecker {
                 .putString(KEY_CACHED_CHANGELOG, info.changelog)
                 .putString(KEY_CACHED_APK_URL, info.apkUrl)
                 .putLong(KEY_CACHED_APK_SIZE_BYTES, info.apkSizeBytes)
+                .putString(KEY_CACHED_APK_SHA256, info.apkSha256)
+                .putString(KEY_CACHED_PACK_URL, info.packUrl)
+                .putLong(KEY_CACHED_PACK_SIZE_BYTES, info.packSizeBytes)
+                .putString(KEY_CACHED_PACK_SHA256, info.packSha256)
+                .putInt(KEY_CACHED_PACK_FROM_CODE, info.packFromVersionCode)
                 .putString(KEY_CACHED_PAGE_URL, info.releasePageUrl)
                 .apply()
         }
@@ -127,19 +147,46 @@ object NoctyUpdateChecker {
                     val htmlUrl = obj.str("html_url").orEmpty().ifBlank { DEFAULT_RELEASES_URL }
                     val assets = obj.arr("assets")
 
-                    // Check if release attaches a version.json manifest for exact versionCode
+                    // Check if release attaches a version.json manifest for exact versionCode & checksums
                     val versionManifestUrl = findAssetInfo(assets) { name ->
                         name.equals("version.json", ignoreCase = true)
                     }?.first
                     val manifestInfo = versionManifestUrl?.let { fetchVersionManifest(it) }
 
                     val apkAsset = findAssetInfo(assets) { name ->
+                        name.endsWith(".apk", ignoreCase = true) &&
+                            !name.contains("delta", ignoreCase = true) &&
+                            !name.contains("pack", ignoreCase = true)
+                    } ?: findAssetInfo(assets) { name ->
                         name.endsWith(".apk", ignoreCase = true)
                     }
+                    val packAsset = findAssetInfo(assets) { name ->
+                        (name.endsWith(".nocty-pack", ignoreCase = true) ||
+                            name.endsWith(".patch", ignoreCase = true) ||
+                            name.contains("from_$localCode", ignoreCase = true) ||
+                            name.contains("from-$localCode", ignoreCase = true)) &&
+                            (name.endsWith(".apk", ignoreCase = true) ||
+                                name.endsWith(".nocty-pack", ignoreCase = true) ||
+                                name.endsWith(".patch", ignoreCase = true))
+                    }
+                    val shaAssetUrl = findAssetInfo(assets) { name ->
+                        name.endsWith(".sha256", ignoreCase = true)
+                    }?.first
+
                     val directApkUrl = manifestInfo?.apkUrl?.takeIf { it.isNotBlank() }
                         ?: apkAsset?.first.orEmpty()
                     val directApkSizeBytes = (manifestInfo?.apkSizeBytes?.takeIf { it > 0L }
                         ?: apkAsset?.second ?: 0L).coerceAtLeast(0L)
+                    val directApkSha256 = manifestInfo?.apkSha256?.takeIf { it.isNotBlank() }
+                        ?: shaAssetUrl?.let { fetchSha256Text(it) }.orEmpty()
+
+                    val directPackUrl = manifestInfo?.packUrl?.takeIf { it.isNotBlank() }
+                        ?: packAsset?.first.orEmpty()
+                    val directPackSizeBytes = (manifestInfo?.packSizeBytes?.takeIf { it > 0L }
+                        ?: packAsset?.second ?: 0L).coerceAtLeast(0L)
+                    val directPackSha256 = manifestInfo?.packSha256.orEmpty()
+                    val directPackFromCode = manifestInfo?.packFromVersionCode?.takeIf { it > 0 }
+                        ?: if (packAsset != null) localCode else 0
 
                     val finalVersion = manifestInfo?.versionName?.takeIf { it.isNotBlank() } ?: tag
                     val finalChangelog = manifestInfo?.changelog?.takeIf { it.isNotBlank() } ?: body
@@ -164,6 +211,11 @@ object NoctyUpdateChecker {
                         downloadUrl = directApkUrl.ifBlank { htmlUrl },
                         apkUrl = directApkUrl,
                         apkSizeBytes = directApkSizeBytes,
+                        apkSha256 = directApkSha256,
+                        packUrl = directPackUrl,
+                        packSizeBytes = directPackSizeBytes,
+                        packSha256 = directPackSha256,
+                        packFromVersionCode = directPackFromCode,
                         releasePageUrl = htmlUrl
                     )
                 }
@@ -189,6 +241,11 @@ object NoctyUpdateChecker {
                     downloadUrl = fallbackManifest.apkUrl.ifBlank { DEFAULT_RELEASES_URL },
                     apkUrl = fallbackManifest.apkUrl,
                     apkSizeBytes = fallbackManifest.apkSizeBytes,
+                    apkSha256 = fallbackManifest.apkSha256,
+                    packUrl = fallbackManifest.packUrl,
+                    packSizeBytes = fallbackManifest.packSizeBytes,
+                    packSha256 = fallbackManifest.packSha256,
+                    packFromVersionCode = fallbackManifest.packFromVersionCode,
                     releasePageUrl = DEFAULT_RELEASES_URL
                 )
             }
@@ -221,6 +278,11 @@ object NoctyUpdateChecker {
         val currentVersion = BuildConfig.VERSION_NAME.ifBlank { "1.0.0" }
         val apkUrl = prefs.getString(KEY_CACHED_APK_URL, "").orEmpty()
         val apkSizeBytes = prefs.getLong(KEY_CACHED_APK_SIZE_BYTES, 0L).coerceAtLeast(0L)
+        val apkSha256 = prefs.getString(KEY_CACHED_APK_SHA256, "").orEmpty()
+        val packUrl = prefs.getString(KEY_CACHED_PACK_URL, "").orEmpty()
+        val packSizeBytes = prefs.getLong(KEY_CACHED_PACK_SIZE_BYTES, 0L).coerceAtLeast(0L)
+        val packSha256 = prefs.getString(KEY_CACHED_PACK_SHA256, "").orEmpty()
+        val packFromCode = prefs.getInt(KEY_CACHED_PACK_FROM_CODE, 0)
         val pageUrl = prefs.getString(KEY_CACHED_PAGE_URL, DEFAULT_RELEASES_URL)
             .orEmpty()
             .ifBlank { DEFAULT_RELEASES_URL }
@@ -235,6 +297,11 @@ object NoctyUpdateChecker {
             downloadUrl = apkUrl.ifBlank { pageUrl },
             apkUrl = apkUrl,
             apkSizeBytes = apkSizeBytes,
+            apkSha256 = apkSha256,
+            packUrl = packUrl,
+            packSizeBytes = packSizeBytes,
+            packSha256 = packSha256,
+            packFromVersionCode = packFromCode,
             releasePageUrl = pageUrl,
             checkedAtMs = checkedAtMs
         )
@@ -262,7 +329,12 @@ object NoctyUpdateChecker {
         val versionName: String,
         val changelog: String,
         val apkUrl: String,
-        val apkSizeBytes: Long = 0L
+        val apkSizeBytes: Long = 0L,
+        val apkSha256: String = "",
+        val packUrl: String = "",
+        val packSizeBytes: Long = 0L,
+        val packSha256: String = "",
+        val packFromVersionCode: Int = 0
     )
 
     private fun fetchVersionManifest(url: String): VersionManifestDto? {
@@ -281,10 +353,30 @@ object NoctyUpdateChecker {
                     versionName = obj.str("versionName").orEmpty().removePrefix("v"),
                     changelog = obj.str("changelog").orEmpty(),
                     apkUrl = obj.str("apkUrl").orEmpty(),
-                    apkSizeBytes = (obj["apkSizeBytes"] as? JsonPrimitive)?.longOrNull?.coerceAtLeast(0L) ?: 0L
+                    apkSizeBytes = (obj["apkSizeBytes"] as? JsonPrimitive)?.longOrNull?.coerceAtLeast(0L) ?: 0L,
+                    apkSha256 = obj.str("apkSha256").orEmpty(),
+                    packUrl = obj.str("packUrl").orEmpty(),
+                    packSizeBytes = (obj["packSizeBytes"] as? JsonPrimitive)?.longOrNull?.coerceAtLeast(0L) ?: 0L,
+                    packSha256 = obj.str("packSha256").orEmpty(),
+                    packFromVersionCode = obj.int("packFromVersionCode") ?: 0
                 )
             }
         }.getOrNull()
+    }
+
+    private fun fetchSha256Text(url: String): String {
+        return runCatching {
+            val req = Request.Builder()
+                .url(url)
+                .header("Accept", "text/plain, */*")
+                .header("User-Agent", "NOCTY-Android/${BuildConfig.VERSION_NAME}")
+                .build()
+            NoctyHttp.client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use ""
+                val raw = resp.body?.string().orEmpty()
+                SHA256_REGEX.find(raw)?.groupValues?.getOrNull(1)?.lowercase().orEmpty()
+            }
+        }.getOrDefault("")
     }
 
     private fun parseVersionCodeFromBody(body: String): Int? {

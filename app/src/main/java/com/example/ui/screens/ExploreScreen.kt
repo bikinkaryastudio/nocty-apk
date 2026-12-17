@@ -4,9 +4,11 @@ import android.Manifest
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -61,7 +63,9 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -73,15 +77,19 @@ import com.example.system.NoctyShazamEngine
 import com.example.data.model.CuratedMoodChannel
 import com.example.data.model.ShazamHistoryItem
 import com.example.data.model.Track
+import com.example.data.model.UserPlaylist
 import com.example.i18n.LocalNoctyStrings
 import com.example.i18n.NoctyLanguage
+import com.example.ui.components.IosTrackContextMenuOverlay
 import com.example.ui.components.LiquidGlassSurface
 import com.example.ui.components.NoctyCoverArt
 import com.example.ui.theme.NoctyPalette
 import com.example.ui.theme.NoctyTheme
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ExploreScreen(
     query: String,
@@ -98,12 +106,19 @@ fun ExploreScreen(
     isPlaying: Boolean,
     topOverlayPadding: Dp,
     bottomContentPadding: Dp,
+    playlists: List<UserPlaylist> = emptyList(),
+    favoriteTrackIds: Set<String> = emptySet(),
     onQueryChange: (String) -> Unit,
     onSubmitQuery: (String) -> Unit,
     onClearHistory: () -> Unit,
     onRecordShazamMatch: (Track) -> Unit,
     onSelectChannel: (CuratedMoodChannel) -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
+    onPlayNext: (Track) -> Unit = {},
+    onAddToQueue: (Track) -> Unit = {},
+    onDownloadOffline: (Track) -> Unit = {},
+    onAddToPlaylist: (String, Track) -> Unit = { _, _ -> },
+    onCreatePlaylistWithTrack: (String, Track) -> Unit = { _, _ -> },
     onToggleFavorite: (Track) -> Unit,
     onOpenArtist: (String) -> Unit,
     autoFocusTick: Int = 0,
@@ -115,11 +130,14 @@ fun ExploreScreen(
     val strings = LocalNoctyStrings.current
     val colors = NoctyTheme.colors
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
     val isIndonesian = strings.language == NoctyLanguage.INDONESIAN
     val activeChannel = curatedChannels.firstOrNull { it.id == selectedChannelId }
     val searchFocusRequester = remember { FocusRequester() }
+    val exploreHaze = remember { HazeState() }
+    var contextMenuTrack by remember { mutableStateOf<Track?>(null) }
 
     LaunchedEffect(autoFocusTick) {
         if (autoFocusTick > 0) {
@@ -178,10 +196,13 @@ fun ExploreScreen(
         }
     }
 
+    Box(modifier = modifier.fillMaxSize()) {
     PullToRefreshBox(
         isRefreshing = isRefreshing,
         onRefresh = onPullToRefresh,
-        modifier = modifier.fillMaxSize()
+        modifier = Modifier
+            .fillMaxSize()
+            .hazeSource(exploreHaze)
     ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -401,7 +422,11 @@ fun ExploreScreen(
                             isPlaying = track.id == currentTrackId && isPlaying,
                             onPlay = { onPlayTrack(track, listOf(track)) },
                             onToggleFavorite = { onToggleFavorite(track) },
-                            onOpenArtist = { onOpenArtist(track.artist) }
+                            onOpenArtist = { onOpenArtist(track.artist) },
+                            onLongClick = {
+                                keyboard?.hide()
+                                contextMenuTrack = track
+                            }
                         )
                     }
                 }
@@ -462,9 +487,15 @@ fun ExploreScreen(
                                 accentBorderColor = if (track.id == currentTrackId) track.accentColor else null,
                                 modifier = Modifier
                                     .width(232.dp)
-                                    .clickable {
-                                        onPlayTrack(track, shazamHistory.map { it.track })
-                                    }
+                                    .combinedClickable(
+                                        onClick = {
+                                            onPlayTrack(track, shazamHistory.map { it.track })
+                                        },
+                                        onLongClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            contextMenuTrack = track
+                                        }
+                                    )
                             ) {
                                 Row(
                                     modifier = Modifier
@@ -618,7 +649,11 @@ fun ExploreScreen(
                         isPlaying = track.id == currentTrackId && isPlaying,
                         onPlay = { onPlayTrack(track, channelTracks) },
                         onToggleFavorite = { onToggleFavorite(track) },
-                        onOpenArtist = { onOpenArtist(track.artist) }
+                        onOpenArtist = { onOpenArtist(track.artist) },
+                        onLongClick = {
+                            keyboard?.hide()
+                            contextMenuTrack = track
+                        }
                     )
                 }
             }
@@ -644,7 +679,13 @@ fun ExploreScreen(
                             elevated = track.id == currentTrackId,
                             modifier = Modifier
                                 .width(150.dp)
-                                .clickable { onPlayTrack(track, indonesiaHits) }
+                                .combinedClickable(
+                                    onClick = { onPlayTrack(track, indonesiaHits) },
+                                    onLongClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        contextMenuTrack = track
+                                    }
+                                )
                         ) {
                             Column(modifier = Modifier.padding(10.dp)) {
                                 NoctyCoverArt(
@@ -698,11 +739,32 @@ fun ExploreScreen(
                         isPlaying = track.id == currentTrackId && isPlaying,
                         onPlay = { onPlayTrack(track, globalTop50) },
                         onToggleFavorite = { onToggleFavorite(track) },
-                        onOpenArtist = { onOpenArtist(track.artist) }
+                        onOpenArtist = { onOpenArtist(track.artist) },
+                        onLongClick = {
+                            keyboard?.hide()
+                            contextMenuTrack = track
+                        }
                     )
                 }
             }
         }
     }
+    }
+
+    IosTrackContextMenuOverlay(
+        track = contextMenuTrack,
+        isFavorite = contextMenuTrack?.let { it.isFavorite || it.id in favoriteTrackIds } == true,
+        playlists = playlists,
+        hazeState = exploreHaze,
+        onDismiss = { contextMenuTrack = null },
+        onPlayNow = { target -> onPlayTrack(target, listOf(target)) },
+        onPlayNext = onPlayNext,
+        onAddToQueue = onAddToQueue,
+        onToggleFavorite = onToggleFavorite,
+        onDownloadOffline = onDownloadOffline,
+        onAddToPlaylist = onAddToPlaylist,
+        onCreatePlaylistWithTrack = onCreatePlaylistWithTrack,
+        onOpenArtist = onOpenArtist
+    )
     }
 }

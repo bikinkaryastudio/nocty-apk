@@ -316,17 +316,6 @@ fun FullArtLiveNotificationCard(
     val progress = (displayPosMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
     val cardShape = RoundedCornerShape(if (isCompactPreview) 24.dp else 30.dp)
 
-    val waveTransition = rememberInfiniteTransition(label = "squiggly")
-    val wavePhase by waveTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 6.283f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1600, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "squigglyPhase"
-    )
-
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -448,36 +437,28 @@ fun FullArtLiveNotificationCard(
                     .then(seekModifier)
             ) {
                 val midY = size.height / 2f
-                val activeX = (size.width * progress).coerceIn(6f, size.width)
-                val amp = if (isPlaying) size.height * 0.24f else 0f
-                val freq = 0.14f
+                val activeX = (size.width * progress).coerceIn(4f, size.width)
+                val barThickness = if (isCompactPreview) 3.dp.toPx() else 3.5.dp.toPx()
 
                 drawLine(
-                    color = Color.White.copy(alpha = 0.30f),
-                    start = Offset(activeX, midY),
+                    color = Color.White.copy(alpha = 0.26f),
+                    start = Offset(0f, midY),
                     end = Offset(size.width, midY),
-                    strokeWidth = 3.dp.toPx(),
+                    strokeWidth = barThickness,
                     cap = StrokeCap.Round
                 )
 
-                val path = Path().apply {
-                    moveTo(0f, midY)
-                    var x = 0f
-                    while (x <= activeX) {
-                        val y = midY + amp * sin(x * freq - wavePhase)
-                        lineTo(x, y)
-                        x += 4f
-                    }
-                }
-                drawPath(
-                    path = path,
+                drawLine(
                     color = Color.White,
-                    style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+                    start = Offset(0f, midY),
+                    end = Offset(activeX, midY),
+                    strokeWidth = barThickness,
+                    cap = StrokeCap.Round
                 )
 
                 drawCircle(
                     color = Color.White,
-                    radius = 5.dp.toPx(),
+                    radius = if (isCompactPreview) 4.dp.toPx() else 5.dp.toPx(),
                     center = Offset(activeX, midY)
                 )
             }

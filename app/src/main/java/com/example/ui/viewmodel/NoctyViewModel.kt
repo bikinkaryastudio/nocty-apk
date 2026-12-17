@@ -556,6 +556,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                         material = s.dynamicIslandMaterial,
                         offsetX = s.dynamicIslandOffsetX,
                         offsetY = s.dynamicIslandOffsetY,
+                        scale = s.dynamicIslandScale,
                         notifDurationMs = s.dynamicIslandNotifDuration.durationMs,
                         lockScreenStyle = s.lockScreenStyle,
                         lockScreenWidgetEnabled = s.lockScreenWidgetEnabled,
@@ -1336,6 +1337,10 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
     fun togglePlayPause() = playerManager.togglePlayPause()
 
     fun retryCurrentTrack() = playerManager.retryCurrentTrack()
+
+    fun playNextTrack(track: Track) = playerManager.playNext(track)
+
+    fun addToQueue(track: Track) = playerManager.addToQueue(track)
 
     fun seekTo(positionMs: Long) = playerManager.seekTo(positionMs)
 

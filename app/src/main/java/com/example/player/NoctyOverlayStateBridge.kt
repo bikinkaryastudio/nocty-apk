@@ -23,6 +23,7 @@ data class NoctyIslandConfig(
     val material: DynamicIslandMaterial = DynamicIslandMaterial.OLED_BLACK,
     val offsetX: Int = 0,
     val offsetY: Int = Int.MIN_VALUE,
+    val scale: Float = 1.0f,
     val notifDurationMs: Long? = 3_000L,
     val lockScreenStyle: LockScreenStyle = LockScreenStyle.GLASS_FROSTED,
     val lockScreenWidgetEnabled: Boolean = true,

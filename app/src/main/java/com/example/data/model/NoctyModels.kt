@@ -541,6 +541,7 @@ data class NoctySettingsState(
     val dynamicIslandMaterial: DynamicIslandMaterial = DynamicIslandMaterial.OLED_BLACK,
     val dynamicIslandOffsetX: Int = 0,
     val dynamicIslandOffsetY: Int = Int.MIN_VALUE,
+    val dynamicIslandScale: Float = 1.0f,
     val dynamicIslandNotifDuration: DynamicIslandNotifDuration = DynamicIslandNotifDuration.THREE_SEC,
     val lockScreenWidgetEnabled: Boolean = true,
     val lockScreenLyricsEnabled: Boolean = true,

@@ -594,6 +594,14 @@ private fun SystemDynamicIslandOverlayContent(
         }
     }
 
+    val uiScale = config.scale.coerceIn(0.82f, 1.22f)
+    val minCapsuleWidth = if (config.model == DynamicIslandModel.COMPACT_MINIMAL) {
+        (112f * uiScale).dp
+    } else {
+        (164f * uiScale).dp
+    }
+    val maxIslandWidth = (352f * uiScale).dp
+
     // Outer 10.dp host margin prevents the 6.dp elevation drop shadow from clipping at WindowManager bounds
     Box(
         modifier = Modifier
@@ -625,7 +633,7 @@ private fun SystemDynamicIslandOverlayContent(
             color = Color.Transparent,
             border = BorderStroke(0.8.dp, rimBorderBrush),
             modifier = Modifier
-                .widthIn(min = 164.dp, max = 352.dp)
+                .widthIn(min = minCapsuleWidth, max = maxIslandWidth)
                 .shadow(
                     elevation = 6.dp,
                     shape = islandShape,
@@ -757,11 +765,11 @@ private fun SystemDynamicIslandOverlayContent(
 
                             Column(
                                 modifier = Modifier
-                                    .width(336.dp)
-                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    .width((336f * uiScale).dp)
+                                    .padding(horizontal = (16f * uiScale).dp, vertical = (14f * uiScale).dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                // Top Row: 46dp Cover Art | Bold Title + #D2D4DC Artist + #A0A4B0 Sub | Time Remaining
+                                // Top Row: Cover Art | Bold Title + #D2D4DC Artist + #A0A4B0 Sub | Time Remaining
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -780,7 +788,7 @@ private fun SystemDynamicIslandOverlayContent(
                                             coverUrl = activeTrack.coverUrl,
                                             contentDescription = activeTrack.title,
                                             modifier = Modifier
-                                                .size(46.dp)
+                                                .size((46f * uiScale).dp)
                                                 .clip(RoundedCornerShape(10.dp))
                                                 .border(
                                                     width = 0.6.dp,
@@ -930,6 +938,7 @@ private fun SystemDynamicIslandOverlayContent(
 
                         else -> {
                             val activeTrack = track ?: return@AnimatedContent
+                            val isMinimalModel = config.model == DynamicIslandModel.COMPACT_MINIMAL
                             val compactText = when (config.model) {
                                 DynamicIslandModel.MINI_LYRICS -> {
                                     snapshot.currentLyricLine?.takeIf { it.isNotBlank() } ?: activeTrack.title
@@ -938,19 +947,19 @@ private fun SystemDynamicIslandOverlayContent(
                             }
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy((8f * uiScale).dp),
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
                                     .clip(RoundedCornerShape(100.dp))
                                     .clickable { expanded = true }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    .padding(horizontal = (10f * uiScale).dp, vertical = (6f * uiScale).dp)
                                     .testTag("system_island_compact_pill")
                             ) {
                                 NoctyCoverArt(
                                     coverUrl = activeTrack.coverUrl,
                                     contentDescription = activeTrack.title,
                                     modifier = Modifier
-                                        .size(22.dp)
+                                        .size((22f * uiScale).dp)
                                         .clip(CircleShape)
                                         .border(
                                             width = 0.6.dp,
@@ -958,23 +967,28 @@ private fun SystemDynamicIslandOverlayContent(
                                             shape = CircleShape
                                         )
                                 )
-                                Text(
-                                    text = compactText,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Color.White,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Clip,
-                                    modifier = Modifier
-                                        .widthIn(max = 124.dp)
-                                        .basicMarquee(iterations = Int.MAX_VALUE)
-                                )
+                                if (!isMinimalModel) {
+                                    Text(
+                                        text = compactText,
+                                        fontSize = (12f * uiScale).sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Clip,
+                                        modifier = Modifier
+                                            .widthIn(max = (124f * uiScale).dp)
+                                            .basicMarquee(iterations = Int.MAX_VALUE)
+                                    )
+                                }
                                 Spacer(modifier = Modifier.width(2.dp))
                                 LiveMiniWaveformBars(
                                     isPlaying = snapshot.isPlaying,
                                     barColor = Color.White.copy(alpha = 0.90f),
                                     idleColor = Color.White.copy(alpha = 0.40f),
-                                    modifier = Modifier.size(width = 18.dp, height = 13.dp)
+                                    modifier = Modifier.size(
+                                        width = (18f * uiScale).dp,
+                                        height = (13f * uiScale).dp
+                                    )
                                 )
                             }
                         }

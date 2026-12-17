@@ -229,7 +229,7 @@ class MusicCatalogApi {
                     album = album,
                     coverUrl = coverUrl,
                     previewUrl = null,
-                    durationMs = 205_000L,
+                    durationMs = 0L,
                     moodTag = if (country.equals("id", ignoreCase = true)) "Top Hits ID" else "Global Top 50",
                     genre = genre,
                     accentHex = palette.first,
@@ -485,7 +485,7 @@ class MusicCatalogApi {
                         ?.joinToString("") { it.asObj()?.get("text").asStr().orEmpty() }
                         ?: renderer["lengthText"].asObj()?.get("simpleText").asStr()
                         .orEmpty()
-                    val durMs = parseDurationMsFromText(durText) ?: 205_000L
+                    val durMs = parseDurationMsFromText(durText) ?: 0L
                     if (durMs in 1L..60_000L || durMs > 900_000L) continue
                     if (isNonMusicCategory(null, "${seedTrack.title} ${seedTrack.artist}", title, artist)) continue
                     if (isDisallowedUnofficialVersion("$title $artist", seedTrack.title, seedTrack.artist)) continue
@@ -567,12 +567,22 @@ class MusicCatalogApi {
                 .mapNotNull { it.asObj()?.get("text").asStr()?.trim() }
                 .filter { it.isNotBlank() && it != "•" && it != "·" && it != "-" }
 
+            val fixedColsText = renderer["fixedColumns"].asArr()
+                ?.joinToString(" ") { extractRunsText(it) }
+                .orEmpty()
+            val accessibilityText = renderer["accessibility"].asObj()
+                ?.get("accessibilityData").asObj()
+                ?.get("label").asStr()
+                .orEmpty()
+
             val durMs = tokens.firstNotNullOfOrNull { parseDurationMsFromText(it) }
+                ?: parseDurationMsFromText(fixedColsText)
+                ?: parseDurationMsFromText(accessibilityText)
                 ?: parseDurationMsFromText(extractRunsText(renderer))
-                ?: 205_000L
+                ?: 0L
 
             val cleanTokens = tokens.filter { tok ->
-                !tok.matches(Regex("^\\d{1,2}:\\d{2}$")) &&
+                !tok.matches(Regex("^\\d{1,2}:\\d{2}(:\\d{2})?$")) &&
                     !tok.equals("Song", ignoreCase = true) &&
                     !tok.equals("Lagu", ignoreCase = true) &&
                     !tok.equals("Video", ignoreCase = true) &&
@@ -598,13 +608,18 @@ class MusicCatalogApi {
         val cardSubTokens = renderer["subtitle"].asObj()?.get("runs").asArr().orEmpty()
             .mapNotNull { it.asObj()?.get("text").asStr()?.trim() }
             .filter { it.isNotBlank() && it != "•" && it != "·" }
+        val accessibilityText = renderer["accessibility"].asObj()
+            ?.get("accessibilityData").asObj()
+            ?.get("label").asStr()
+            .orEmpty()
         val durMs = cardSubTokens.firstNotNullOfOrNull { parseDurationMsFromText(it) }
+            ?: parseDurationMsFromText(accessibilityText)
             ?: parseDurationMsFromText(extractRunsText(renderer))
-            ?: 205_000L
+            ?: 0L
         val artist = cardSubTokens.firstOrNull {
             !it.equals("Song", ignoreCase = true) &&
                 !it.equals("Lagu", ignoreCase = true) &&
-                !it.matches(Regex("^\\d{1,2}:\\d{2}$"))
+                !it.matches(Regex("^\\d{1,2}:\\d{2}(:\\d{2})?$"))
         } ?: "Unknown Artist"
         return InnerTubeParsedMeta(title = cardTitle, artist = artist, album = "", durationMs = durMs)
     }
@@ -621,9 +636,10 @@ class MusicCatalogApi {
 
     private suspend fun enrichTrackArtworkFromItunes(track: Track): Track = withContext(Dispatchers.IO) {
         val currentCover = track.coverUrl.orEmpty()
-        if (currentCover.contains("mzstatic.com", ignoreCase = true) &&
+        val hasHdCover = currentCover.contains("mzstatic.com", ignoreCase = true) &&
             currentCover.contains("1000x1000", ignoreCase = true)
-        ) {
+        val needsDuration = track.durationMs <= 30_000L || track.durationMs == 205_000L
+        if (hasHdCover && !needsDuration) {
             return@withContext track
         }
         val cleanTitle = cleanTrackTitle(track.title)
@@ -639,10 +655,12 @@ class MusicCatalogApi {
         val root = runCatching { NoctyHttp.json.parseToJsonElement(body).asObj() }.getOrNull()
             ?: return@withContext track
         val first = root["results"].asArr()?.firstOrNull()?.asObj() ?: return@withContext track
-        val hdCover = upgradeArtworkUrl(first["artworkUrl100"].asStr()) ?: return@withContext track
+        val hdCover = upgradeArtworkUrl(first["artworkUrl100"].asStr()) ?: track.coverUrl
         val album = first["collectionName"].asStr()?.takeIf { it.isNotBlank() && track.album.isBlank() } ?: track.album
-        // Strictly enrich artwork/album only — NEVER touch track.videoId or track.id
-        track.copy(coverUrl = hdCover, album = album)
+        val itunesDurationMs = first["trackTimeMillis"].asLongOrNull()?.takeIf { it > 30_000L }
+        val resolvedDuration = if (needsDuration && itunesDurationMs != null) itunesDurationMs else track.durationMs
+        // Strictly enrich artwork/album/missing duration only — NEVER touch track.videoId or track.id
+        track.copy(coverUrl = hdCover, album = album, durationMs = resolvedDuration)
     }
 
     private suspend fun searchPipedCatalogTracks(query: String): List<Track> = withContext(Dispatchers.IO) {
@@ -685,7 +703,7 @@ class MusicCatalogApi {
                         coverUrl = thumb,
                         previewUrl = null,
                         videoId = videoId,
-                        durationMs = if (dur > 0) dur * 1000L else 205_000L,
+                        durationMs = if (dur > 0) dur * 1000L else 0L,
                         moodTag = "Live Catalog",
                         accentHex = palette.first,
                         secondaryHex = palette.second
@@ -726,7 +744,7 @@ class MusicCatalogApi {
                         coverUrl = thumb,
                         previewUrl = null,
                         videoId = videoId,
-                        durationMs = if (dur > 0) dur * 1000L else 205_000L,
+                        durationMs = if (dur > 0) dur * 1000L else 0L,
                         moodTag = "Live Catalog",
                         accentHex = palette.first,
                         secondaryHex = palette.second
@@ -843,7 +861,7 @@ class MusicCatalogApi {
         }
 
         val wasPreLocked = !track.videoId.isNullOrBlank() || track.id.startsWith("yt_")
-        val lockedVideoId = resolveOrLockVideoId(track)
+        val lockedVideoId = withTimeoutOrNull(6_000L) { resolveOrLockVideoId(track) }
 
         if (!lockedVideoId.isNullOrBlank()) {
             val vidCacheKey = "vid_${lockedVideoId}_${quality.code}"
@@ -882,7 +900,7 @@ class MusicCatalogApi {
                 return@withContext resolved
             }
 
-            // InnerTube & Mirrors failed for this lockedVideoId — return permanentMediaId so Tier 3 WebView Bridge uses the exact same videoId
+            // InnerTube & Mirrors failed for this lockedVideoId — return permanentMediaId so Tier 3 WebView Bridge / JioSaavn fallback can run
             return@withContext ResolvedStream(
                 url = null,
                 isFullStream = false,
@@ -894,8 +912,8 @@ class MusicCatalogApi {
             )
         }
 
-        // Only if zero videoId could be resolved from RSS track metadata, fall back to strict JioSaavn match
-        val saavn = withTimeoutOrNull(4_000L) {
+        // Only if zero videoId could be resolved from track metadata, fall back to strict JioSaavn match
+        val saavn = withTimeoutOrNull(5_000L) {
             runCatching { resolveViaJioSaavn(track, quality) }.getOrNull()
         }
         if (saavn != null && !saavn.url.isNullOrBlank()) {
@@ -911,10 +929,17 @@ class MusicCatalogApi {
         )
     }
 
+    suspend fun resolveAudioViaJioSaavnFallback(
+        track: Track,
+        quality: AudioQuality = AudioQuality.HIGH
+    ): ResolvedStream? = withTimeoutOrNull(5_000L) {
+        runCatching { resolveViaJioSaavn(track, quality) }.getOrNull()
+    }
+
     /**
      * Pulls pure audio streams (audio/mp4 or opus) for a single locked [videoId]:
      * 1. YouTube Music InnerTube (`ANDROID_MUSIC`, `IOS_MUSIC`, plus resilient profiles)
-     * 2. Piped & Invidious mirrors (`/streams/{videoId}` & `/api/v1/videos/{videoId}`) with strict 4s timeout/mirror.
+     * 2. Piped & Invidious mirrors (`/streams/{videoId}` & `/api/v1/videos/{videoId}`) with strict timeout.
      */
     private suspend fun extractStreamsByLockedVideoId(
         track: Track,
@@ -922,28 +947,30 @@ class MusicCatalogApi {
         quality: AudioQuality,
         skipStrictMetadataReject: Boolean
     ): List<StreamCandidate> = withContext(Dispatchers.IO) {
-        val visitorData = withTimeoutOrNull(1_500L) { fetchYouTubeVisitorData() }
+        val visitorData = withTimeoutOrNull(1_200L) { fetchYouTubeVisitorData() }
         val collected = mutableListOf<StreamCandidate>()
 
-        // Step 1: Primary InnerTube Music clients (ANDROID_MUSIC & IOS_MUSIC + ANDROID_VR) in parallel (4s cap)
+        // Step 1: Primary InnerTube Music clients (ANDROID_MUSIC & IOS_MUSIC + ANDROID_VR) in parallel (5.5s cap)
         val primaryProfiles = auvalysPlayerProfiles.take(3)
-        val primaryResults = coroutineScope {
-            primaryProfiles.map { profile ->
-                async {
-                    withTimeoutOrNull(4_000L) {
-                        fetchPlayerStreamWithProfile(
-                            track = track,
-                            videoId = videoId,
-                            profile = profile,
-                            quality = quality,
-                            visitorData = visitorData,
-                            allowDurationToleranceFallback = skipStrictMetadataReject,
-                            skipStrictMetadataReject = skipStrictMetadataReject
-                        )
+        val primaryResults = withTimeoutOrNull(5_500L) {
+            coroutineScope {
+                primaryProfiles.map { profile ->
+                    async {
+                        withTimeoutOrNull(4_500L) {
+                            fetchPlayerStreamWithProfile(
+                                track = track,
+                                videoId = videoId,
+                                profile = profile,
+                                quality = quality,
+                                visitorData = visitorData,
+                                allowDurationToleranceFallback = skipStrictMetadataReject,
+                                skipStrictMetadataReject = skipStrictMetadataReject
+                            )
+                        }
                     }
-                }
-            }.mapNotNull { it.await() }
-        }
+                }.mapNotNull { it.await() }
+            }
+        }.orEmpty()
         primaryResults.forEach { res ->
             val u = res.url
             if (!u.isNullOrBlank()) {
@@ -965,22 +992,30 @@ class MusicCatalogApi {
             }
         }
 
-        // Step 1b: Remaining InnerTube profiles if needed
+        // Step 1b: Remaining InnerTube profiles in parallel (capped at 5s total) if primary yielded none
         if (collected.isEmpty()) {
-            for (profile in auvalysPlayerProfiles.drop(3)) {
-                val res = withTimeoutOrNull(3_500L) {
-                    fetchPlayerStreamWithProfile(
-                        track = track,
-                        videoId = videoId,
-                        profile = profile,
-                        quality = quality,
-                        visitorData = visitorData,
-                        allowDurationToleranceFallback = skipStrictMetadataReject,
-                        skipStrictMetadataReject = skipStrictMetadataReject
-                    )
+            val backupResults = withTimeoutOrNull(5_000L) {
+                coroutineScope {
+                    auvalysPlayerProfiles.drop(3).map { profile ->
+                        async {
+                            withTimeoutOrNull(4_000L) {
+                                fetchPlayerStreamWithProfile(
+                                    track = track,
+                                    videoId = videoId,
+                                    profile = profile,
+                                    quality = quality,
+                                    visitorData = visitorData,
+                                    allowDurationToleranceFallback = skipStrictMetadataReject,
+                                    skipStrictMetadataReject = skipStrictMetadataReject
+                                )
+                            }
+                        }
+                    }.mapNotNull { it.await() }
                 }
-                val u = res?.url
-                if (res != null && !u.isNullOrBlank()) {
+            }.orEmpty()
+            backupResults.forEach { res ->
+                val u = res.url
+                if (!u.isNullOrBlank()) {
                     collected += StreamCandidate(
                         url = u,
                         userAgent = res.userAgent,
@@ -989,21 +1024,23 @@ class MusicCatalogApi {
                         codec = res.codec,
                         sampleRateHz = res.sampleRateHz,
                         durationMs = res.durationMs,
-                        sourceLabel = profile.clientName,
+                        sourceLabel = "InnerTubeBackup",
                         permanentMediaId = videoId,
                         permanentSourceType = "YOUTUBE"
                     )
-                    collected += res.fallbackCandidates.map {
-                        it.copy(permanentMediaId = videoId, permanentSourceType = "YOUTUBE")
-                    }
-                    break
+                }
+                collected += res.fallbackCandidates.map {
+                    it.copy(permanentMediaId = videoId, permanentSourceType = "YOUTUBE")
                 }
             }
         }
 
-        // Step 2: Same-videoId Piped & Invidious mirrors (strict 4s timeout per mirror)
+        // Step 2: Same-videoId Piped & Invidious mirrors (strict 6s total cap)
         if (collected.size < 2) {
-            collected += fetchPipedAndInvidiousStreamsByVideoId(videoId, track, quality).map {
+            val mirrorCands = withTimeoutOrNull(6_000L) {
+                fetchPipedAndInvidiousStreamsByVideoId(videoId, track, quality)
+            }.orEmpty()
+            collected += mirrorCands.map {
                 it.copy(permanentMediaId = videoId, permanentSourceType = "YOUTUBE")
             }
         }
@@ -1629,7 +1666,7 @@ class MusicCatalogApi {
             val rawRenderers = mutableListOf<Pair<JsonObject, Int>>()
             collectRendererNodes(root, rawRenderers)
 
-            val hasExactDuration = track.durationMs != 205_000L && track.durationMs > 30_000L
+            val hasExactDuration = track.durationMs > 30_000L && track.durationMs != 205_000L
             val candidates = mutableListOf<Pair<Int, String>>()
 
             // Iterate top parsed results and apply Strict Official Track Matching (>60s)
@@ -1698,11 +1735,33 @@ class MusicCatalogApi {
     }
 
     private fun parseDurationMsFromText(text: String): Long? {
-        val match = Regex("\\b(\\d{1,2}):(\\d{2})\\b").findAll(text).lastOrNull() ?: return null
-        val mins = match.groupValues[1].toLongOrNull() ?: return null
-        val secs = match.groupValues[2].toLongOrNull() ?: return null
-        val totalMs = (mins * 60L + secs) * 1000L
-        return totalMs.takeIf { it > 30_000L }
+        if (text.isBlank()) return null
+        val hmsMatch = Regex("\\b(\\d{1,2}):(\\d{2}):(\\d{2})\\b").findAll(text).lastOrNull()
+        if (hmsMatch != null) {
+            val hrs = hmsMatch.groupValues[1].toLongOrNull() ?: 0L
+            val mins = hmsMatch.groupValues[2].toLongOrNull() ?: 0L
+            val secs = hmsMatch.groupValues[3].toLongOrNull() ?: 0L
+            val totalMs = (hrs * 3600L + mins * 60L + secs) * 1000L
+            if (totalMs > 30_000L) return totalMs
+        }
+        val msMatch = Regex("\\b(\\d{1,2}):(\\d{2})\\b").findAll(text).lastOrNull()
+        if (msMatch != null) {
+            val mins = msMatch.groupValues[1].toLongOrNull() ?: 0L
+            val secs = msMatch.groupValues[2].toLongOrNull() ?: 0L
+            val totalMs = (mins * 60L + secs) * 1000L
+            if (totalMs > 30_000L) return totalMs
+        }
+        val wordMatch = Regex(
+            "(\\d{1,2})\\s*(?:minutes?|mins?|menit)\\D{0,6}(\\d{1,2})\\s*(?:seconds?|secs?|detik)",
+            RegexOption.IGNORE_CASE
+        ).findAll(text).lastOrNull()
+        if (wordMatch != null) {
+            val mins = wordMatch.groupValues[1].toLongOrNull() ?: 0L
+            val secs = wordMatch.groupValues[2].toLongOrNull() ?: 0L
+            val totalMs = (mins * 60L + secs) * 1000L
+            if (totalMs > 30_000L) return totalMs
+        }
+        return null
     }
 
     private fun strictArtistMatches(
@@ -1749,7 +1808,7 @@ class MusicCatalogApi {
         if (!strictArtistMatches(combinedText, targetTrack.artist)) {
             return false
         }
-        val hasExactDuration = targetTrack.durationMs != 205_000L && targetTrack.durationMs > 30_000L
+        val hasExactDuration = targetTrack.durationMs > 30_000L && targetTrack.durationMs != 205_000L
         if (hasExactDuration && candidateDurationSec > 0) {
             val deltaMs = kotlin.math.abs(candidateDurationSec * 1000L - targetTrack.durationMs)
             if (deltaMs > STRICT_DURATION_TOLERANCE_MS) {

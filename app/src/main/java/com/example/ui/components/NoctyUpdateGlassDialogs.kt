@@ -482,6 +482,33 @@ fun NoctyUpdateDownloadProgressModal(
                             .testTag("update_download_modal_title")
                     )
 
+                    if (state.isResuming || state.isPartialPack) {
+                        val subLabel = when {
+                            state.isResuming && state.isPartialPack -> if (isIndonesian) {
+                                "Melanjutkan paket pembaruan parsial..."
+                            } else {
+                                "Resuming partial update pack..."
+                            }
+                            state.isResuming -> if (isIndonesian) {
+                                "Melanjutkan unduhan tersimpan..."
+                            } else {
+                                "Resuming saved download..."
+                            }
+                            else -> if (isIndonesian) {
+                                "Paket pembaruan parsial"
+                            } else {
+                                "Partial update pack"
+                            }
+                        }
+                        Text(
+                            text = subLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = NoctyPalette.CyanPrism.copy(alpha = 0.90f),
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
                     if (hasKnownTotal) {
                         LinearProgressIndicator(
                             progress = { animatedProgress },
@@ -586,6 +613,7 @@ fun NoctyUpdateDownloadProgressBanner(
     isIndonesian: Boolean,
     hazeState: HazeState?,
     onInstallNow: () -> Unit,
+    onRetry: () -> Unit = {},
     onCancelOrDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -685,6 +713,7 @@ fun NoctyUpdateDownloadProgressBanner(
                                 color = NoctyPalette.SuccessMint.copy(alpha = 0.24f),
                                 border = BorderStroke(0.8.dp, NoctyPalette.SuccessMint.copy(alpha = 0.65f)),
                                 modifier = Modifier
+                                    .minimumInteractiveComponentSize()
                                     .clip(CircleShape)
                                     .clickable(onClick = onInstallNow)
                                     .testTag("in_app_update_install_now_pill")
@@ -707,11 +736,30 @@ fun NoctyUpdateDownloadProgressBanner(
                                     )
                                 }
                             }
+                        } else if (state.status == ApkInstallStatus.FAILED && state.pendingApkUrl.isNotBlank()) {
+                            Surface(
+                                shape = CircleShape,
+                                color = NoctyPalette.CyanPrism.copy(alpha = 0.22f),
+                                border = BorderStroke(0.8.dp, NoctyPalette.CyanPrism.copy(alpha = 0.60f)),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(CircleShape)
+                                    .clickable(onClick = onRetry)
+                                    .testTag("in_app_update_retry_pill")
+                            ) {
+                                Text(
+                                    text = if (isIndonesian) "Lanjutkan" else "Retry",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = colors.textPrimary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
                         }
 
                         Box(
                             modifier = Modifier
-                                .size(26.dp)
+                                .minimumInteractiveComponentSize()
+                                .size(28.dp)
                                 .clip(CircleShape)
                                 .background(Color.White.copy(alpha = 0.10f))
                                 .clickable(onClick = onCancelOrDismiss)

@@ -220,7 +220,7 @@ class LiveCatalogRepository(
                     album = if (isAlbumReleaseFeed) name else "",
                     coverUrl = highResArt,
                     previewUrl = null,
-                    durationMs = 205_000L,
+                    durationMs = 0L,
                     moodTag = moodLabel,
                     genre = genres,
                     accentHex = palette.first,
