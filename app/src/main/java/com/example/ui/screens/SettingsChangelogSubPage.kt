@@ -80,11 +80,40 @@ internal fun SettingsChangelogSubPage(
     val releases = remember {
         listOf(
             ChangelogReleaseNote(
+                version = "v1.5.4",
+                dateLabel = "Desember 2026",
+                headlineId = "Stabilitas Audio 8s, Seek Bar Bersih, Menu Konteks iOS & Updater Resumable",
+                headlineEn = "8s Audio Fallback, Clean Seek Bars, iOS Context Menu & Resumable Updater",
+                isLatest = true,
+                entries = listOf(
+                    ChangelogTagType.FIX to (
+                        "Perbaikan pemutar audio yang tertahan di \"Menghubungkan jalur audio...\" (timeout 8 detik, rotasi fallback berurutan, rolling buffer, dan pesan error jelas)" to
+                            "Fixed audio player stuck on connecting (8s strict timeouts, sequential fallback rotation, rolling buffer, and clear error reporting)"
+                        ),
+                    ChangelogTagType.UI_MOTION to (
+                        "Penghapusan total efek gelombang (wave) di seluruh seek bar pemutar dan layar kunci" to
+                            "Removed wave animations across all player and lock screen seek bars"
+                        ),
+                    ChangelogTagType.FEATURE to (
+                        "Pengembalian menu pengaturan Dynamic Island (toggle, ukuran, posisi, dan mode) di halaman Pengaturan" to
+                            "Restored Dynamic Island settings controls (toggle, scale, position, and mode) in main Settings"
+                        ),
+                    ChangelogTagType.FEATURE to (
+                        "Menu konteks tekan lama ala iOS pada hasil pencarian serta perbaikan tampilan durasi lagu asli" to
+                            "Added iOS-style long-press context menu on Search results and accurate track durations"
+                        ),
+                    ChangelogTagType.PERFORMANCE to (
+                        "Peningkatan In-App Updater dengan unduhan APK parsial/resumable (HTTP Range) dan verifikasi SHA-256" to
+                            "Upgraded In-App Updater with resumable HTTP Range partial downloads and SHA-256 verification"
+                        )
+                )
+            ),
+            ChangelogReleaseNote(
                 version = "v1.5.0",
                 dateLabel = "Desember 2026",
                 headlineId = "Katalog Live Otomatis, Tab Cari, Kanvas Depth Collage 9:16 & Roast Spontan",
                 headlineEn = "Live Auto-Updating Catalog, Search Tab, 9:16 Depth Collage & Spontaneous Taste Roast",
-                isLatest = true,
+                isLatest = false,
                 entries = listOf(
                     ChangelogTagType.FEATURE to (
                         "Live Full-Catalog & Auto-Updating Charts Engine (Apple RSS real-time + cache 3 jam + Pull-to-Refresh + multi-sumber iTunes/Piped/Invidious 350ms)" to

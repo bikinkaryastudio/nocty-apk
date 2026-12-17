@@ -2,6 +2,14 @@
 
 Semua pembaruan resmi aplikasi **NOCTY** dicatat di sini. Saat nomor `versionName` di `app/build.gradle.kts` dinaikkan dan di-push ke branch `main`, GitHub Actions akan otomatis merilis APK baru beserta catatan rilis versi terkait.
 
+## [1.5.4] - 2026-12-17
+### Yang Baru
+- **Perbaikan Pemutar Audio & Rolling Buffer:** Perbaikan pemutar audio yang tertahan di *"Menghubungkan jalur audio..."* dengan timeout tegas 8 detik, rotasi fallback berurutan, *rolling buffer* pra-muat mulus, serta pesan error yang jelas beserta aksi coba ulang.
+- **Tampilan Seek Bar Minimalis:** Penghapusan total efek gelombang (*wave*) di seluruh *seek bar* pemutar diperluas (*Now Playing*) dan kartu layar kunci.
+- **Kembalinya Pengaturan Dynamic Island:** Penambahan kembali menu pengaturan **Dynamic Island** (toggle overlay, ukuran, posisi vertikal, dan mode kapsul/lirik) di halaman utama Pengaturan.
+- **Menu Konteks iOS di Pencarian & Durasi Asli:** Penambahan menu konteks tekan lama ala iOS pada hasil pencarian (*Putar Sekarang*, *Putar Setelah Ini*, *Antrean*, *Favorit*, *Offline*, *Playlist*, *Artis*, dan *Bagikan*) serta perbaikan tampilan durasi lagu asli tanpa angka bawaan `3:25`.
+- **Peningkatan In-App Updater:** Dukungan unduhan APK parsial/resumable (`HTTP Range`) agar unduhan dapat dilanjutkan saat jaringan terputus serta verifikasi integritas paket dan **SHA-256**.
+
 ## [1.5.3] - 2026-12-17
 ### Yang Baru
 - **Perbaikan Koneksi Google Auth Supabase & Stabilitas Sinkronisasi Real-Time:** Pemisahan penuh antara **Supabase Auth Client** (Google Sign-In / sesi pengguna) dan **Supabase Voice & Twin Client** (query serta langganan real-time `twin_rooms` dan `twin_members`) agar autentikasi dan ruang Twin tetap stabil tanpa tertukar.
