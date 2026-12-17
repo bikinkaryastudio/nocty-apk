@@ -2,12 +2,7 @@ package com.example.ui.components
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -16,6 +11,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -53,17 +49,25 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -71,21 +75,25 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.example.data.model.CritterCatalog
 import com.example.data.model.TwinParticipant
 import com.example.i18n.LocalNoctyStrings
 import com.example.i18n.NoctyLanguage
 import com.example.ui.theme.NoctyPalette
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.min
+import kotlin.math.sin
 
 /**
  * Floating Expandable Voice Chat Pill pinned inside active Twin Rooms.
- * - Compact Mode (Pill): monochrome black/white waveform icon on left, overlapping circular
- *   voice participant avatars in center, and +N chevron badge on right.
+ * - Compact Mode (Pill): monochrome black/white Canvas waveform icon on left, overlapping
+ *   circular voice participant avatars in center, and +N chevron badge on right.
  * - Expanded Mode (Card): spring-animated Voice Chat card with top-right X close button,
- *   participant grid with animated speaking audio-wave ring & muted mic badge, high-contrast
- *   black/white Join Now (or Mute/Unmute + Leave when joined), and "Mic otomatis mute di awal".
+ *   participant grid with high-fps Jetpack Compose Canvas animated active speaker waveform rings
+ *   & muted mic badge, high-contrast black/white Join Now / Mute / Leave controls, and
+ *   "Mic otomatis mute di awal" caption.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -115,16 +123,22 @@ fun TwinVoiceChatPill(
         voiceParticipants.any { it.isSpeaking && !it.isMuted }
     }
 
-    val waveTransition = rememberInfiniteTransition(label = "voiceWaveTransition")
-    val wavePhase by waveTransition.animateFloat(
-        initialValue = 0.25f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(520, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "voiceWaveBar"
-    )
+    // High-FPS display-synchronized phase clock via withFrameNanos (0..2*PI continuous)
+    var highFpsPhase by remember { mutableFloatStateOf(0f) }
+    val animateClock = anySpeaking || isJoined
+    LaunchedEffect(animateClock) {
+        if (!animateClock) return@LaunchedEffect
+        var lastNanos = 0L
+        while (true) {
+            withFrameNanos { now ->
+                if (lastNanos != 0L) {
+                    val dtSec = (now - lastNanos) / 1_000_000_000f
+                    highFpsPhase = (highFpsPhase + dtSec * 4.4f) % (2f * PI.toFloat() * 16f)
+                }
+                lastNanos = now
+            }
+        }
+    }
 
     Box(
         modifier = modifier.fillMaxWidth(),
@@ -144,7 +158,6 @@ fun TwinVoiceChatPill(
             label = "twinVoiceChatPillMorph"
         ) { isExpanded ->
             if (!isExpanded) {
-                // COMPACT MODE: Sleek floating dark-glass Voice Chat pill
                 val previewAvatars = remember(voiceParticipants, participants) {
                     if (voiceParticipants.isNotEmpty()) voiceParticipants.take(3)
                     else participants.take(2)
@@ -175,36 +188,37 @@ fun TwinVoiceChatPill(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        // Monochrome black/white active waveform badge on left
                         Surface(
                             shape = CircleShape,
                             color = Color.White,
                             modifier = Modifier.size(28.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                MonochromeWaveformBars(
+                                MonochromeCanvasWaveform(
                                     active = anySpeaking || isJoined,
-                                    phase = wavePhase,
-                                    barColor = Color(0xFF0A0B10)
+                                    phaseRad = highFpsPhase,
+                                    barColor = Color(0xFF0A0B10),
+                                    modifier = Modifier.size(16.dp)
                                 )
                             }
                         }
 
-                        // Overlapping circular voice avatars in center
                         if (previewAvatars.isNotEmpty()) {
-                            val stackW = (28 + (previewAvatars.size - 1) * 18).dp
+                            val stackW = (32 + (previewAvatars.size - 1) * 18).dp
                             Box(
                                 modifier = Modifier
                                     .width(stackW)
-                                    .height(28.dp),
+                                    .height(32.dp),
                                 contentAlignment = Alignment.CenterStart
                             ) {
                                 previewAvatars.forEachIndexed { idx, p ->
                                     VoiceAvatarCircle(
                                         participant = p,
-                                        size = 28.dp,
+                                        avatarSize = 26.dp,
+                                        outerCanvasSize = 32.dp,
                                         showSpeakingRing = p.inVoice && p.isSpeaking && !p.isMuted,
-                                        wavePhase = wavePhase,
+                                        phaseRad = highFpsPhase,
+                                        seedOffset = idx * 1.1f,
                                         modifier = Modifier.offset(x = (idx * 18).dp)
                                     )
                                 }
@@ -218,7 +232,6 @@ fun TwinVoiceChatPill(
                             )
                         }
 
-                        // +N chevron badge on right
                         Surface(
                             shape = CircleShape,
                             color = Color.White.copy(alpha = 0.14f)
@@ -249,7 +262,6 @@ fun TwinVoiceChatPill(
                     }
                 }
             } else {
-                // EXPANDED MODE: Voice Chat Card
                 Surface(
                     shape = RoundedCornerShape(26.dp),
                     color = Color(0xF5141620),
@@ -281,10 +293,11 @@ fun TwinVoiceChatPill(
                                     modifier = Modifier.size(30.dp)
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
-                                        MonochromeWaveformBars(
+                                        MonochromeCanvasWaveform(
                                             active = anySpeaking || isJoined,
-                                            phase = wavePhase,
-                                            barColor = Color(0xFF0A0B10)
+                                            phaseRad = highFpsPhase,
+                                            barColor = Color(0xFF0A0B10),
+                                            modifier = Modifier.size(18.dp)
                                         )
                                     }
                                 }
@@ -324,7 +337,6 @@ fun TwinVoiceChatPill(
                             }
                         }
 
-                        // Participant Avatar Grid
                         val gridList = voiceParticipants.ifEmpty { participants.take(4) }
                         if (gridList.isNotEmpty()) {
                             FlowRow(
@@ -332,18 +344,20 @@ fun TwinVoiceChatPill(
                                 horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                gridList.forEach { p ->
+                                gridList.forEachIndexed { idx, p ->
                                     Column(
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         verticalArrangement = Arrangement.spacedBy(4.dp),
-                                        modifier = Modifier.width(64.dp)
+                                        modifier = Modifier.width(68.dp)
                                     ) {
-                                        Box(modifier = Modifier.size(52.dp)) {
+                                        Box(modifier = Modifier.size(64.dp)) {
                                             VoiceAvatarCircle(
                                                 participant = p,
-                                                size = 48.dp,
+                                                avatarSize = 48.dp,
+                                                outerCanvasSize = 64.dp,
                                                 showSpeakingRing = p.inVoice && p.isSpeaking && !p.isMuted,
-                                                wavePhase = wavePhase,
+                                                phaseRad = highFpsPhase,
+                                                seedOffset = idx * 0.9f,
                                                 modifier = Modifier.align(Alignment.Center)
                                             )
                                             if (p.inVoice && p.isMuted) {
@@ -354,6 +368,7 @@ fun TwinVoiceChatPill(
                                                     modifier = Modifier
                                                         .size(20.dp)
                                                         .align(Alignment.BottomEnd)
+                                                        .offset(x = (-4).dp, y = (-4).dp)
                                                 ) {
                                                     Box(contentAlignment = Alignment.Center) {
                                                         Icon(
@@ -378,7 +393,6 @@ fun TwinVoiceChatPill(
                             }
                         }
 
-                        // Controls: Join Now (Black/White high contrast) OR Mute/Speaking/Leave
                         if (!isJoined) {
                             Button(
                                 onClick = onToggleJoinVoice,
@@ -401,7 +415,7 @@ fun TwinVoiceChatPill(
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = if (isIndo) "Join Now" else "Join Now",
+                                    text = "Join Now",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.ExtraBold
                                 )
@@ -529,9 +543,11 @@ fun TwinVoiceChatPill(
 @Composable
 private fun VoiceAvatarCircle(
     participant: TwinParticipant,
-    size: Dp,
+    avatarSize: Dp,
+    outerCanvasSize: Dp,
     showSpeakingRing: Boolean,
-    wavePhase: Float,
+    phaseRad: Float,
+    seedOffset: Float,
     modifier: Modifier = Modifier
 ) {
     val (critterRes, _) = remember(participant.critterId) {
@@ -542,40 +558,68 @@ private fun VoiceAvatarCircle(
             isNight = true
         )
     }
+
     Box(
-        modifier = modifier.size(size),
+        modifier = modifier.size(outerCanvasSize),
         contentAlignment = Alignment.Center
     ) {
         if (showSpeakingRing) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        val s = 1.06f + 0.14f * wavePhase
-                        scaleX = s
-                        scaleY = s
-                        alpha = 1f - 0.35f * wavePhase
-                    }
-                    .border(
-                        width = 2.dp,
-                        brush = Brush.sweepGradient(
-                            listOf(
-                                NoctyPalette.SuccessMint,
-                                Color.White,
-                                NoctyPalette.SuccessMint
-                            )
+            // High-FPS Jetpack Compose Canvas multi-harmonic active speaker waveform rings
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val center = Offset(size.width / 2f, size.height / 2f)
+                val maxR = min(size.width, size.height) * 0.48f
+                val innerBaseR = maxR * 0.80f
+                val p = phaseRad + seedOffset
+
+                // Outer expanding pulse ripple ring
+                val pulseProgress = ((p / (2f * PI.toFloat())) % 1f)
+                val rippleR = innerBaseR + (maxR - innerBaseR) * pulseProgress
+                val rippleAlpha = (1f - pulseProgress) * 0.48f
+                drawCircle(
+                    color = NoctyPalette.SuccessMint.copy(alpha = rippleAlpha),
+                    radius = rippleR,
+                    center = center,
+                    style = Stroke(width = 1.6.dp.toPx())
+                )
+
+                // Harmonic active-speaker organic waveform ring
+                val steps = 48
+                val ringPath = Path()
+                val ringAmp = (maxR - innerBaseR) * 0.46f
+                for (i in 0..steps) {
+                    val theta = (i.toFloat() / steps.toFloat()) * 2f * PI.toFloat()
+                    val harmonic1 = sin(theta * 6f + p * 2.2f)
+                    val harmonic2 = cos(theta * 4f - p * 1.5f)
+                    val r = innerBaseR + ringAmp * (0.55f + 0.30f * harmonic1 + 0.15f * harmonic2)
+                    val x = center.x + cos(theta) * r
+                    val y = center.y + sin(theta) * r
+                    if (i == 0) ringPath.moveTo(x, y) else ringPath.lineTo(x, y)
+                }
+                ringPath.close()
+
+                drawPath(
+                    path = ringPath,
+                    brush = Brush.sweepGradient(
+                        colors = listOf(
+                            NoctyPalette.SuccessMint,
+                            Color.White,
+                            NoctyPalette.CyanPrism,
+                            NoctyPalette.SuccessMint
                         ),
-                        shape = CircleShape
-                    )
-            )
+                        center = center
+                    ),
+                    style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
+                )
+            }
         }
+
         Box(
             modifier = Modifier
-                .fillMaxSize()
+                .size(avatarSize)
                 .clip(CircleShape)
                 .background(Color(0xFF1D202B))
                 .border(
-                    width = if (showSpeakingRing) 1.8.dp else 1.2.dp,
+                    width = if (showSpeakingRing) 1.6.dp else 1.2.dp,
                     color = if (showSpeakingRing) NoctyPalette.SuccessMint else Color(0xFF0E1018),
                     shape = CircleShape
                 ),
@@ -601,32 +645,33 @@ private fun VoiceAvatarCircle(
 }
 
 @Composable
-private fun MonochromeWaveformBars(
+private fun MonochromeCanvasWaveform(
     active: Boolean,
-    phase: Float,
-    barColor: Color
+    phaseRad: Float,
+    barColor: Color,
+    modifier: Modifier = Modifier
 ) {
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.height(14.dp)
-    ) {
-        val heights = if (active) {
-            listOf(
-                (5f + 7f * phase),
-                (12f - 5f * phase),
-                (6f + 6f * phase)
-            )
-        } else {
-            listOf(6f, 11f, 6f)
-        }
-        heights.forEach { h ->
-            Box(
-                modifier = Modifier
-                    .width(2.2.dp)
-                    .height(h.dp)
-                    .clip(CircleShape)
-                    .background(barColor)
+    Canvas(modifier = modifier) {
+        val barCount = 4
+        val gap = size.width * 0.14f
+        val barWidth = (size.width - gap * (barCount - 1)) / barCount
+        for (i in 0 until barCount) {
+            val factor = if (active) {
+                0.35f + 0.65f * ((sin(phaseRad * 1.9f + i * 1.35f) + 1f) * 0.5f)
+            } else {
+                when (i) {
+                    1, 2 -> 0.78f
+                    else -> 0.42f
+                }
+            }
+            val barH = size.height * factor
+            val x = i * (barWidth + gap)
+            val y = (size.height - barH) / 2f
+            drawRoundRect(
+                color = barColor,
+                topLeft = Offset(x, y),
+                size = Size(barWidth, barH),
+                cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
             )
         }
     }

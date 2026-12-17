@@ -130,6 +130,7 @@ import kotlin.math.roundToInt
 
 import com.example.data.model.TwinPublicRoomSummary
 import com.example.ui.components.TwinRoomCoverPreviewModal
+import com.example.ui.components.TwinRoomStatsDashboard
 import com.example.ui.components.TwinVoiceChatPill
 
 @Composable
@@ -1289,6 +1290,16 @@ private fun TwinActiveRoomContent(
                 onCopyLyric = { snippet -> clipboard.setText(AnnotatedString(snippet)) },
                 onSendPulse = onSendPulse
             )
+        }
+
+        if (twinState.isPublic || twinState.topStreamedTracks.isNotEmpty() || twinState.participants.size > 1) {
+            item {
+                TwinRoomStatsDashboard(
+                    twinState = twinState,
+                    isIndonesian = isIndonesian,
+                    onPlayTrack = onPlayTrack
+                )
+            }
         }
 
         if (twinState.pendingRequests.isNotEmpty() && twinState.isHost) {

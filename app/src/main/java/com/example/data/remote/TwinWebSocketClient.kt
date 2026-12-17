@@ -3,12 +3,14 @@ package com.example.data.remote
 import com.example.data.model.Track
 import com.example.data.model.TwinChatMessage
 import com.example.data.model.TwinConnectionStatus
+import com.example.data.model.TwinListenerSample
 import com.example.data.model.TwinParticipant
 import com.example.data.model.TwinPresenceStatus
 import com.example.data.model.TwinPublicRoomSummary
 import com.example.data.model.TwinPulseReaction
 import com.example.data.model.TwinQueueItem
 import com.example.data.model.TwinRoomUiState
+import com.example.data.model.TwinTrackStreamStat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -80,14 +82,19 @@ class TwinWebSocketClient(
                         val cur = _state.value
                         if (cur.roomCode == dto.code) {
                             val track = dto.toTrackOrNull()
-                            _state.update {
-                                it.copy(
+                            _state.update { state ->
+                                val withTrack = if (track != null && track.id != state.syncedTrack?.id) {
+                                    withStreamedTrack(state, track)
+                                } else {
+                                    state
+                                }
+                                withTrack.copy(
                                     connectionStatus = TwinConnectionStatus.CONNECTED,
                                     roomName = dto.roomName,
                                     vibeTag = dto.vibeTag,
                                     genreTag = dto.genreTag,
                                     bio = dto.bio,
-                                    syncedTrack = track ?: it.syncedTrack,
+                                    syncedTrack = track ?: withTrack.syncedTrack,
                                     syncedIsPlaying = dto.isPlaying,
                                     syncedPositionSec = dto.positionSec
                                 )
@@ -106,7 +113,12 @@ class TwinWebSocketClient(
                                 val me = cur.participants.firstOrNull { it.id == myParticipantId }
                                 if (me != null) listOf(me) + signal.members else signal.members
                             }
-                            _state.update { it.copy(participants = resolvedMembers) }
+                            _state.update { state ->
+                                withListenerSample(
+                                    state.copy(participants = resolvedMembers),
+                                    resolvedMembers.size
+                                )
+                            }
                         }
                     }
                     is TwinRealtimeSignal.ChatReceived -> {
@@ -121,9 +133,15 @@ class TwinWebSocketClient(
                     is TwinRealtimeSignal.PlaybackSynced -> {
                         val cur = _state.value
                         if (!cur.isHost) {
-                            _state.update {
-                                it.copy(
-                                    syncedTrack = signal.track ?: it.syncedTrack,
+                            _state.update { state ->
+                                val nextTrack = signal.track
+                                val withTrack = if (nextTrack != null && nextTrack.id != state.syncedTrack?.id) {
+                                    withStreamedTrack(state, nextTrack)
+                                } else {
+                                    state
+                                }
+                                withTrack.copy(
+                                    syncedTrack = nextTrack ?: withTrack.syncedTrack,
                                     syncedIsPlaying = signal.isPlaying,
                                     syncedPositionSec = signal.positionSec
                                 )
@@ -329,18 +347,26 @@ class TwinWebSocketClient(
             val remoteTrack = roomDto?.toTrackOrNull()
 
             _state.update { cur ->
-                cur.copy(
-                    connectionStatus = if (roomDto != null || joinedOk) TwinConnectionStatus.CONNECTED else cur.connectionStatus,
-                    roomName = roomDto?.roomName ?: cur.roomName,
-                    isHost = roomDto?.hostId == myParticipantId,
-                    isPublic = roomDto?.isPublic ?: cur.isPublic,
-                    vibeTag = roomDto?.vibeTag ?: cur.vibeTag,
-                    genreTag = roomDto?.genreTag ?: cur.genreTag,
-                    bio = roomDto?.bio ?: cur.bio,
-                    participants = mergedMembers,
-                    syncedTrack = remoteTrack ?: cur.syncedTrack,
-                    syncedIsPlaying = roomDto?.isPlaying ?: cur.syncedIsPlaying,
-                    syncedPositionSec = roomDto?.positionSec ?: cur.syncedPositionSec
+                val trackApplied = if (remoteTrack != null && remoteTrack.id != cur.syncedTrack?.id) {
+                    withStreamedTrack(cur, remoteTrack)
+                } else {
+                    cur
+                }
+                withListenerSample(
+                    trackApplied.copy(
+                        connectionStatus = if (roomDto != null || joinedOk) TwinConnectionStatus.CONNECTED else trackApplied.connectionStatus,
+                        roomName = roomDto?.roomName ?: trackApplied.roomName,
+                        isHost = roomDto?.hostId == myParticipantId,
+                        isPublic = roomDto?.isPublic ?: trackApplied.isPublic,
+                        vibeTag = roomDto?.vibeTag ?: trackApplied.vibeTag,
+                        genreTag = roomDto?.genreTag ?: trackApplied.genreTag,
+                        bio = roomDto?.bio ?: trackApplied.bio,
+                        participants = mergedMembers,
+                        syncedTrack = remoteTrack ?: trackApplied.syncedTrack,
+                        syncedIsPlaying = roomDto?.isPlaying ?: trackApplied.syncedIsPlaying,
+                        syncedPositionSec = roomDto?.positionSec ?: trackApplied.syncedPositionSec
+                    ),
+                    mergedMembers.size
                 )
             }
             if (remoteTrack != null && roomDto?.hostId != myParticipantId) {
@@ -461,9 +487,15 @@ class TwinWebSocketClient(
         val code = current.roomCode ?: return
         if (!current.isHost && !current.allowAllPlayback) return
 
-        _state.update {
-            it.copy(
-                syncedTrack = track ?: it.syncedTrack,
+        _state.update { state ->
+            val trackChanged = track != null && track.id != state.syncedTrack?.id
+            val withStats = if (trackChanged && track != null) {
+                withStreamedTrack(state, track)
+            } else {
+                state
+            }
+            withStats.copy(
+                syncedTrack = track ?: withStats.syncedTrack,
                 syncedIsPlaying = isPlaying,
                 syncedPositionSec = positionSec
             )
@@ -679,6 +711,11 @@ class TwinWebSocketClient(
             isSystem = true
         )
         _state.update { cur ->
+            val initialStats = if (track != null) {
+                listOf(TwinTrackStreamStat(track = track, playCount = 1, lastPlayedAtMs = System.currentTimeMillis()))
+            } else {
+                emptyList()
+            }
             val next = cur.copy(
                 connectionStatus = TwinConnectionStatus.LOCAL_FALLBACK,
                 roomCode = code,
@@ -696,10 +733,49 @@ class TwinWebSocketClient(
                 syncedTrack = track,
                 syncedIsPlaying = isPlaying,
                 syncedPositionSec = positionSec,
+                peakListenerCount = 1,
+                totalStreamCount = if (track != null) 1 else 0,
+                topStreamedTracks = initialStats,
+                listenerSamples = listOf(TwinListenerSample(count = 1)),
                 errorMessage = null
             )
             next.copy(publicRooms = mergeWithCurrentPublicRoom(cur.publicRooms, next))
         }
+    }
+
+    private fun withStreamedTrack(state: TwinRoomUiState, track: Track): TwinRoomUiState {
+        val now = System.currentTimeMillis()
+        val existing = state.topStreamedTracks.firstOrNull { it.track.id == track.id }
+        val updatedList = if (existing != null) {
+            state.topStreamedTracks.map {
+                if (it.track.id == track.id) it.copy(track = track, playCount = it.playCount + 1, lastPlayedAtMs = now)
+                else it
+            }
+        } else {
+            state.topStreamedTracks + TwinTrackStreamStat(track = track, playCount = 1, lastPlayedAtMs = now)
+        }.sortedWith(
+            compareByDescending<TwinTrackStreamStat> { it.playCount }
+                .thenByDescending { it.lastPlayedAtMs }
+        ).take(5)
+        return state.copy(
+            totalStreamCount = state.totalStreamCount + 1,
+            topStreamedTracks = updatedList
+        )
+    }
+
+    private fun withListenerSample(state: TwinRoomUiState, listenerCount: Int): TwinRoomUiState {
+        val safeCount = listenerCount.coerceAtLeast(1)
+        val peak = maxOf(state.peakListenerCount, safeCount)
+        val last = state.listenerSamples.lastOrNull()
+        val samples = if (last != null && last.count == safeCount && state.listenerSamples.size >= 2) {
+            state.listenerSamples
+        } else {
+            (state.listenerSamples + TwinListenerSample(timestampMs = System.currentTimeMillis(), count = safeCount)).takeLast(14)
+        }
+        return state.copy(
+            peakListenerCount = peak,
+            listenerSamples = samples
+        )
     }
 
     private fun pushFloatingPulse(senderName: String, emoji: String) {

@@ -749,6 +749,17 @@ data class TwinPulseReaction(
     val createdAtMs: Long
 )
 
+data class TwinTrackStreamStat(
+    val track: Track,
+    val playCount: Int = 1,
+    val lastPlayedAtMs: Long = System.currentTimeMillis()
+)
+
+data class TwinListenerSample(
+    val timestampMs: Long = System.currentTimeMillis(),
+    val count: Int = 1
+)
+
 data class TwinPublicRoomSummary(
     val code: String,
     val name: String,
@@ -787,6 +798,10 @@ data class TwinRoomUiState(
     val syncedTrack: Track? = null,
     val syncedIsPlaying: Boolean = false,
     val syncedPositionSec: Double = 0.0,
+    val peakListenerCount: Int = 0,
+    val totalStreamCount: Int = 0,
+    val topStreamedTracks: List<TwinTrackStreamStat> = emptyList(),
+    val listenerSamples: List<TwinListenerSample> = emptyList(),
     val errorMessage: String? = null
 )
 

@@ -2,6 +2,14 @@
 
 Semua pembaruan resmi aplikasi **NOCTY** dicatat di sini. Saat nomor `versionName` di `app/build.gradle.kts` dinaikkan dan di-push ke branch `main`, GitHub Actions akan otomatis merilis APK baru beserta catatan rilis versi terkait.
 
+## [1.5.2] - 2026-12-16
+### Yang Baru
+- **Redesign Tab Sosial & Animasi DM:** Tata letak *Clean Dark Activity Dashboard* yang lebih lega dan modern serta animasi bubble **DM** berbasis *spring* yang lebih halus.
+- **Twin Public Room & Statistik Real-Time:** Ruang publik real-time via Supabase (`twin_rooms` & `twin_members`) lengkap dengan **Sampul Room** (*Orb Social style*) serta dasbor statistik stream lagu terpopuler & grafik puncak pendengar aktif real-time.
+- **Floating Expandable Voice Chat Pill:** Kontrol suara mengambang di dalam Twin Public Room yang dapat diperluas, dilengkapi *animated active speaker waveform rings* ber-FPS tinggi melalui Jetpack Compose `Canvas`.
+- **Bottom Progressive Blur / Fade:** Efek gradasi kabur progresif di area navigasi bawah dan *Mini Player* agar konten scroll menyatu mulus tanpa potongan garis keras.
+- **Peningkatan Material Liquid Glass Dynamic Island:** Penyempurnaan material kaca buram berlapis (*Liquid Glass*) dan kedalaman visual pada **System Dynamic Island Overlay**.
+
 ## [1.5.1] - 2026-12-16
 ### Yang Baru
 - **Modal Progres Unduhan In-App (Dark Liquid Glass):** Dialog modal kaca gelap modern saat mengunduh pembaruan dengan bilah progres halus real-time, format ukuran lokal Indonesia (mis. `8,3 dari 62,4 MB`), dan tombol **Batal** yang langsung menghentikan proses serta membersihkan file sementara.
