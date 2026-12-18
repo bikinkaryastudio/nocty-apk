@@ -80,11 +80,36 @@ internal fun SettingsChangelogSubPage(
     val releases = remember {
         listOf(
             ChangelogReleaseNote(
+                version = "v1.5.6",
+                dateLabel = "Desember 2026",
+                headlineId = "Diagnostik Error Audio, Keamanan Thread Main Looper & Stabilitas OPUS 48 kHz",
+                headlineEn = "Audio Error Diagnostics, Main Looper Thread Safety & OPUS 48 kHz Stability",
+                isLatest = true,
+                entries = listOf(
+                    ChangelogTagType.FEATURE to (
+                        "Penampilan detail log error pemutar audio secara langsung (errorCodeName | Exception: message) di layar Now Playing untuk memudahkan diagnosis cepat" to
+                            "Displayed direct audio playback error diagnostics (errorCodeName | Exception: message) on Now Playing screen"
+                        ),
+                    ChangelogTagType.FIX to (
+                        "Penanganan keamanan thread (Main Thread) pada kontrol pemutar audio ExoPlayer / MediaController untuk mencegah error ERROR_CODE_FAILED_RUNTIME_CHECK" to
+                            "Enforced Main Thread safety across all ExoPlayer and MediaController operations to prevent ERROR_CODE_FAILED_RUNTIME_CHECK"
+                        ),
+                    ChangelogTagType.PERFORMANCE to (
+                        "Bypass sementara TeeAudioProcessor dan efek hardware DSP (Equalizer, BassBoost, PresetReverb, LoudnessEnhancer) saat memutar stream OPUS 48 kHz guna memastikan stabilitas audio" to
+                            "Safely bypassed TeeAudioProcessor and hardware DSP effects during OPUS 48 kHz playback for complete audio stability"
+                        ),
+                    ChangelogTagType.FIX to (
+                        "Penghapusan pembungkus teks statis \"Gagal memutar (\" agar pesan exception asli tidak terpotong di layar" to
+                            "Removed static error prefix wrapper so raw exception messages fit completely on screen"
+                        )
+                )
+            ),
+            ChangelogReleaseNote(
                 version = "v1.5.5",
                 dateLabel = "Desember 2026",
                 headlineId = "Perbaikan Unduhan Updater, Notifikasi Rilis Real-Time 15m & Tombol Pengaturan Rapi",
                 headlineEn = "Updater Download Fix, 15m Real-Time Update Alerts & Clean Settings Buttons",
-                isLatest = true,
+                isLatest = false,
                 entries = listOf(
                     ChangelogTagType.FIX to (
                         "Perbaikan unduhan In-App Updater (dukungan redirect GitHub Releases, pembersihan cache .apk/.part korup otomatis, validasi ukuran terhadap asset.size & magic header ZIP PK\\x03\\x04, serta pesan error detail)" to

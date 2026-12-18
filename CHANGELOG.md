@@ -2,6 +2,15 @@
 
 Semua pembaruan resmi aplikasi **NOCTY** dicatat di sini. Saat nomor `versionName` di `app/build.gradle.kts` dinaikkan dan di-push ke branch `main`, GitHub Actions akan otomatis merilis APK baru beserta catatan rilis versi terkait.
 
+## v1.5.6
+[BARU]
+- Penampilan detail log error pemutar audio secara langsung (`errorCodeName | Exception: message`) di layar Now Playing untuk memudahkan diagnosis cepat.
+
+[DIPERBAIKI]
+- Penanganan keamanan thread (`Main Thread`) pada kontrol pemutar audio `ExoPlayer` / `MediaController` untuk mencegah error `ERROR_CODE_FAILED_RUNTIME_CHECK` (error dari v1.5.3–v1.5.5).
+- Bypass sementara `TeeAudioProcessor` dan efek hardware DSP (`Equalizer`, `BassBoost`, `PresetReverb`, `LoudnessEnhancer`) saat memutar stream `OPUS 48 kHz` guna memastikan stabilitas audio (error dari v1.5.3–v1.5.5).
+- Penghapusan pembungkus teks statis `"Gagal memutar ("` agar pesan exception asli tidak terpotong di layar (muncul sejak v1.5.5).
+
 ## [1.5.5] - 2026-12-17
 ### Yang Baru
 - **Perbaikan Unduhan In-App Updater:** Dukungan redirect GitHub Releases otomatis (`followRedirects`), header `Accept: application/octet-stream`, pembersihan cache `.apk`/`.part` korup otomatis, validasi ukuran aktual terhadap `asset.size` & magic header ZIP `PK\x03\x04`, pemeriksaan `PackageArchiveInfo`, serta pesan error detail bila terjadi kegagalan.
