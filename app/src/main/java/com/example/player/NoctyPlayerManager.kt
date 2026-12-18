@@ -5,6 +5,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.util.LruCache
 import androidx.annotation.OptIn
@@ -583,6 +585,28 @@ class NoctyPlayerManager(
         NoctyOverlayStateBridge.update(cur.currentTrack, false, cur.positionMs, cur.durationMs)
     }
 
+    private fun executeOnMain(action: (MediaController) -> Unit) {
+        val ctrl = mediaController ?: return
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            runCatching { action(ctrl) }
+        } else {
+            Handler(Looper.getMainLooper()).post {
+                runCatching { action(ctrl) }
+            }
+        }
+    }
+
+    private fun executeOnMain(controller: MediaController?, action: (MediaController) -> Unit) {
+        val ctrl = controller ?: return
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            runCatching { action(ctrl) }
+        } else {
+            Handler(Looper.getMainLooper()).post {
+                runCatching { action(ctrl) }
+            }
+        }
+    }
+
     private fun extractPlayerErrorSummary(error: PlaybackException): String {
         return "${error.errorCodeName} | ${error.cause?.javaClass?.simpleName ?: "Unknown"}: ${error.cause?.message ?: "-"}"
     }
@@ -755,16 +779,14 @@ class NoctyPlayerManager(
         rollingWarmJob?.cancel()
         cancelActiveTransition()
         resetDeckPlanning()
-        mediaController?.let { ctrl ->
-            runCatching {
-                ctrl.pause()
-                ctrl.stop()
-                ctrl.clearMediaItems()
-                ctrl.sendCustomCommand(
-                    SessionCommand(NoctyPlaybackService.ACTION_RESET_ACTIVE_DECK, Bundle.EMPTY),
-                    Bundle.EMPTY
-                )
-            }
+        executeOnMain { ctrl ->
+            ctrl.pause()
+            ctrl.stop()
+            ctrl.clearMediaItems()
+            ctrl.sendCustomCommand(
+                SessionCommand(NoctyPlaybackService.ACTION_RESET_ACTIVE_DECK, Bundle.EMPTY),
+                Bundle.EMPTY
+            )
         }
 
         startPositionAfterPrepareMs = startPositionMs.coerceAtLeast(0L)
@@ -928,9 +950,9 @@ class NoctyPlayerManager(
 
             if (requestToken == playbackRequestToken.get() && _state.value.currentTrack?.id == track.id) {
                 Log.e("NoctyAudio", "All recovery tiers failed for '${track.title}': $initialErrorReason")
-                runCatching {
-                    activeCtrl?.pause()
-                    activeCtrl?.stop()
+                executeOnMain(activeCtrl) { ctrl ->
+                    ctrl.pause()
+                    ctrl.stop()
                 }
                 _state.update {
                     it.copy(
@@ -1004,7 +1026,7 @@ class NoctyPlayerManager(
                         activeStreamTier = null,
                         isCurrentTrackCachedOffline = false,
                         relayStatusMessage = null,
-                        playbackError = "Gagal memutar ($reason) — Ketuk Coba Lagi"
+                        playbackError = reason
                     )
                 }
                 return@launch
@@ -1183,13 +1205,15 @@ class NoctyPlayerManager(
             .setMediaMetadata(metadata)
             .build()
 
-        controller.volume = 1.0f
-        applyPlaybackParametersToController(controller)
-        controller.setMediaItem(mediaItem, startPositionMs)
-        controller.prepare()
-        controller.play()
-        NoctyOverlayStateBridge.update(track, true, startPositionMs, track.durationMs)
-        scheduleMirrorStallWatchdog(controller, track, startPositionMs, requestToken)
+        executeOnMain(controller) { ctrl ->
+            ctrl.volume = 1.0f
+            applyPlaybackParametersToController(ctrl)
+            ctrl.setMediaItem(mediaItem, startPositionMs)
+            ctrl.prepare()
+            ctrl.play()
+            NoctyOverlayStateBridge.update(track, true, startPositionMs, track.durationMs)
+            scheduleMirrorStallWatchdog(ctrl, track, startPositionMs, requestToken)
+        }
     }
 
     private fun scheduleMirrorStallWatchdog(
@@ -1245,9 +1269,9 @@ class NoctyPlayerManager(
                 )
             } else {
                 Log.e("NoctyAudio", "Prepare timeout 8s for '${track.title}' — all fallback candidates exhausted")
-                runCatching {
-                    controller.pause()
-                    controller.stop()
+                executeOnMain(controller) { ctrl ->
+                    ctrl.pause()
+                    ctrl.stop()
                 }
                 _state.update {
                     it.copy(
@@ -1277,7 +1301,7 @@ class NoctyPlayerManager(
         when (current.repeatMode) {
             NoctyRepeatMode.ONE -> {
                 seekTo(0L)
-                mediaController?.play()
+                executeOnMain { it.play() }
             }
             NoctyRepeatMode.ALL, NoctyRepeatMode.OFF -> {
                 val queue = current.queue
@@ -1453,29 +1477,31 @@ class NoctyPlayerManager(
             _state.value.currentTrack?.let { playTrack(it, _state.value.queue) }
             return
         }
-        controller.volume = 1.0f
-        if (controller.isPlaying) {
-            controller.pause()
-        } else {
-            val active = _state.value.currentTrack
-            if (controller.playbackState == Player.STATE_IDLE && active != null) {
-                playTrack(active, _state.value.queue, _state.value.positionMs)
-                return
+        executeOnMain { ctrl ->
+            ctrl.volume = 1.0f
+            if (ctrl.isPlaying) {
+                ctrl.pause()
+            } else {
+                val active = _state.value.currentTrack
+                if (ctrl.playbackState == Player.STATE_IDLE && active != null) {
+                    playTrack(active, _state.value.queue, _state.value.positionMs)
+                } else {
+                    ctrl.play()
+                }
             }
-            controller.play()
         }
     }
 
     fun pauseOnly() {
         cancelActiveTransition()
-        mediaController?.pause()
+        executeOnMain { it.pause() }
     }
 
     fun seekTo(positionMs: Long) {
         cancelActiveTransition()
         resetDeckPlanning()
         val clamped = positionMs.coerceAtLeast(0L)
-        mediaController?.seekTo(clamped)
+        executeOnMain { it.seekTo(clamped) }
         _state.update { it.copy(positionMs = clamped, isMixing = false, mixingNextTrack = null) }
         val cur = _state.value
         onPlaybackChangedCallback?.invoke(cur.currentTrack, cur.isPlaying, clamped)
@@ -1648,8 +1674,10 @@ class NoctyPlayerManager(
                 }
             }
             if (isActive && remaining <= 0) {
-                mediaController?.pause()
-                mediaController?.volume = 1.0f
+                executeOnMain { ctrl ->
+                    ctrl.pause()
+                    ctrl.volume = 1.0f
+                }
                 _state.update { it.copy(sleepTimerRemainingSec = null, sleepTimerEndOfTrack = false) }
             }
         }

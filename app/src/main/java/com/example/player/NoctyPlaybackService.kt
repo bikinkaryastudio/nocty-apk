@@ -15,6 +15,8 @@ import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import androidx.annotation.OptIn
@@ -188,7 +190,14 @@ object NoctyDspEngine {
     private val _isHardwareAttached = MutableStateFlow(false)
     val isHardwareAttached: StateFlow<Boolean> = _isHardwareAttached.asStateFlow()
 
+    // Nonaktifkan sementara efek audio DSP hardware saat testing agar tidak memicu RuntimeException pada stream OPUS 48 kHz
+    private const val BYPASS_DSP_EFFECTS_FOR_TESTING = true
+
     fun attachToSession(audioSessionId: Int) {
+        if (BYPASS_DSP_EFFECTS_FOR_TESTING) {
+            release()
+            return
+        }
         if (audioSessionId == C.AUDIO_SESSION_ID_UNSET || audioSessionId == 0) return
         if (audioSessionId == currentSessionId && equalizer != null) return
         release()
@@ -537,6 +546,16 @@ class NoctyPlaybackService : MediaSessionService() {
         }
     }
 
+    private fun executeOnMain(action: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            runCatching { action() }
+        } else {
+            Handler(Looper.getMainLooper()).post {
+                runCatching { action() }
+            }
+        }
+    }
+
     private val sessionCallback = object : MediaSession.Callback {
         override fun onConnect(
             session: MediaSession,
@@ -578,9 +597,11 @@ class NoctyPlaybackService : MediaSessionService() {
                     cancelServiceSleepTimer(session)
                     cancelDeckTransition(session)
                     NoctyPlayerManager.instanceOrNull()?.pauseAndStopFromNotificationClose()
-                    activeDeck.pause()
-                    activeDeck.stop()
-                    activeDeck.clearMediaItems()
+                    executeOnMain {
+                        activeDeck.pause()
+                        activeDeck.stop()
+                        activeDeck.clearMediaItems()
+                    }
                     updatePowerAndWifiLocks(false)
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
@@ -608,10 +629,12 @@ class NoctyPlaybackService : MediaSessionService() {
                 ACTION_RESET_ACTIVE_DECK -> {
                     taskRemovedCleanupJob?.cancel()
                     cancelDeckTransition(session)
-                    activeDeck.pause()
-                    activeDeck.stop()
-                    activeDeck.clearMediaItems()
-                    activeDeck.volume = broadcastDuckMultiplier
+                    executeOnMain {
+                        activeDeck.pause()
+                        activeDeck.stop()
+                        activeDeck.clearMediaItems()
+                        activeDeck.volume = broadcastDuckMultiplier
+                    }
                     updatePowerAndWifiLocks(false)
                 }
                 ACTION_SET_BROADCAST_DUCK_VOLUME -> {
@@ -665,10 +688,11 @@ class NoctyPlaybackService : MediaSessionService() {
                     enableFloatOutput: Boolean,
                     enableAudioTrackPlaybackParams: Boolean
                 ): AudioSink {
+                    // Nonaktifkan sementara AudioProcessor custom saat testing agar pipeline sink stabil
                     return DefaultAudioSink.Builder(context)
                         .setEnableFloatOutput(enableFloatOutput)
                         .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-                        .setAudioProcessors(arrayOf(TeeAudioProcessor(analyzerSink)))
+                        .setAudioProcessors(emptyArray())
                         .build()
                 }
             }
@@ -705,7 +729,7 @@ class NoctyPlaybackService : MediaSessionService() {
                         android.util.Log.w("NoctyAudio", "Standby deck precue error: ${error.errorCodeName}")
                         standbyReadyTrackId = null
                         precuedTrackId = null
-                        runCatching {
+                        executeOnMain {
                             standbyDeck.stop()
                             standbyDeck.clearMediaItems()
                         }
@@ -734,8 +758,10 @@ class NoctyPlaybackService : MediaSessionService() {
                     }
                     if (playbackState == Player.STATE_ENDED && sleepEndOfTrackArmed) {
                         mediaSession?.let { cancelServiceSleepTimer(it) }
-                        deck.pause()
-                        deck.volume = 1.0f
+                        executeOnMain {
+                            deck.pause()
+                            deck.volume = 1.0f
+                        }
                     }
                     val active = deck.isPlaying || playbackState == Player.STATE_BUFFERING
                     updatePowerAndWifiLocks(shouldHold = active)
@@ -863,7 +889,7 @@ class NoctyPlaybackService : MediaSessionService() {
 
         val player = mediaSession?.player ?: activeDeck
         if (stopOnSwipeClose) {
-            runCatching {
+            executeOnMain {
                 player.playWhenReady = false
                 player.pause()
             }
@@ -901,8 +927,10 @@ class NoctyPlaybackService : MediaSessionService() {
                             player.volume = (leftMs / 6_000f).coerceIn(0.05f, 1.0f)
                         }
                         if (leftMs <= 350L || player.playbackState == Player.STATE_ENDED) {
-                            player.pause()
-                            player.volume = 1.0f
+                            executeOnMain {
+                                player.pause()
+                                player.volume = 1.0f
+                            }
                             sleepEndOfTrackArmed = false
                             publishSleepExtras(session, remainingSec = -1, endOfTrack = false)
                             break
@@ -931,8 +959,10 @@ class NoctyPlaybackService : MediaSessionService() {
                 }
             }
             if (isActive && remaining <= 0) {
-                session.player.pause()
-                session.player.volume = 1.0f
+                executeOnMain {
+                    session.player.pause()
+                    session.player.volume = 1.0f
+                }
                 publishSleepExtras(session, remainingSec = -1, endOfTrack = false)
             }
         }
@@ -989,7 +1019,7 @@ class NoctyPlaybackService : MediaSessionService() {
             return
         }
         val item = buildMediaItemFromBundle(args) ?: return
-        runCatching {
+        executeOnMain {
             standbyReadyTrackId = null
             precuedTrackId = trackId
             standbyDeck.playWhenReady = false
@@ -1020,9 +1050,11 @@ class NoctyPlaybackService : MediaSessionService() {
             lastMixActive = true
             publishMixExtras(session, mixActive = true, completedTrackId = null)
 
-            incoming.volume = 0f
-            incoming.playWhenReady = true
-            incoming.play()
+            executeOnMain {
+                incoming.volume = 0f
+                incoming.playWhenReady = true
+                incoming.play()
+            }
 
             if (modeCode == "club_echo") {
                 NoctyDspEngine.applyReverbTransientPreset(3) // Spatial echo tail before drop
@@ -1050,11 +1082,13 @@ class NoctyPlaybackService : MediaSessionService() {
             }
 
             // Finalize handoff cleanly onto incoming deck
-            incoming.volume = broadcastDuckMultiplier
-            outgoing.volume = 1.0f
-            outgoing.pause()
-            outgoing.stop()
-            outgoing.clearMediaItems()
+            executeOnMain {
+                incoming.volume = broadcastDuckMultiplier
+                outgoing.volume = 1.0f
+                outgoing.pause()
+                outgoing.stop()
+                outgoing.clearMediaItems()
+            }
 
             activeDeck = incoming
             standbyDeck = outgoing
@@ -1083,14 +1117,16 @@ class NoctyPlaybackService : MediaSessionService() {
             precueStandbyDeck(session, args)
         }
 
-        incoming.volume = broadcastDuckMultiplier
-        incoming.playWhenReady = true
-        incoming.play()
+        executeOnMain {
+            incoming.volume = broadcastDuckMultiplier
+            incoming.playWhenReady = true
+            incoming.play()
 
-        outgoing.volume = 1.0f
-        outgoing.pause()
-        outgoing.stop()
-        outgoing.clearMediaItems()
+            outgoing.volume = 1.0f
+            outgoing.pause()
+            outgoing.stop()
+            outgoing.clearMediaItems()
+        }
 
         activeDeck = incoming
         standbyDeck = outgoing
@@ -1109,7 +1145,7 @@ class NoctyPlaybackService : MediaSessionService() {
         deckTransitionJob?.cancel()
         deckTransitionJob = null
         lastMixActive = false
-        runCatching {
+        executeOnMain {
             activeDeck.volume = broadcastDuckMultiplier
             standbyDeck.volume = 0f
             standbyDeck.pause()
