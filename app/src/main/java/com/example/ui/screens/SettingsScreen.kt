@@ -92,6 +92,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.BuildConfig
+import com.example.data.local.DownloadEntity
 import com.example.data.local.LocalAudioScanner
 import com.example.data.model.AudioQuality
 import com.example.data.model.ConnectedMusicService
@@ -117,6 +118,7 @@ import com.example.ui.components.IosInsetGroupedToggleRow
 import com.example.ui.components.IosSectionHeader
 import com.example.ui.components.LiquidGlassSurface
 import com.example.ui.components.LocalBackgroundHazeState
+import com.example.ui.components.NoctyRadioSettingsCard
 import com.example.ui.components.NoctyWaveLogo
 import com.example.ui.theme.NoctyPalette
 import com.example.ui.theme.NoctyTheme
@@ -158,11 +160,17 @@ fun SettingsScreen(
     onScanLocalAudio: () -> Unit = {},
     onImportLocalAudio: (List<Uri>) -> Unit,
     onSelectAppIcon: (String) -> Unit = {},
+    downloadsState: Map<String, DownloadEntity> = emptyMap(),
+    onPlayOfflineTrack: (Track) -> Unit = {},
+    onToggleDownloadPinned: (String) -> Unit = {},
+    onDeleteDownload: (String) -> Unit = {},
     onClearCache: () -> Unit,
     onSignOut: () -> Unit,
     onClose: () -> Unit,
     initialCategory: SettingsCategory? = null,
     categoryNavTick: Int = 0,
+    isTestingRadioVoice: Boolean = false,
+    onTestRadioDjVoice: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var activeCategory by remember { mutableStateOf(initialCategory) }
@@ -286,6 +294,8 @@ fun SettingsScreen(
                             onOpenDsp = onOpenDsp,
                             onScanLocalAudio = onScanLocalAudio,
                             onUpdateSettings = onUpdateSettings,
+                            isTestingRadioVoice = isTestingRadioVoice,
+                            onTestRadioDjVoice = onTestRadioDjVoice,
                             onRefreshPermissions = { permRefreshTick++ }
                         )
 
@@ -314,7 +324,9 @@ fun SettingsScreen(
                             settings = settings,
                             onOpenDsp = onOpenDsp,
                             onOpenStudio = onOpenStudio,
-                            onUpdateSettings = onUpdateSettings
+                            onUpdateSettings = onUpdateSettings,
+                            isTestingRadioVoice = isTestingRadioVoice,
+                            onTestRadioDjVoice = onTestRadioDjVoice
                         )
 
                         SettingsCategory.QUALITY.name -> QualitySubPage(
@@ -356,10 +368,16 @@ fun SettingsScreen(
                         SettingsCategory.OPEN_SOURCE_LICENSES.name -> OpenSourceLicensesSubPage()
 
                         else -> StorageAndUpdatesSubPage(
+                            settings = settings,
+                            downloadsState = downloadsState,
                             cacheSizeMb = cacheSizeMb,
                             deviceIslandInfo = deviceIslandInfo,
                             appUpdateChecking = appUpdateChecking,
                             appUpdateInfo = appUpdateInfo,
+                            onUpdateSettings = onUpdateSettings,
+                            onPlayOfflineTrack = onPlayOfflineTrack,
+                            onToggleDownloadPinned = onToggleDownloadPinned,
+                            onDeleteDownload = onDeleteDownload,
                             onScanLocalAudio = onScanLocalAudio,
                             onImportLocalAudio = onImportLocalAudio,
                             onClearCache = onClearCache,
@@ -387,6 +405,8 @@ private fun SettingsIosInsetHomeList(
     onOpenDsp: () -> Unit,
     onScanLocalAudio: () -> Unit,
     onUpdateSettings: ((NoctySettingsState) -> NoctySettingsState) -> Unit,
+    isTestingRadioVoice: Boolean = false,
+    onTestRadioDjVoice: (() -> Unit)? = null,
     onRefreshPermissions: () -> Unit
 ) {
     val strings = LocalNoctyStrings.current
@@ -573,6 +593,24 @@ private fun SettingsIosInsetHomeList(
                     testTag = "settings_row_swipe_close_behavior"
                 )
             }
+        }
+
+        // 2b. NOCTY Radio (Clean iOS Inset Grouped)
+        item {
+            IosSectionHeader("NOCTY Radio")
+            NoctyRadioSettingsCard(
+                enabled = settings.aiRadioDjEnabled,
+                voiceStyle = settings.aiRadioDjVoiceStyle,
+                isIndonesian = isIndo,
+                onToggleEnabled = { checked ->
+                    onUpdateSettings { it.copy(aiRadioDjEnabled = checked) }
+                },
+                onSelectVoiceStyle = { style ->
+                    onUpdateSettings { it.copy(aiRadioDjVoiceStyle = style) }
+                },
+                onTestVoice = onTestRadioDjVoice,
+                isTestingVoice = isTestingRadioVoice
+            )
         }
 
         // 3. Tampilan & Personalisasi

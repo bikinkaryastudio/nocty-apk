@@ -190,8 +190,7 @@ object NoctyDspEngine {
     private val _isHardwareAttached = MutableStateFlow(false)
     val isHardwareAttached: StateFlow<Boolean> = _isHardwareAttached.asStateFlow()
 
-    // Nonaktifkan sementara efek audio DSP hardware saat testing agar tidak memicu RuntimeException pada stream OPUS 48 kHz
-    private const val BYPASS_DSP_EFFECTS_FOR_TESTING = true
+    private const val BYPASS_DSP_EFFECTS_FOR_TESTING = false
 
     fun attachToSession(audioSessionId: Int) {
         if (BYPASS_DSP_EFFECTS_FOR_TESTING) {
@@ -199,36 +198,88 @@ object NoctyDspEngine {
             return
         }
         if (audioSessionId == C.AUDIO_SESSION_ID_UNSET || audioSessionId == 0) return
-        if (audioSessionId == currentSessionId && equalizer != null) return
+        if (audioSessionId == currentSessionId) return
         release()
         currentSessionId = audioSessionId
-        runCatching {
-            val eq = Equalizer(0, audioSessionId).apply { enabled = true }
-            equalizer = eq
+
+        var createdEq: Equalizer? = null
+        try {
+            createdEq = Equalizer(0, audioSessionId).apply {
+                enabled = true
+            }
+            equalizer = createdEq
             _isHardwareAttached.value = true
             applyBandsDb(pendingBandsDb)
-        }.onFailure {
+        } catch (_: Throwable) {
+            try {
+                createdEq?.enabled = false
+            } catch (_: Throwable) {
+            }
+            try {
+                createdEq?.release()
+            } catch (_: Throwable) {
+            }
+            equalizer = null
             _isHardwareAttached.value = false
         }
-        runCatching {
-            bassBoost = BassBoost(0, audioSessionId).apply {
+
+        var createdBass: BassBoost? = null
+        try {
+            createdBass = BassBoost(0, audioSessionId).apply {
                 enabled = pendingBassStrength > 0
                 if (strengthSupported) {
                     setStrength(pendingBassStrength.coerceIn(0, 1000).toShort())
                 }
             }
+            bassBoost = createdBass
+        } catch (_: Throwable) {
+            try {
+                createdBass?.enabled = false
+            } catch (_: Throwable) {
+            }
+            try {
+                createdBass?.release()
+            } catch (_: Throwable) {
+            }
+            bassBoost = null
         }
-        runCatching {
-            presetReverb = PresetReverb(0, audioSessionId).apply {
+
+        var createdReverb: PresetReverb? = null
+        try {
+            createdReverb = PresetReverb(0, audioSessionId).apply {
                 preset = pendingReverbPreset.toShort()
                 enabled = pendingReverbPreset > 0
             }
+            presetReverb = createdReverb
+        } catch (_: Throwable) {
+            try {
+                createdReverb?.enabled = false
+            } catch (_: Throwable) {
+            }
+            try {
+                createdReverb?.release()
+            } catch (_: Throwable) {
+            }
+            presetReverb = null
         }
-        runCatching {
-            loudnessEnhancer = LoudnessEnhancer(audioSessionId).apply {
+
+        var createdLoudness: LoudnessEnhancer? = null
+        try {
+            createdLoudness = LoudnessEnhancer(audioSessionId).apply {
                 setTargetGain(pendingLoudnessGainMb.coerceIn(0, 1500))
                 enabled = pendingLoudnessGainMb > 0
             }
+            loudnessEnhancer = createdLoudness
+        } catch (_: Throwable) {
+            try {
+                createdLoudness?.enabled = false
+            } catch (_: Throwable) {
+            }
+            try {
+                createdLoudness?.release()
+            } catch (_: Throwable) {
+            }
+            loudnessEnhancer = null
         }
     }
 
@@ -239,7 +290,7 @@ object NoctyDspEngine {
     fun applyBandsDb(bandsDb: List<Float>) {
         pendingBandsDb = bandsDb
         val eq = equalizer ?: return
-        runCatching {
+        try {
             val numBands = eq.numberOfBands.toInt().coerceAtMost(bandsDb.size)
             val range = eq.bandLevelRange
             val minMb = range[0].toInt()
@@ -248,12 +299,25 @@ object NoctyDspEngine {
                 val targetMb = (bandsDb[i] * 100f).toInt().coerceIn(minMb, maxMb)
                 eq.setBandLevel(i.toShort(), targetMb.toShort())
             }
+        } catch (_: Throwable) {
+            try {
+                eq.enabled = false
+            } catch (_: Throwable) {
+            }
+            try {
+                eq.release()
+            } catch (_: Throwable) {
+            }
+            if (equalizer === eq) {
+                equalizer = null
+            }
+            _isHardwareAttached.value = false
         }
     }
 
     fun applyBandsTransientDb(bandsDb: List<Float>) {
         val eq = equalizer ?: return
-        runCatching {
+        try {
             val numBands = eq.numberOfBands.toInt().coerceAtMost(bandsDb.size)
             val range = eq.bandLevelRange
             val minMb = range[0].toInt()
@@ -262,16 +326,41 @@ object NoctyDspEngine {
                 val targetMb = (bandsDb[i] * 100f).toInt().coerceIn(minMb, maxMb)
                 eq.setBandLevel(i.toShort(), targetMb.toShort())
             }
+        } catch (_: Throwable) {
+            try {
+                eq.enabled = false
+            } catch (_: Throwable) {
+            }
+            try {
+                eq.release()
+            } catch (_: Throwable) {
+            }
+            if (equalizer === eq) {
+                equalizer = null
+            }
+            _isHardwareAttached.value = false
         }
     }
 
     fun applyBassBoost(strength: Int) {
         pendingBassStrength = strength.coerceIn(0, 1000)
         val bb = bassBoost ?: return
-        runCatching {
+        try {
             bb.enabled = pendingBassStrength > 0
             if (bb.strengthSupported) {
                 bb.setStrength(pendingBassStrength.toShort())
+            }
+        } catch (_: Throwable) {
+            try {
+                bb.enabled = false
+            } catch (_: Throwable) {
+            }
+            try {
+                bb.release()
+            } catch (_: Throwable) {
+            }
+            if (bassBoost === bb) {
+                bassBoost = null
             }
         }
     }
@@ -279,35 +368,99 @@ object NoctyDspEngine {
     fun applyReverbPreset(preset: Int) {
         pendingReverbPreset = preset.coerceIn(0, 6)
         val pr = presetReverb ?: return
-        runCatching {
+        try {
             pr.preset = pendingReverbPreset.toShort()
             pr.enabled = pendingReverbPreset > 0
+        } catch (_: Throwable) {
+            try {
+                pr.enabled = false
+            } catch (_: Throwable) {
+            }
+            try {
+                pr.release()
+            } catch (_: Throwable) {
+            }
+            if (presetReverb === pr) {
+                presetReverb = null
+            }
         }
     }
 
     fun applyReverbTransientPreset(preset: Int) {
         val pr = presetReverb ?: return
-        runCatching {
+        try {
             val safe = preset.coerceIn(0, 6)
             pr.preset = safe.toShort()
             pr.enabled = safe > 0
+        } catch (_: Throwable) {
+            try {
+                pr.enabled = false
+            } catch (_: Throwable) {
+            }
+            try {
+                pr.release()
+            } catch (_: Throwable) {
+            }
+            if (presetReverb === pr) {
+                presetReverb = null
+            }
         }
     }
 
     fun applyLoudnessEnhancer(gainMb: Int) {
         pendingLoudnessGainMb = gainMb.coerceIn(0, 1500)
         val le = loudnessEnhancer ?: return
-        runCatching {
+        try {
             le.setTargetGain(pendingLoudnessGainMb)
             le.enabled = pendingLoudnessGainMb > 0
+        } catch (_: Throwable) {
+            try {
+                le.enabled = false
+            } catch (_: Throwable) {
+            }
+            try {
+                le.release()
+            } catch (_: Throwable) {
+            }
+            if (loudnessEnhancer === le) {
+                loudnessEnhancer = null
+            }
         }
     }
 
     fun release() {
-        runCatching { equalizer?.release() }
-        runCatching { bassBoost?.release() }
-        runCatching { presetReverb?.release() }
-        runCatching { loudnessEnhancer?.release() }
+        try {
+            equalizer?.enabled = false
+        } catch (_: Throwable) {
+        }
+        try {
+            equalizer?.release()
+        } catch (_: Throwable) {
+        }
+        try {
+            bassBoost?.enabled = false
+        } catch (_: Throwable) {
+        }
+        try {
+            bassBoost?.release()
+        } catch (_: Throwable) {
+        }
+        try {
+            presetReverb?.enabled = false
+        } catch (_: Throwable) {
+        }
+        try {
+            presetReverb?.release()
+        } catch (_: Throwable) {
+        }
+        try {
+            loudnessEnhancer?.enabled = false
+        } catch (_: Throwable) {
+        }
+        try {
+            loudnessEnhancer?.release()
+        } catch (_: Throwable) {
+        }
         equalizer = null
         bassBoost = null
         presetReverb = null
@@ -638,7 +791,7 @@ class NoctyPlaybackService : MediaSessionService() {
                     updatePowerAndWifiLocks(false)
                 }
                 ACTION_SET_BROADCAST_DUCK_VOLUME -> {
-                    broadcastDuckMultiplier = args.getFloat(EXTRA_DUCK_VOLUME, 1.0f).coerceIn(0.10f, 1.0f)
+                    broadcastDuckMultiplier = args.getFloat(EXTRA_DUCK_VOLUME, 1.0f).coerceIn(0.08f, 1.0f)
                     if (deckTransitionJob?.isActive != true && sleepTimerJob?.isActive != true) {
                         activeDeck.volume = broadcastDuckMultiplier
                     }
@@ -729,6 +882,9 @@ class NoctyPlaybackService : MediaSessionService() {
                         android.util.Log.w("NoctyAudio", "Standby deck precue error: ${error.errorCodeName}")
                         standbyReadyTrackId = null
                         precuedTrackId = null
+                        mediaSession?.let { s ->
+                            publishMixExtras(s, mixActive = lastMixActive, completedTrackId = null)
+                        }
                         executeOnMain {
                             standbyDeck.stop()
                             standbyDeck.clearMediaItems()
@@ -987,6 +1143,9 @@ class NoctyPlaybackService : MediaSessionService() {
             putInt(EXTRA_SLEEP_REMAINING_SEC, remainingSec)
             putBoolean(EXTRA_SLEEP_END_OF_TRACK, endOfTrack)
             putBoolean(EXTRA_MIX_ACTIVE, lastMixActive)
+            if (!standbyReadyTrackId.isNullOrBlank()) {
+                putString(EXTRA_STANDBY_READY_TRACK_ID, standbyReadyTrackId)
+            }
         }
         session.setSessionExtras(extras)
     }
@@ -1037,8 +1196,14 @@ class NoctyPlaybackService : MediaSessionService() {
         val nextTrackId = args.getString(EXTRA_NEXT_TRACK_ID)?.takeIf { it.isNotBlank() } ?: return
         val modeCode = args.getString(EXTRA_TRANSITION_MODE) ?: "automix"
         val durationMs = args.getLong(EXTRA_TRANSITION_DURATION_MS, 8_000L).coerceIn(350L, 12_000L)
-        if (precuedTrackId != nextTrackId) {
-            precueStandbyDeck(session, args)
+        if (precuedTrackId != nextTrackId ||
+            standbyDeck.playbackState != Player.STATE_READY ||
+            standbyReadyTrackId != nextTrackId
+        ) {
+            android.util.Log.w("NoctyAudio", "Skipping deck transition for $nextTrackId because standbyDeck is not STATE_READY")
+            lastMixActive = false
+            publishMixExtras(session, mixActive = false, completedTrackId = null)
+            return
         }
         deckTransitionJob?.cancel()
         deckTransitionJob = serviceScope.launch(Dispatchers.Main) {

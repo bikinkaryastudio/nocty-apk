@@ -92,6 +92,7 @@ import com.example.i18n.LocalNoctyStrings
 import com.example.i18n.stringsFor
 import com.example.system.ApkInstallStatus
 import com.example.system.InAppApkInstaller
+import com.example.system.NoctyPermissionStatus
 import com.example.system.PermissionCheckerHelper
 import com.example.ui.components.AtmosphericMeshGlow
 import com.example.ui.components.BottomProgressiveBlurOverlay
@@ -125,6 +126,7 @@ import com.example.ui.screens.NoctyDmScreen
 import com.example.ui.screens.NoctyNotificationCenterSheet
 import com.example.ui.screens.NoctyRecapScreen
 import com.example.ui.screens.NoctySocialScreen
+import com.example.ui.screens.NoctyStreakSheet
 import com.example.ui.screens.NoctyStudioScreen
 import com.example.ui.screens.NowPlayingSheet
 import com.example.ui.screens.ProfileScreen
@@ -145,7 +147,9 @@ import com.example.ui.theme.NoctyTheme
 import com.example.ui.viewmodel.NoctyViewModel
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
 
@@ -255,14 +259,20 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
     val downloadsState by viewModel.downloadsState.collectAsStateWithLifecycle()
     val playHistoryEvents by viewModel.playHistoryEvents.collectAsStateWithLifecycle()
     val critterState by viewModel.critterState.collectAsStateWithLifecycle()
+    val streakState by viewModel.streakState.collectAsStateWithLifecycle()
+    val coupleStreakState by viewModel.coupleStreakState.collectAsStateWithLifecycle()
     val capsuleOutcome by viewModel.capsuleOutcome.collectAsStateWithLifecycle()
     val spotifyConnection by viewModel.spotifyConnection.collectAsStateWithLifecycle()
     val ytMusicConnection by viewModel.ytMusicConnection.collectAsStateWithLifecycle()
     val playlistImportProgress by viewModel.playlistImportProgress.collectAsStateWithLifecycle()
     val resyncingPlaylistId by viewModel.resyncingPlaylistId.collectAsStateWithLifecycle()
+    val isSyncingPlaylists by viewModel.isSyncingPlaylists.collectAsStateWithLifecycle()
+    val pendingPlaylistSyncCount by viewModel.pendingPlaylistSyncCount.collectAsStateWithLifecycle()
     val dmThreads by viewModel.dmThreads.collectAsStateWithLifecycle()
     val dmUnreadCount = remember(dmThreads) { dmThreads.sumOf { it.unreadCount } }
     val socialUsers by viewModel.socialUsers.collectAsStateWithLifecycle()
+    val remoteSocialSearchResults by viewModel.remoteSocialSearchResults.collectAsStateWithLifecycle()
+    val socialSearchLoading by viewModel.socialSearchLoading.collectAsStateWithLifecycle()
     val socialFeed by viewModel.socialFeed.collectAsStateWithLifecycle()
     val myListeningNote by viewModel.myListeningNote.collectAsStateWithLifecycle()
     val inAppNotifications by viewModel.inAppNotifications.collectAsStateWithLifecycle()
@@ -271,6 +281,7 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
     val pendingSocialProfileHandle by viewModel.pendingSocialProfileHandle.collectAsStateWithLifecycle()
     val socialUnreadCount = remember(inAppNotifications) { inAppNotifications.count { !it.isRead } }
     val shazamHistory by viewModel.shazamHistory.collectAsStateWithLifecycle()
+    val isTwinRoomMinimized by viewModel.isTwinRoomMinimized.collectAsStateWithLifecycle()
     val moodContextState by viewModel.moodContextState.collectAsStateWithLifecycle()
     val radioDjBroadcastState by viewModel.radioDjBroadcastState.collectAsStateWithLifecycle()
 
@@ -294,6 +305,7 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
     var exploreAutoFocusTick by remember { mutableIntStateOf(0) }
     var activeRoastDetailSheet by remember { mutableStateOf<DynamicIslandRoastReaction?>(null) }
     var showMoodPickerSheet by remember { mutableStateOf(false) }
+    var showStreakSheet by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val pendingShortcutRoute by viewModel.pendingShortcutRoute.collectAsStateWithLifecycle()
@@ -376,8 +388,20 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
     val isIndo = settings.language == NoctyLanguage.INDONESIAN
     val lifecycleOwner = LocalLifecycleOwner.current
     var permRefreshTick by remember { mutableIntStateOf(0) }
-    val permStatus = remember(permRefreshTick, context) {
-        PermissionCheckerHelper.checkAll(context)
+    var permStatus by remember {
+        mutableStateOf(
+            NoctyPermissionStatus(
+                notificationGranted = true,
+                batteryUnrestricted = true,
+                audioScanGranted = false,
+                recordAudioGranted = false
+            )
+        )
+    }
+    LaunchedEffect(permRefreshTick, context) {
+        permStatus = withContext(Dispatchers.IO) {
+            PermissionCheckerHelper.checkAll(context)
+        }
     }
     var sessionPromptDismissed by rememberSaveable { mutableStateOf(false) }
 
@@ -769,7 +793,9 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                                                 bitmap = bmp
                                             )
                                         }
-                                    }
+                                    },
+                                    streakState = streakState,
+                                    onOpenStreak = { showStreakSheet = true }
                                 )
 
                                 NoctyTab.EXPLORE -> ExploreScreen(
@@ -840,7 +866,18 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                                     onImportNoctyBackupJson = { rawJson -> viewModel.importNoctyBackupJson(rawJson) },
                                     resyncingPlaylistId = resyncingPlaylistId,
                                     onResyncPlaylist = viewModel::resyncUserPlaylist,
-                                    onToggleKeepSynced = viewModel::togglePlaylistKeepSynced
+                                    onToggleKeepSynced = viewModel::togglePlaylistKeepSynced,
+                                    isRefreshingPlaylists = isSyncingPlaylists,
+                                    pendingPlaylistSyncCount = pendingPlaylistSyncCount,
+                                    isCloudAccountLoggedIn = !currentAuth.profile.isGuest,
+                                    onPullToRefresh = { viewModel.refreshLibraryPlaylists(manualPull = true) },
+                                    onSyncPlaylistsNow = { viewModel.refreshLibraryPlaylists(manualPull = true) },
+                                    onRenamePlaylist = viewModel::renamePlaylist,
+                                    onDeletePlaylist = viewModel::deletePlaylist,
+                                    onRemoveTrackFromPlaylist = viewModel::removeTrackFromPlaylist,
+                                    downloadsState = downloadsState,
+                                    onToggleDownloadPinned = viewModel::toggleOfflineTrackPinned,
+                                    onDeleteDownload = viewModel::deleteOfflineTrack
                                 )
 
                                 NoctyTab.TWIN -> NoctySocialScreen(
@@ -853,6 +890,8 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                                     fallbackTracks = (picksForYou + indonesiaHits + globalTop50).distinctBy { it.id },
                                     myListeningNote = myListeningNote,
                                     socialUsers = socialUsers,
+                                    remoteSearchResults = remoteSocialSearchResults,
+                                    isSearchingUsers = socialSearchLoading,
                                     radarMatches = radarMatches,
                                     socialFeed = socialFeed,
                                     mutualBlends = mutualBlendPreviews,
@@ -861,6 +900,7 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                                     unreadNotificationsCount = dmUnreadCount + socialUnreadCount,
                                     pendingProfileHandle = pendingSocialProfileHandle,
                                     onConsumePendingProfileHandle = viewModel::consumePendingSocialProfileHandle,
+                                    onSearchSocialUsers = viewModel::searchSocialUsers,
                                     onUpdateListeningNote = viewModel::updateMyListeningNote,
                                     onToggleFollowUser = viewModel::toggleFollowSocialUser,
                                     onReactToNote = viewModel::reactToSocialNote,
@@ -896,7 +936,10 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                                     onToggleSnitchMode = viewModel::toggleSnitchMode,
                                     onToggleTwinVoiceJoin = viewModel::toggleTwinVoiceJoin,
                                     onToggleTwinVoiceMute = viewModel::toggleTwinVoiceMute,
-                                    onSetTwinVoiceSpeaking = viewModel::setTwinVoiceSpeaking
+                                    onSetTwinVoiceSpeaking = viewModel::setTwinVoiceSpeaking,
+                                    isTwinRoomMinimized = isTwinRoomMinimized,
+                                    onMinimizeTwinRoom = viewModel::minimizeTwinRoom,
+                                    onExpandTwinRoom = viewModel::expandTwinRoom
                                 )
 
                                 NoctyTab.PROFILE -> ProfileScreen(
@@ -963,7 +1006,8 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                                     onSaveLyricWhisper = viewModel::saveLyricWhisper,
                                     onSelectCritter = viewModel::selectActiveCritter,
                                     onOpenCapsule = viewModel::openMysteryVinylCapsule,
-                                    onDismissCapsule = viewModel::dismissCapsuleOutcome
+                                    onDismissCapsule = viewModel::dismissCapsuleOutcome,
+                                    onOpenStreak = { showStreakSheet = true }
                                 )
                             }
                         }
@@ -1104,6 +1148,10 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                         onScanLocalAudio = viewModel::scanDeviceMediaStoreAudio,
                         onImportLocalAudio = viewModel::importLocalAudioUris,
                         onSelectAppIcon = viewModel::setActiveAppIcon,
+                        downloadsState = downloadsState,
+                        onPlayOfflineTrack = { offlineTrack -> viewModel.playTrack(offlineTrack) },
+                        onToggleDownloadPinned = viewModel::toggleOfflineTrackPinned,
+                        onDeleteDownload = viewModel::deleteOfflineTrack,
                         onClearCache = viewModel::clearAllCaches,
                         onSignOut = {
                             requestedSettingsCategory = null
@@ -1115,7 +1163,9 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                             showSettings = false
                         },
                         initialCategory = requestedSettingsCategory,
-                        categoryNavTick = settingsCategoryTick
+                        categoryNavTick = settingsCategoryTick,
+                        isTestingRadioVoice = radioDjBroadcastState.isLoading || radioDjBroadcastState.isSpeaking,
+                        onTestRadioDjVoice = viewModel::testRadioDjVoice
                     )
                 }
 
@@ -1613,6 +1663,32 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                         moodState = moodContextState,
                         onSelectMood = viewModel::setManualMoodOverride,
                         onDismiss = { showMoodPickerSheet = false }
+                    )
+                }
+
+                if (showStreakSheet) {
+                    NoctyStreakSheet(
+                        profile = currentAuth.profile,
+                        streakState = streakState,
+                        coupleState = coupleStreakState,
+                        socialUsers = socialUsers,
+                        myCoupleInviteCode = viewModel.generateCoupleInviteCode(),
+                        onToggleShowOnHome = viewModel::setShowStreakOnHome,
+                        onPlayOneTrack = {
+                            showStreakSheet = false
+                            val pool = (recentTracks + picksForYou + indonesiaHits + globalTop50).distinctBy { it.id }
+                            val target = currentTrack ?: pool.firstOrNull()
+                            if (target != null) {
+                                viewModel.playTrack(target, pool.ifEmpty { listOf(target) })
+                            } else {
+                                viewModel.selectTab(NoctyTab.EXPLORE)
+                            }
+                        },
+                        onPairCoupleFriend = viewModel::pairCoupleWithFriend,
+                        onPairCoupleByCode = viewModel::pairCoupleByCode,
+                        onUnpairCouple = viewModel::unpairCouple,
+                        onPokeCouplePartner = viewModel::markCouplePokeSent,
+                        onDismiss = { showStreakSheet = false }
                     )
                 }
 

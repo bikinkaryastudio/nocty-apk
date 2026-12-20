@@ -3,6 +3,10 @@ package com.example.data.remote
 import android.content.Context
 import com.example.data.model.SmartMoodContextState
 import com.example.data.model.Track
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -73,13 +77,19 @@ data class RadioSessionContext(
  */
 class RadioSessionContextStore(context: Context) {
 
-    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val prefs by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
     }
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val lock = Any()
+    @Volatile
+    private var isLoaded = false
     private val recentPlayed = ArrayDeque<RadioSessionTrackEntry>()
     private val positiveTracks = ArrayDeque<RadioSessionTrackEntry>()
     private val hardSkippedKeys = ArrayDeque<String>()
@@ -87,12 +97,17 @@ class RadioSessionContextStore(context: Context) {
     private val vibePenalties = mutableMapOf<String, Int>()
 
     init {
-        loadFromPrefs()
+        ioScope.launch {
+            synchronized(lock) {
+                ensureLoadedLocked()
+            }
+        }
     }
 
     fun recordTrackStart(track: Track) {
         val entry = toEntry(track)
         synchronized(lock) {
+            ensureLoadedLocked()
             val isReplay = recentPlayed.any {
                 it.normalizedKey == entry.normalizedKey ||
                     (!entry.videoId.isNullOrBlank() && it.videoId == entry.videoId)
@@ -112,6 +127,7 @@ class RadioSessionContextStore(context: Context) {
     fun recordReplay(track: Track) {
         val entry = toEntry(track)
         synchronized(lock) {
+            ensureLoadedLocked()
             addPositiveWeightLocked(entry, weightDelta = 2)
             persistLocked()
         }
@@ -120,6 +136,7 @@ class RadioSessionContextStore(context: Context) {
     fun recordPositiveListen70Percent(track: Track) {
         val entry = toEntry(track)
         synchronized(lock) {
+            ensureLoadedLocked()
             addPositiveWeightLocked(entry, weightDelta = 2)
             // Soften penalty if user finishes >70% of a previously penalized artist
             val existingPenalty = artistPenalties[entry.primaryArtistNormalized]
@@ -140,6 +157,7 @@ class RadioSessionContextStore(context: Context) {
         if (!isNowFavorite) return
         val entry = toEntry(track)
         synchronized(lock) {
+            ensureLoadedLocked()
             addPositiveWeightLocked(entry, weightDelta = 3)
             artistPenalties.remove(entry.primaryArtistNormalized)
             persistLocked()
@@ -150,6 +168,7 @@ class RadioSessionContextStore(context: Context) {
         val entry = toEntry(track)
         val now = System.currentTimeMillis()
         synchronized(lock) {
+            ensureLoadedLocked()
             hardSkippedKeys.removeAll { it == entry.normalizedKey }
             hardSkippedKeys.addLast(entry.normalizedKey)
             while (hardSkippedKeys.size > MAX_HARD_SKIPS) {
@@ -181,6 +200,7 @@ class RadioSessionContextStore(context: Context) {
         val key = RadioTextNormalizer.normalizedTrackKey(track)
         val vid = RadioTextNormalizer.extractVideoId(track)
         synchronized(lock) {
+            ensureLoadedLocked()
             return recentPlayed.any {
                 it.normalizedKey == key || (!vid.isNullOrBlank() && it.videoId == vid)
             }
@@ -204,6 +224,7 @@ class RadioSessionContextStore(context: Context) {
         }
 
         synchronized(lock) {
+            ensureLoadedLocked()
             val now = System.currentTimeMillis()
             // Prune stale session entries older than 12 hours
             if (recentPlayed.isNotEmpty() && now - recentPlayed.last().timestampMs > SESSION_TTL_MS) {
@@ -303,25 +324,25 @@ class RadioSessionContextStore(context: Context) {
         }
     }
 
-    private fun loadFromPrefs() {
+    private fun ensureLoadedLocked() {
+        if (isLoaded) return
+        isLoaded = true
         val raw = prefs.getString(KEY_LOG_SNAPSHOT, null)?.takeIf { it.isNotBlank() } ?: return
         val snapshot = runCatching { json.decodeFromString<RadioSessionLogSnapshot>(raw) }.getOrNull() ?: return
         val now = System.currentTimeMillis()
         if (snapshot.updatedAtMs > 0L && now - snapshot.updatedAtMs > SESSION_TTL_MS) {
             return
         }
-        synchronized(lock) {
-            recentPlayed.clear()
-            recentPlayed.addAll(snapshot.recentPlayed.takeLast(MAX_RECENT_PLAYED))
-            positiveTracks.clear()
-            positiveTracks.addAll(snapshot.positiveTracks.takeLast(MAX_POSITIVE_TRACKS))
-            hardSkippedKeys.clear()
-            hardSkippedKeys.addAll(snapshot.hardSkippedKeys.takeLast(MAX_HARD_SKIPS))
-            artistPenalties.clear()
-            snapshot.artistPenalties.forEach { artistPenalties[it.artistNormalized] = it }
-            vibePenalties.clear()
-            vibePenalties.putAll(snapshot.vibePenalties)
-        }
+        recentPlayed.clear()
+        recentPlayed.addAll(snapshot.recentPlayed.takeLast(MAX_RECENT_PLAYED))
+        positiveTracks.clear()
+        positiveTracks.addAll(snapshot.positiveTracks.takeLast(MAX_POSITIVE_TRACKS))
+        hardSkippedKeys.clear()
+        hardSkippedKeys.addAll(snapshot.hardSkippedKeys.takeLast(MAX_HARD_SKIPS))
+        artistPenalties.clear()
+        snapshot.artistPenalties.forEach { artistPenalties[it.artistNormalized] = it }
+        vibePenalties.clear()
+        vibePenalties.putAll(snapshot.vibePenalties)
     }
 
     private fun persistLocked() {

@@ -190,6 +190,7 @@ fun ProfileScreen(
     onSelectCritter: (String) -> Unit = {},
     onOpenCapsule: () -> Unit = {},
     onDismissCapsule: () -> Unit = {},
+    onOpenStreak: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val strings = LocalNoctyStrings.current
@@ -452,7 +453,7 @@ fun ProfileScreen(
                 }
 
                 Text(
-                    text = "@${profile.username}",
+                    text = "@${profile.username.trim().removePrefix("@")}",
                     style = if (isCompactScreen) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = Color(0xFF0E1118),
@@ -592,7 +593,7 @@ fun ProfileScreen(
                                     itemVerticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = "@${profile.username}",
+                                        text = "@${profile.username.trim().removePrefix("@")}",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = Color.White.copy(alpha = 0.62f),
                                         maxLines = 1,
@@ -790,7 +791,10 @@ fun ProfileScreen(
                             EditorialStatColumn(
                                 value = "${profile.dailyStreak}d",
                                 label = strings.streakLabel,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable(onClick = onOpenStreak)
+                                    .testTag("profile_streak_stat")
                             )
                         }
 
@@ -801,22 +805,26 @@ fun ProfileScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            profile.moodTags.take(4).forEach { tag ->
-                                val formattedTag = "@${tag.lowercase().replace(" ", "")}"
-                                Box(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(Color.White.copy(alpha = 0.06f))
-                                        .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape)
-                                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                                ) {
-                                    Text(
-                                        text = formattedTag,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = Color.White.copy(alpha = 0.88f)
-                                    )
+                            profile.moodTags
+                                .map { it.trim().removePrefix("@").lowercase().replace(" ", "") }
+                                .filter { it.isNotBlank() }
+                                .take(4)
+                                .forEach { cleanTag ->
+                                    val formattedTag = "@$cleanTag"
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(Color.White.copy(alpha = 0.06f))
+                                            .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+                                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                                    ) {
+                                        Text(
+                                            text = formattedTag,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = Color.White.copy(alpha = 0.88f)
+                                        )
+                                    }
                                 }
-                            }
                         }
 
                         Spacer(modifier = Modifier.height(16.dp))
@@ -1772,7 +1780,7 @@ private fun SlipNoctyDialog(
 
     val shareText = buildString {
         appendLine("NOCTY AUDIO RECEIPT")
-        appendLine("@${profile.username} • ${recapSummary.auraHeadline}")
+        appendLine("@${profile.username.trim().removePrefix("@")} • ${recapSummary.auraHeadline}")
         appendLine("-------------------------")
         receiptItems.forEachIndexed { i, t ->
             appendLine("${i + 1}. ${t.title} - ${t.artist}")
@@ -1801,7 +1809,7 @@ private fun SlipNoctyDialog(
                 color = colors.textPrimary
             )
             Text(
-                text = "@${profile.username} • ${recapSummary.auraHeadline}",
+                text = "@${profile.username.trim().removePrefix("@")} • ${recapSummary.auraHeadline}",
                 style = MaterialTheme.typography.titleMedium,
                 color = colors.textPrimary
             )
@@ -2158,7 +2166,7 @@ private fun LyricWhispersSection(
             val track = trackMap[trackId]
             ProfileWhisperItem(
                 senderName = profile.displayName.replace("\n", " "),
-                senderHandle = "@${profile.username}",
+                senderHandle = "@${profile.username.trim().removePrefix("@")}",
                 message = note,
                 trackHint = track?.let { "${it.title} • ${it.artist}" },
                 avatarModel = profile.localAvatarUri ?: profile.avatarUrl

@@ -11,15 +11,19 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.AudioQuality
+import com.example.data.model.CoupleStreakState
 import com.example.data.model.CritterCatalog
 import com.example.data.model.CritterGamificationState
 import com.example.data.model.DmFriendThread
 import com.example.data.model.DmMessage
+import com.example.data.model.PersistedStreakMetadata
 import com.example.data.model.DynamicIslandMaterial
 import com.example.data.model.DynamicIslandModel
 import com.example.data.model.DynamicIslandNotifDuration
 import com.example.data.model.LockScreenStyle
 import com.example.data.model.NoctySettingsState
+import com.example.data.model.OfflineDownloadQuality
+import com.example.data.model.OfflineStorageQuota
 import com.example.data.model.PerformancePresetMode
 import com.example.data.model.ProfileActivityStatus
 import com.example.data.model.ProfileBackgroundMode
@@ -33,7 +37,10 @@ import com.example.data.model.TransitionMode
 import com.example.data.model.UserPlaylist
 import com.example.i18n.NoctyLanguage
 import com.example.ui.theme.NoctyThemeMode
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -60,6 +67,8 @@ class PreferencesRepository(private val context: Context) {
         val FAVORITE_TRACKS_JSON = stringPreferencesKey("favorite_tracks_json")
         val RECENT_ENTRIES_JSON = stringPreferencesKey("recent_entries_json")
         val PLAYLISTS_JSON = stringPreferencesKey("user_playlists_json")
+        val PENDING_PLAYLIST_DELETES = stringSetPreferencesKey("pending_playlist_deletes")
+        val MIGRATED_PLAYLISTS_USER_IDS = stringSetPreferencesKey("migrated_playlists_user_ids")
         val LOCAL_TRACKS_JSON = stringPreferencesKey("local_audio_tracks_json")
         val SPACE_CARDS_JSON = stringPreferencesKey("space_cards_json")
         val LYRIC_WHISPERS_JSON = stringPreferencesKey("lyric_whispers_json")
@@ -135,6 +144,11 @@ class PreferencesRepository(private val context: Context) {
         val HAS_PROMPTED_POST_NOTIFICATIONS = booleanPreferencesKey("has_prompted_post_notifications")
         val AI_RADIO_DJ_ENABLED = booleanPreferencesKey("ai_radio_dj_enabled")
         val AI_RADIO_DJ_VOICE_STYLE = stringPreferencesKey("ai_radio_dj_voice_style")
+        val OFFLINE_DOWNLOAD_QUALITY = stringPreferencesKey("offline_download_quality")
+        val OFFLINE_STORAGE_QUOTA = stringPreferencesKey("offline_storage_quota")
+        val SMART_AUTO_EVICT_ENABLED = booleanPreferencesKey("smart_auto_evict_enabled")
+        val STREAK_METADATA_JSON = stringPreferencesKey("streak_metadata_json")
+        val COUPLE_STREAK_JSON = stringPreferencesKey("couple_streak_json")
     }
 
     val settingsFlow: Flow<NoctySettingsState> = context.noctyDataStore.data.map { prefs ->
@@ -193,14 +207,17 @@ class PreferencesRepository(private val context: Context) {
             streakReminderEnabled = prefs[Keys.STREAK_REMINDER_ENABLED] ?: true,
             hasPromptedPostNotifications = prefs[Keys.HAS_PROMPTED_POST_NOTIFICATIONS] ?: false,
             aiRadioDjEnabled = prefs[Keys.AI_RADIO_DJ_ENABLED] ?: true,
-            aiRadioDjVoiceStyle = RadioDjVoiceStyle.fromCode(prefs[Keys.AI_RADIO_DJ_VOICE_STYLE])
+            aiRadioDjVoiceStyle = RadioDjVoiceStyle.fromCode(prefs[Keys.AI_RADIO_DJ_VOICE_STYLE]),
+            offlineDownloadQuality = OfflineDownloadQuality.fromCode(prefs[Keys.OFFLINE_DOWNLOAD_QUALITY]),
+            offlineStorageQuota = OfflineStorageQuota.fromCode(prefs[Keys.OFFLINE_STORAGE_QUOTA]),
+            smartAutoEvictEnabled = prefs[Keys.SMART_AUTO_EVICT_ENABLED] ?: true
         )
-    }
+    }.flowOn(Dispatchers.Default)
 
     val shazamHistoryFlow: Flow<List<ShazamHistoryItem>> = context.noctyDataStore.data.map { prefs ->
         val raw = prefs[Keys.SHAZAM_HISTORY_JSON] ?: return@map emptyList()
         runCatching { json.decodeFromString<List<ShazamHistoryItem>>(raw) }.getOrDefault(emptyList())
-    }
+    }.flowOn(Dispatchers.Default)
 
     val critterGamificationFlow: Flow<CritterGamificationState> = context.noctyDataStore.data.map { prefs ->
         val today = java.time.LocalDate.now().toString()
@@ -217,7 +234,7 @@ class PreferencesRepository(private val context: Context) {
             dailyMissionSlipShared = if (sameDay) (prefs[Keys.DAILY_SLIP_SHARED] ?: false) else false,
             lastListeningCoinBucket = prefs[Keys.LAST_COIN_HOUR_BUCKET] ?: 0
         )
-    }
+    }.flowOn(Dispatchers.Default)
 
     val languageFlow: Flow<NoctyLanguage> = context.noctyDataStore.data.map { prefs ->
         NoctyLanguage.fromCode(prefs[Keys.LANGUAGE])
@@ -234,22 +251,26 @@ class PreferencesRepository(private val context: Context) {
     val favoriteTracksFlow: Flow<List<Track>> = context.noctyDataStore.data.map { prefs ->
         val raw = prefs[Keys.FAVORITE_TRACKS_JSON] ?: return@map emptyList()
         runCatching { json.decodeFromString<List<Track>>(raw) }.getOrDefault(emptyList())
-    }
+    }.flowOn(Dispatchers.Default)
 
     val recentEntriesFlow: Flow<List<RecentTrackEntry>> = context.noctyDataStore.data.map { prefs ->
         val raw = prefs[Keys.RECENT_ENTRIES_JSON] ?: return@map emptyList()
         runCatching { json.decodeFromString<List<RecentTrackEntry>>(raw) }.getOrDefault(emptyList())
-    }
+    }.flowOn(Dispatchers.Default)
 
     val playlistsFlow: Flow<List<UserPlaylist>> = context.noctyDataStore.data.map { prefs ->
         val raw = prefs[Keys.PLAYLISTS_JSON] ?: return@map emptyList()
         runCatching { json.decodeFromString<List<UserPlaylist>>(raw) }.getOrDefault(emptyList())
+    }.flowOn(Dispatchers.Default)
+
+    val pendingPlaylistDeletesFlow: Flow<Set<String>> = context.noctyDataStore.data.map { prefs ->
+        prefs[Keys.PENDING_PLAYLIST_DELETES] ?: emptySet()
     }
 
     val localTracksFlow: Flow<List<Track>> = context.noctyDataStore.data.map { prefs ->
         val raw = prefs[Keys.LOCAL_TRACKS_JSON] ?: return@map emptyList()
         runCatching { json.decodeFromString<List<Track>>(raw) }.getOrDefault(emptyList())
-    }
+    }.flowOn(Dispatchers.Default)
 
     val spaceCardsFlow: Flow<List<SpaceCardItem>> = context.noctyDataStore.data.map { prefs ->
         val raw = prefs[Keys.SPACE_CARDS_JSON]
@@ -260,12 +281,12 @@ class PreferencesRepository(private val context: Context) {
                 .getOrDefault(defaultSpaceCards())
                 .ifEmpty { defaultSpaceCards() }
         }
-    }
+    }.flowOn(Dispatchers.Default)
 
     val lyricWhispersFlow: Flow<Map<String, String>> = context.noctyDataStore.data.map { prefs ->
         val raw = prefs[Keys.LYRIC_WHISPERS_JSON] ?: return@map emptyMap()
         runCatching { json.decodeFromString<Map<String, String>>(raw) }.getOrDefault(emptyMap())
-    }
+    }.flowOn(Dispatchers.Default)
 
     val dmThreadsFlow: Flow<List<DmFriendThread>> = context.noctyDataStore.data.map { prefs ->
         val raw = prefs[Keys.DM_THREADS_JSON]
@@ -276,19 +297,31 @@ class PreferencesRepository(private val context: Context) {
                 .getOrDefault(emptyList())
                 .filterNot { it.friendId in LEGACY_DEMO_DM_IDS }
         }
-    }
+    }.flowOn(Dispatchers.Default)
 
     val recentSearchesFlow: Flow<List<String>> = context.noctyDataStore.data.map { prefs ->
         prefs[Keys.RECENT_SEARCHES]
             ?.split("|")
             ?.filter { it.isNotBlank() }
             .orEmpty()
-    }
+    }.flowOn(Dispatchers.Default)
 
     val twinServerUrlFlow: Flow<String> = context.noctyDataStore.data.map { prefs ->
         prefs[Keys.TWIN_SERVER_URL]
             ?: "wss://ais-dev-bthyuabtnj4esbhqiyoib5-519239937671.asia-southeast1.run.app/ws/twin"
     }
+
+    val streakMetadataFlow: Flow<PersistedStreakMetadata> = context.noctyDataStore.data.map { prefs ->
+        val raw = prefs[Keys.STREAK_METADATA_JSON] ?: return@map PersistedStreakMetadata()
+        runCatching { json.decodeFromString<PersistedStreakMetadata>(raw) }
+            .getOrDefault(PersistedStreakMetadata())
+    }.flowOn(Dispatchers.Default)
+
+    val coupleStreakFlow: Flow<CoupleStreakState> = context.noctyDataStore.data.map { prefs ->
+        val raw = prefs[Keys.COUPLE_STREAK_JSON] ?: return@map CoupleStreakState()
+        runCatching { json.decodeFromString<CoupleStreakState>(raw) }
+            .getOrDefault(CoupleStreakState())
+    }.flowOn(Dispatchers.Default)
 
     val localProfileOverridesFlow: Flow<LocalProfileOverrides> = context.noctyDataStore.data.map { prefs ->
         LocalProfileOverrides(
@@ -377,7 +410,10 @@ class PreferencesRepository(private val context: Context) {
                 streakReminderEnabled = prefs[Keys.STREAK_REMINDER_ENABLED] ?: true,
                 hasPromptedPostNotifications = prefs[Keys.HAS_PROMPTED_POST_NOTIFICATIONS] ?: false,
                 aiRadioDjEnabled = prefs[Keys.AI_RADIO_DJ_ENABLED] ?: true,
-                aiRadioDjVoiceStyle = RadioDjVoiceStyle.fromCode(prefs[Keys.AI_RADIO_DJ_VOICE_STYLE])
+                aiRadioDjVoiceStyle = RadioDjVoiceStyle.fromCode(prefs[Keys.AI_RADIO_DJ_VOICE_STYLE]),
+                offlineDownloadQuality = OfflineDownloadQuality.fromCode(prefs[Keys.OFFLINE_DOWNLOAD_QUALITY]),
+                offlineStorageQuota = OfflineStorageQuota.fromCode(prefs[Keys.OFFLINE_STORAGE_QUOTA]),
+                smartAutoEvictEnabled = prefs[Keys.SMART_AUTO_EVICT_ENABLED] ?: true
             )
             val updated = transform(current)
             prefs[Keys.SHOW_NOW_PLAYING_FRIENDS] = updated.showNowPlayingToFriends
@@ -440,6 +476,9 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.HAS_PROMPTED_POST_NOTIFICATIONS] = updated.hasPromptedPostNotifications
             prefs[Keys.AI_RADIO_DJ_ENABLED] = updated.aiRadioDjEnabled
             prefs[Keys.AI_RADIO_DJ_VOICE_STYLE] = updated.aiRadioDjVoiceStyle.code
+            prefs[Keys.OFFLINE_DOWNLOAD_QUALITY] = updated.offlineDownloadQuality.code
+            prefs[Keys.OFFLINE_STORAGE_QUOTA] = updated.offlineStorageQuota.code
+            prefs[Keys.SMART_AUTO_EVICT_ENABLED] = updated.smartAutoEvictEnabled
             context.getSharedPreferences(SERVICE_PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .putBoolean(KEY_STOP_MUSIC_ON_SWIPE_CLOSE, updated.stopMusicOnSwipeClose)
@@ -621,15 +660,35 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
-    suspend fun createPlaylist(name: String, initialTrack: Track? = null): UserPlaylist =
-        createPlaylistWithTracks(name = name, tracks = listOfNotNull(initialTrack))
+    suspend fun createPlaylist(
+        name: String,
+        initialTrack: Track? = null,
+        pendingSync: Boolean = false,
+        ownerUserId: String? = null
+    ): UserPlaylist = createPlaylistWithTracks(
+        name = name,
+        tracks = listOfNotNull(initialTrack),
+        pendingSync = pendingSync,
+        ownerUserId = ownerUserId
+    )
 
-    suspend fun createPlaylistWithTracks(name: String, tracks: List<Track>): UserPlaylist {
+    suspend fun createPlaylistWithTracks(
+        name: String,
+        tracks: List<Track>,
+        pendingSync: Boolean = false,
+        ownerUserId: String? = null
+    ): UserPlaylist {
+        val now = System.currentTimeMillis()
+        val deduped = tracks.distinctBy { it.id }
         val playlist = UserPlaylist(
-            id = "pl_${UUID.randomUUID().toString().take(8)}",
+            id = UUID.randomUUID().toString(),
             name = name.trim().ifBlank { "Midnight Mix" },
-            tracks = tracks.distinctBy { it.id },
-            coverUrl = tracks.firstOrNull { !it.coverUrl.isNullOrBlank() }?.coverUrl
+            tracks = deduped,
+            createdAtMs = now,
+            coverUrl = deduped.firstOrNull { !it.coverUrl.isNullOrBlank() }?.coverUrl,
+            updatedAtMs = now,
+            pendingSync = pendingSync,
+            ownerUserId = ownerUserId
         )
         context.noctyDataStore.edit { prefs ->
             val existing = prefs[Keys.PLAYLISTS_JSON]
@@ -638,6 +697,56 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.PLAYLISTS_JSON] = json.encodeToString(listOf(playlist) + existing)
         }
         return playlist
+    }
+
+    suspend fun renamePlaylist(
+        playlistId: String,
+        newName: String,
+        pendingSync: Boolean = false,
+        ownerUserId: String? = null
+    ): UserPlaylist? {
+        val cleanName = newName.trim()
+        if (cleanName.isBlank()) return null
+        val now = System.currentTimeMillis()
+        var updatedTarget: UserPlaylist? = null
+        context.noctyDataStore.edit { prefs ->
+            val existing = prefs[Keys.PLAYLISTS_JSON]
+                ?.let { runCatching { json.decodeFromString<List<UserPlaylist>>(it) }.getOrNull() }
+                .orEmpty()
+            val updated = existing.map { pl ->
+                if (pl.id == playlistId) {
+                    pl.copy(
+                        name = cleanName,
+                        updatedAtMs = now,
+                        pendingSync = pendingSync || pl.pendingSync,
+                        ownerUserId = ownerUserId ?: pl.ownerUserId
+                    ).also { updatedTarget = it }
+                } else pl
+            }
+            prefs[Keys.PLAYLISTS_JSON] = json.encodeToString(updated)
+        }
+        return updatedTarget
+    }
+
+    suspend fun deletePlaylist(
+        playlistId: String,
+        queueCloudDelete: Boolean = false
+    ): Boolean {
+        var removed = false
+        context.noctyDataStore.edit { prefs ->
+            val existing = prefs[Keys.PLAYLISTS_JSON]
+                ?.let { runCatching { json.decodeFromString<List<UserPlaylist>>(it) }.getOrNull() }
+                .orEmpty()
+            val filtered = existing.filterNot { it.id == playlistId }
+            removed = filtered.size != existing.size
+            prefs[Keys.PLAYLISTS_JSON] = json.encodeToString(filtered)
+            if (queueCloudDelete) {
+                val pending = (prefs[Keys.PENDING_PLAYLIST_DELETES] ?: emptySet()).toMutableSet()
+                pending.add(playlistId)
+                prefs[Keys.PENDING_PLAYLIST_DELETES] = pending
+            }
+        }
+        return removed
     }
 
     data class SyncedPlaylistUpsertResult(
@@ -653,7 +762,9 @@ class PreferencesRepository(private val context: Context) {
         coverUrl: String? = null,
         sourceUrl: String? = null,
         keepSynced: Boolean = true,
-        existingPlaylistId: String? = null
+        existingPlaylistId: String? = null,
+        pendingSync: Boolean = false,
+        ownerUserId: String? = null
     ): SyncedPlaylistUpsertResult {
         var resultPlaylist: UserPlaylist? = null
         var addedCount = 0
@@ -696,7 +807,10 @@ class PreferencesRepository(private val context: Context) {
                     sourcePlatform = sourcePlatform,
                     sourceUrl = sourceUrl ?: current.sourceUrl,
                     keepSynced = keepSynced,
-                    lastSyncedAtMs = now
+                    lastSyncedAtMs = now,
+                    updatedAtMs = now,
+                    pendingSync = pendingSync || current.pendingSync,
+                    ownerUserId = ownerUserId ?: current.ownerUserId
                 )
                 resultPlaylist = updated
                 val mutableList = existing.toMutableList()
@@ -718,7 +832,7 @@ class PreferencesRepository(private val context: Context) {
 
                 addedCount = dedupedIncoming.size
                 val created = UserPlaylist(
-                    id = "pl_sync_${sourcePlatform.take(3)}_${UUID.randomUUID().toString().take(6)}",
+                    id = UUID.randomUUID().toString(),
                     name = name.trim().ifBlank { "Synced Playlist" },
                     tracks = dedupedIncoming,
                     createdAtMs = now,
@@ -727,7 +841,10 @@ class PreferencesRepository(private val context: Context) {
                     sourcePlatform = sourcePlatform,
                     sourceUrl = sourceUrl,
                     keepSynced = keepSynced,
-                    lastSyncedAtMs = now
+                    lastSyncedAtMs = now,
+                    updatedAtMs = now,
+                    pendingSync = pendingSync,
+                    ownerUserId = ownerUserId
                 )
                 resultPlaylist = created
                 prefs[Keys.PLAYLISTS_JSON] = json.encodeToString(listOf(created) + existing)
@@ -735,14 +852,17 @@ class PreferencesRepository(private val context: Context) {
         }
         return SyncedPlaylistUpsertResult(
             playlist = resultPlaylist ?: UserPlaylist(
-                id = "pl_${UUID.randomUUID().toString().take(8)}",
+                id = UUID.randomUUID().toString(),
                 name = name,
                 tracks = incomingTracks,
                 sourcePlaylistId = sourcePlaylistId,
                 sourcePlatform = sourcePlatform,
                 sourceUrl = sourceUrl,
                 keepSynced = keepSynced,
-                lastSyncedAtMs = now
+                lastSyncedAtMs = now,
+                updatedAtMs = now,
+                pendingSync = pendingSync,
+                ownerUserId = ownerUserId
             ),
             addedTracksCount = addedCount
         )
@@ -764,7 +884,13 @@ class PreferencesRepository(private val context: Context) {
         return updatedTarget
     }
 
-    suspend fun addTrackToPlaylist(playlistId: String, track: Track): UserPlaylist? {
+    suspend fun addTrackToPlaylist(
+        playlistId: String,
+        track: Track,
+        pendingSync: Boolean = false,
+        ownerUserId: String? = null
+    ): UserPlaylist? {
+        val now = System.currentTimeMillis()
         var updatedTarget: UserPlaylist? = null
         context.noctyDataStore.edit { prefs ->
             val existing = prefs[Keys.PLAYLISTS_JSON]
@@ -778,12 +904,115 @@ class PreferencesRepository(private val context: Context) {
                         com.example.data.remote.RadioTextNormalizer.normalizedTrackKey(it) == incomingKey
                 }
                 if (pl.id == playlistId && !alreadyExists) {
-                    pl.copy(tracks = pl.tracks + track).also { updatedTarget = it }
+                    val nextTracks = pl.tracks + track
+                    pl.copy(
+                        tracks = nextTracks,
+                        coverUrl = pl.coverUrl ?: track.coverUrl,
+                        updatedAtMs = now,
+                        pendingSync = pendingSync || pl.pendingSync,
+                        ownerUserId = ownerUserId ?: pl.ownerUserId
+                    ).also { updatedTarget = it }
                 } else pl
             }
             prefs[Keys.PLAYLISTS_JSON] = json.encodeToString(updated)
         }
         return updatedTarget
+    }
+
+    suspend fun removeTrackFromPlaylist(
+        playlistId: String,
+        trackId: String,
+        pendingSync: Boolean = false,
+        ownerUserId: String? = null
+    ): UserPlaylist? {
+        val now = System.currentTimeMillis()
+        var updatedTarget: UserPlaylist? = null
+        context.noctyDataStore.edit { prefs ->
+            val existing = prefs[Keys.PLAYLISTS_JSON]
+                ?.let { runCatching { json.decodeFromString<List<UserPlaylist>>(it) }.getOrNull() }
+                .orEmpty()
+            val updated = existing.map { pl ->
+                if (pl.id == playlistId) {
+                    val nextTracks = pl.tracks.filterNot { it.id == trackId }
+                    if (nextTracks.size != pl.tracks.size) {
+                        val nextCover = if (pl.coverUrl != null && pl.tracks.firstOrNull()?.id == trackId && pl.coverUrl == pl.tracks.firstOrNull()?.coverUrl) {
+                            nextTracks.firstOrNull { !it.coverUrl.isNullOrBlank() }?.coverUrl
+                        } else {
+                            pl.coverUrl ?: nextTracks.firstOrNull { !it.coverUrl.isNullOrBlank() }?.coverUrl
+                        }
+                        pl.copy(
+                            tracks = nextTracks,
+                            coverUrl = nextCover,
+                            updatedAtMs = now,
+                            pendingSync = pendingSync || pl.pendingSync,
+                            ownerUserId = ownerUserId ?: pl.ownerUserId
+                        ).also { updatedTarget = it }
+                    } else pl
+                } else pl
+            }
+            prefs[Keys.PLAYLISTS_JSON] = json.encodeToString(updated)
+        }
+        return updatedTarget
+    }
+
+    suspend fun markPlaylistSynced(
+        localPlaylistId: String,
+        cloudPlaylistId: String = localPlaylistId,
+        ownerUserId: String? = null
+    ): UserPlaylist? {
+        var updatedTarget: UserPlaylist? = null
+        context.noctyDataStore.edit { prefs ->
+            val existing = prefs[Keys.PLAYLISTS_JSON]
+                ?.let { runCatching { json.decodeFromString<List<UserPlaylist>>(it) }.getOrNull() }
+                .orEmpty()
+            val updated = existing.map { pl ->
+                if (pl.id == localPlaylistId || pl.id == cloudPlaylistId) {
+                    pl.copy(
+                        id = cloudPlaylistId,
+                        pendingSync = false,
+                        ownerUserId = ownerUserId ?: pl.ownerUserId
+                    ).also { updatedTarget = it }
+                } else pl
+            }.distinctBy { it.id }
+            prefs[Keys.PLAYLISTS_JSON] = json.encodeToString(updated)
+        }
+        return updatedTarget
+    }
+
+    suspend fun getPlaylistsSnapshot(): List<UserPlaylist> {
+        val raw = context.noctyDataStore.data.first()[Keys.PLAYLISTS_JSON] ?: return emptyList()
+        return runCatching { json.decodeFromString<List<UserPlaylist>>(raw) }.getOrDefault(emptyList())
+    }
+
+    suspend fun replacePlaylists(playlists: List<UserPlaylist>) {
+        context.noctyDataStore.edit { prefs ->
+            prefs[Keys.PLAYLISTS_JSON] = json.encodeToString(playlists.distinctBy { it.id })
+        }
+    }
+
+    suspend fun getPendingPlaylistDeletes(): Set<String> {
+        return context.noctyDataStore.data.first()[Keys.PENDING_PLAYLIST_DELETES] ?: emptySet()
+    }
+
+    suspend fun removePendingPlaylistDelete(playlistId: String) {
+        context.noctyDataStore.edit { prefs ->
+            val current = prefs[Keys.PENDING_PLAYLIST_DELETES] ?: emptySet()
+            if (playlistId in current) {
+                prefs[Keys.PENDING_PLAYLIST_DELETES] = current - playlistId
+            }
+        }
+    }
+
+    suspend fun hasMigratedPlaylistsForUser(userId: String): Boolean {
+        val migrated = context.noctyDataStore.data.first()[Keys.MIGRATED_PLAYLISTS_USER_IDS] ?: emptySet()
+        return userId in migrated
+    }
+
+    suspend fun markPlaylistsMigratedForUser(userId: String) {
+        context.noctyDataStore.edit { prefs ->
+            val current = prefs[Keys.MIGRATED_PLAYLISTS_USER_IDS] ?: emptySet()
+            prefs[Keys.MIGRATED_PLAYLISTS_USER_IDS] = current + userId
+        }
     }
 
     suspend fun addLocalTracks(tracks: List<Track>) {
@@ -917,6 +1146,34 @@ class PreferencesRepository(private val context: Context) {
             }
             prefs[Keys.DM_THREADS_JSON] = json.encodeToString(updated)
         }
+    }
+
+    suspend fun updateStreakMetadata(
+        transform: (PersistedStreakMetadata) -> PersistedStreakMetadata
+    ): PersistedStreakMetadata {
+        var result = PersistedStreakMetadata()
+        context.noctyDataStore.edit { prefs ->
+            val current = prefs[Keys.STREAK_METADATA_JSON]
+                ?.let { runCatching { json.decodeFromString<PersistedStreakMetadata>(it) }.getOrNull() }
+                ?: PersistedStreakMetadata()
+            result = transform(current)
+            prefs[Keys.STREAK_METADATA_JSON] = json.encodeToString(result)
+        }
+        return result
+    }
+
+    suspend fun updateCoupleStreak(
+        transform: (CoupleStreakState) -> CoupleStreakState
+    ): CoupleStreakState {
+        var result = CoupleStreakState()
+        context.noctyDataStore.edit { prefs ->
+            val current = prefs[Keys.COUPLE_STREAK_JSON]
+                ?.let { runCatching { json.decodeFromString<CoupleStreakState>(it) }.getOrNull() }
+                ?: CoupleStreakState()
+            result = transform(current)
+            prefs[Keys.COUPLE_STREAK_JSON] = json.encodeToString(result)
+        }
+        return result
     }
 
     private val LEGACY_DEMO_DM_IDS = setOf("friend_nara", "friend_kael", "friend_raka")

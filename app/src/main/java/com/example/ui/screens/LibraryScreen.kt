@@ -42,7 +42,9 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -60,24 +62,30 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.DataObject
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Surface
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import com.example.R
+import com.example.data.local.DownloadEntity
 import com.example.data.local.LocalAudioScanner
 import com.example.data.model.ArtistProfileData
 import com.example.data.model.ConnectedMusicService
 import com.example.data.model.LibraryFilter
 import com.example.data.model.ServiceConnectionState
 import com.example.data.model.Track
+import com.example.data.model.TrackDownloadStatus
 import com.example.data.model.UserPlaylist
 import com.example.i18n.LocalNoctyStrings
 import com.example.i18n.NoctyLanguage
@@ -86,6 +94,7 @@ import com.example.ui.components.NoctyCoverArt
 import com.example.ui.theme.NoctyPalette
 import com.example.ui.theme.NoctyTheme
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(
     activeFilter: LibraryFilter,
@@ -113,6 +122,17 @@ fun LibraryScreen(
     resyncingPlaylistId: String? = null,
     onResyncPlaylist: (UserPlaylist) -> Unit = {},
     onToggleKeepSynced: (String, Boolean) -> Unit = { _, _ -> },
+    isRefreshingPlaylists: Boolean = false,
+    pendingPlaylistSyncCount: Int = 0,
+    isCloudAccountLoggedIn: Boolean = false,
+    onPullToRefresh: () -> Unit = {},
+    onSyncPlaylistsNow: () -> Unit = {},
+    onRenamePlaylist: (String, String) -> Unit = { _, _ -> },
+    onDeletePlaylist: (String) -> Unit = {},
+    onRemoveTrackFromPlaylist: (String, String) -> Unit = { _, _ -> },
+    downloadsState: Map<String, DownloadEntity> = emptyMap(),
+    onToggleDownloadPinned: (String) -> Unit = {},
+    onDeleteDownload: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val strings = LocalNoctyStrings.current
@@ -167,12 +187,31 @@ fun LibraryScreen(
         }
     }
 
-    val allCombined = remember(likedTracks, localAudioTracks, playlists) {
-        (likedTracks + localAudioTracks + playlists.flatMap { it.tracks }).distinctBy { it.id }
+    val completedDownloads = remember(downloadsState) {
+        downloadsState.values
+            .filter { it.status == TrackDownloadStatus.COMPLETED.name }
+            .sortedWith(
+                compareByDescending<DownloadEntity> { it.isPinned }
+                    .thenByDescending { it.lastPlayedAtMs }
+                    .thenByDescending { it.updatedAtMs }
+            )
+    }
+    val offlineTracks = remember(completedDownloads) {
+        completedDownloads.map { it.toOfflineTrack() }
+    }
+    val allCombined = remember(likedTracks, localAudioTracks, playlists, offlineTracks) {
+        (likedTracks + localAudioTracks + offlineTracks + playlists.flatMap { it.tracks }).distinctBy { it.id }
     }
 
+    PullToRefreshBox(
+        isRefreshing = isRefreshingPlaylists,
+        onRefresh = onPullToRefresh,
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("library_pull_to_refresh")
+    ) {
     LazyColumn(
-        modifier = modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = topOverlayPadding, bottom = bottomContentPadding)
     ) {
         item {
@@ -239,6 +278,7 @@ fun LibraryScreen(
                     LibraryFilter.ALL to strings.filterAll,
                     LibraryFilter.PLAYLISTS to strings.filterPlaylists,
                     LibraryFilter.LIKED to strings.filterLiked,
+                    LibraryFilter.OFFLINE to (if (isIndonesian) "Lagu Offline" else "Offline"),
                     LibraryFilter.LOCAL_AUDIO to strings.filterLocalAudio
                 )
                 items(filters) { (filter, label) ->
@@ -365,6 +405,72 @@ fun LibraryScreen(
         }
 
         // Playlists Section
+        if (isCloudAccountLoggedIn && (pendingPlaylistSyncCount > 0 || isRefreshingPlaylists)) {
+            item {
+                LiquidGlassSurface(
+                    shape = RoundedCornerShape(18.dp),
+                    accentBorderColor = Color(0xFF40C8FF).copy(alpha = 0.45f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 4.dp)
+                        .testTag("library_cloud_sync_status_card")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (isRefreshingPlaylists) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = Color(0xFF40C8FF)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.CloudSync,
+                                contentDescription = null,
+                                tint = Color(0xFFFFD166),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Text(
+                            text = if (isRefreshingPlaylists) {
+                                if (isIndonesian) "Menyinkronkan playlist cloud..." else "Syncing cloud playlists..."
+                            } else {
+                                if (isIndonesian) {
+                                    "Menunggu sinkronisasi ($pendingPlaylistSyncCount)"
+                                } else {
+                                    "Pending cloud sync ($pendingPlaylistSyncCount)"
+                                }
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.textPrimary,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (!isRefreshingPlaylists && pendingPlaylistSyncCount > 0) {
+                            TextButton(
+                                onClick = onSyncPlaylistsNow,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("library_sync_now_button")
+                            ) {
+                                Text(
+                                    text = if (isIndonesian) "Sinkronkan" else "Sync",
+                                    color = Color(0xFF40C8FF),
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         if ((activeFilter == LibraryFilter.ALL || activeFilter == LibraryFilter.PLAYLISTS) && playlists.isNotEmpty()) {
             item {
                 Text(
@@ -418,9 +524,12 @@ fun LibraryScreen(
                                     } else {
                                         append(if (isIndonesian) " • Ketuk untuk lihat" else " • Tap to view")
                                     }
+                                    if (pl.pendingSync) {
+                                        append(if (isIndonesian) " • Menunggu sync" else " • Pending sync")
+                                    }
                                 },
                                 style = MaterialTheme.typography.labelMedium,
-                                color = colors.textSecondary,
+                                color = if (pl.pendingSync) Color(0xFFFFD166) else colors.textSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -484,11 +593,119 @@ fun LibraryScreen(
         val displayTracks = when (activeFilter) {
             LibraryFilter.ALL -> allCombined
             LibraryFilter.LIKED -> likedTracks
+            LibraryFilter.OFFLINE -> offlineTracks
             LibraryFilter.LOCAL_AUDIO -> localAudioTracks
             LibraryFilter.PLAYLISTS -> emptyList()
         }
 
-        if (displayTracks.isEmpty() && (activeFilter != LibraryFilter.PLAYLISTS || playlists.isEmpty())) {
+        if (activeFilter == LibraryFilter.OFFLINE) {
+            if (completedDownloads.isEmpty()) {
+                item {
+                    LiquidGlassSurface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 14.dp)
+                    ) {
+                        Text(
+                            text = if (isIndonesian) {
+                                "Belum ada lagu offline. Unduh lagu favorit untuk diputar tanpa internet dan dikunci (Pin) agar tidak terhapus otomatis."
+                            } else {
+                                "No offline downloads yet. Download songs to play offline and pin them against auto-evict."
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textSecondary,
+                            modifier = Modifier.padding(20.dp)
+                        )
+                    }
+                }
+            } else {
+                items(completedDownloads, key = { "offline_${it.trackId}" }) { entity ->
+                    val track = entity.toOfflineTrack()
+                    val isCurrent = track.id == currentTrackId
+                    val itemBytes = entity.localFilePath
+                        ?.let { java.io.File(it).takeIf { f -> f.exists() }?.length() }
+                        ?: entity.fileSizeBytes
+                    val sizeMbLabel = "%.1f MB".format(itemBytes / (1024.0 * 1024.0))
+                    val metaLine = buildString {
+                        append(track.artist)
+                        if (entity.codecLabel.isNotBlank()) {
+                            append(" • ${entity.codecLabel}")
+                            if (entity.bitrateKbps > 0) append(" ${entity.bitrateKbps} kbps")
+                        }
+                        append(" • $sizeMbLabel")
+                    }
+                    LiquidGlassSurface(
+                        shape = RoundedCornerShape(18.dp),
+                        accentBorderColor = when {
+                            isCurrent -> NoctyPalette.LimeVolt
+                            entity.isPinned -> NoctyPalette.LimeVolt.copy(alpha = 0.45f)
+                            else -> null
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 5.dp)
+                            .clickable { onPlayTrack(track, offlineTracks) }
+                            .testTag("library_offline_track_${entity.trackId}")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            NoctyCoverArt(
+                                coverUrl = track.coverUrl,
+                                contentDescription = track.title,
+                                modifier = Modifier
+                                    .size(46.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = track.title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = if (isCurrent) NoctyPalette.LimeVolt else colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = metaLine,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(
+                                onClick = { onToggleDownloadPinned(entity.trackId) },
+                                modifier = Modifier.testTag("library_offline_pin_${entity.trackId}")
+                            ) {
+                                Icon(
+                                    imageVector = if (entity.isPinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
+                                    contentDescription = if (entity.isPinned) {
+                                        if (isIndonesian) "Lepas Kunci Offline" else "Unpin Offline Track"
+                                    } else {
+                                        if (isIndonesian) "Pin / Kunci Offline" else "Pin / Lock Offline"
+                                    },
+                                    tint = if (entity.isPinned) NoctyPalette.LimeVolt else colors.textSecondary
+                                )
+                            }
+                            IconButton(
+                                onClick = { onDeleteDownload(entity.trackId) },
+                                modifier = Modifier.testTag("library_offline_delete_${entity.trackId}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.DeleteOutline,
+                                    contentDescription = if (isIndonesian) "Hapus Unduhan Offline" else "Delete Offline Download",
+                                    tint = NoctyPalette.ErrorRose
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (displayTracks.isEmpty() && (activeFilter != LibraryFilter.PLAYLISTS || playlists.isEmpty())) {
             item {
                 LiquidGlassSurface(
                     modifier = Modifier
@@ -519,6 +736,7 @@ fun LibraryScreen(
             }
         }
     }
+    }
 
     if (showCreatePlaylistDialog) {
         CreatePlaylistGlassSheet(
@@ -545,6 +763,16 @@ fun LibraryScreen(
             onResyncPlaylist = onResyncPlaylist,
             onToggleKeepSynced = { enabled ->
                 onToggleKeepSynced(livePlaylist.id, enabled)
+            },
+            onRenamePlaylist = { pl, newName ->
+                onRenamePlaylist(pl.id, newName)
+            },
+            onDeletePlaylist = { pl ->
+                onDeletePlaylist(pl.id)
+                selectedPlaylistForDetail = null
+            },
+            onRemoveTrack = { track ->
+                onRemoveTrackFromPlaylist(livePlaylist.id, track.id)
             }
         )
     }

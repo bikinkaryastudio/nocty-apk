@@ -103,6 +103,7 @@ fun TwinVoiceChatPill(
     onToggleJoinVoice: () -> Unit,
     onToggleMute: () -> Unit,
     onSetSpeaking: (Boolean) -> Unit,
+    compactTrailingContent: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val isIndo = LocalNoctyStrings.current.language == NoctyLanguage.INDONESIAN
@@ -142,7 +143,7 @@ fun TwinVoiceChatPill(
 
     Box(
         modifier = modifier.fillMaxWidth(),
-        contentAlignment = Alignment.TopCenter
+        contentAlignment = if (compactTrailingContent != null) Alignment.CenterStart else Alignment.TopCenter
     ) {
         AnimatedContent(
             targetState = expanded,
@@ -168,98 +169,120 @@ fun TwinVoiceChatPill(
                     0
                 }
 
-                Surface(
-                    shape = CircleShape,
-                    color = Color(0xEB13151D),
-                    border = BorderStroke(
-                        width = 0.9.dp,
-                        color = if (isJoined) Color.White.copy(alpha = 0.42f) else Color.White.copy(alpha = 0.22f)
-                    ),
-                    shadowElevation = 14.dp,
-                    modifier = Modifier
-                        .height(48.dp)
-                        .minimumInteractiveComponentSize()
-                        .clip(CircleShape)
-                        .clickable { expanded = true }
-                        .testTag("twin_voice_pill_compact")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                val compactPill: @Composable () -> Unit = {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(0xEB13151D),
+                        border = BorderStroke(
+                            width = 0.9.dp,
+                            color = if (isJoined) Color.White.copy(alpha = 0.42f) else Color.White.copy(alpha = 0.22f)
+                        ),
+                        shadowElevation = 10.dp,
+                        modifier = Modifier
+                            .height(48.dp)
+                            .minimumInteractiveComponentSize()
+                            .clip(CircleShape)
+                            .clickable { expanded = true }
+                            .testTag("twin_voice_pill_compact")
                     ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = Color.White,
-                            modifier = Modifier.size(28.dp)
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                MonochromeCanvasWaveform(
-                                    active = anySpeaking || isJoined,
-                                    phaseRad = highFpsPhase,
-                                    barColor = Color(0xFF0A0B10),
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        }
-
-                        if (previewAvatars.isNotEmpty()) {
-                            val stackW = (32 + (previewAvatars.size - 1) * 18).dp
-                            Box(
-                                modifier = Modifier
-                                    .width(stackW)
-                                    .height(32.dp),
-                                contentAlignment = Alignment.CenterStart
+                            Surface(
+                                shape = CircleShape,
+                                color = Color.White,
+                                modifier = Modifier.size(26.dp)
                             ) {
-                                previewAvatars.forEachIndexed { idx, p ->
-                                    VoiceAvatarCircle(
-                                        participant = p,
-                                        avatarSize = 26.dp,
-                                        outerCanvasSize = 32.dp,
-                                        showSpeakingRing = p.inVoice && p.isSpeaking && !p.isMuted,
+                                Box(contentAlignment = Alignment.Center) {
+                                    MonochromeCanvasWaveform(
+                                        active = anySpeaking || isJoined,
                                         phaseRad = highFpsPhase,
-                                        seedOffset = idx * 1.1f,
-                                        modifier = Modifier.offset(x = (idx * 18).dp)
+                                        barColor = Color(0xFF0A0B10),
+                                        modifier = Modifier.size(15.dp)
                                     )
                                 }
                             }
-                        } else {
-                            Text(
-                                text = "Voice",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color.White
-                            )
-                        }
 
-                        Surface(
-                            shape = CircleShape,
-                            color = Color.White.copy(alpha = 0.14f)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
+                            if (previewAvatars.isNotEmpty()) {
+                                val stackW = (30 + (previewAvatars.size - 1) * 16).dp
+                                Box(
+                                    modifier = Modifier
+                                        .width(stackW)
+                                        .height(30.dp),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    previewAvatars.forEachIndexed { idx, p ->
+                                        VoiceAvatarCircle(
+                                            participant = p,
+                                            avatarSize = 24.dp,
+                                            outerCanvasSize = 30.dp,
+                                            showSpeakingRing = p.inVoice && p.isSpeaking && !p.isMuted,
+                                            phaseRad = highFpsPhase,
+                                            seedOffset = idx * 1.1f,
+                                            modifier = Modifier.offset(x = (idx * 16).dp)
+                                        )
+                                    }
+                                }
+                            } else {
                                 Text(
-                                    text = when {
-                                        overflowCount > 0 -> "+$overflowCount"
-                                        voiceParticipants.isNotEmpty() -> "+${voiceParticipants.size}"
-                                        else -> if (isIndo) "Suara" else "Join"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
+                                    text = "Voice",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
                                     color = Color.White
                                 )
-                                Icon(
-                                    imageVector = Icons.Rounded.KeyboardArrowDown,
-                                    contentDescription = if (isIndo) "Buka Voice Chat" else "Expand Voice Chat",
-                                    tint = Color.White.copy(alpha = 0.85f),
-                                    modifier = Modifier.size(15.dp)
-                                )
+                            }
+
+                            Surface(
+                                shape = CircleShape,
+                                color = Color.White.copy(alpha = 0.14f)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = when {
+                                            overflowCount > 0 -> "+$overflowCount"
+                                            voiceParticipants.isNotEmpty() -> "+${voiceParticipants.size}"
+                                            else -> if (isIndo) "Suara" else "Join"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                                        contentDescription = if (isIndo) "Buka Voice Chat" else "Expand Voice Chat",
+                                        tint = Color.White.copy(alpha = 0.85f),
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
                             }
                         }
                     }
+                }
+
+                if (compactTrailingContent != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.Start),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            compactPill()
+                        }
+                        compactTrailingContent()
+                    }
+                } else {
+                    compactPill()
                 }
             } else {
                 Surface(

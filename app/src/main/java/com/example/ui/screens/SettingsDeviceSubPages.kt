@@ -27,6 +27,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -38,21 +40,26 @@ import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.PhonelinkLock
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Subtitles
 import androidx.compose.material.icons.outlined.SystemUpdate
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.InstallMobile
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -66,19 +73,25 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
+import com.example.data.local.DownloadEntity
 import com.example.data.local.LocalAudioScanner
 import com.example.data.model.DynamicIslandMaterial
 import com.example.data.model.DynamicIslandModel
 import com.example.data.model.LockScreenStyle
 import com.example.data.model.NoctySettingsState
+import com.example.data.model.OfflineDownloadQuality
+import com.example.data.model.OfflineStorageQuota
 import com.example.data.model.Track
+import com.example.data.model.TrackDownloadStatus
 import com.example.i18n.LocalNoctyStrings
 import com.example.i18n.NoctyLanguage
+import com.example.player.NoctyMediaCache
 import com.example.system.ApkInstallStatus
 import com.example.system.AppUpdateInfo
 import com.example.system.DeviceCapabilityDetector
@@ -92,6 +105,7 @@ import com.example.ui.components.IosInsetGroupedContainer
 import com.example.ui.components.IosInsetGroupedNavRow
 import com.example.ui.components.IosInsetGroupedToggleRow
 import com.example.ui.components.IosSectionHeader
+import com.example.ui.components.NoctyCoverArt
 import com.example.ui.components.NoctyWaveLogo
 import com.example.ui.components.formatApkDownloadSizeText
 import com.example.ui.theme.NoctyPalette
@@ -633,10 +647,16 @@ internal fun DynamicIslandLockSubPage(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun StorageAndUpdatesSubPage(
+    settings: NoctySettingsState,
+    downloadsState: Map<String, DownloadEntity>,
     cacheSizeMb: Double,
     deviceIslandInfo: DeviceIslandInfo,
     appUpdateChecking: Boolean,
     appUpdateInfo: AppUpdateInfo?,
+    onUpdateSettings: ((NoctySettingsState) -> NoctySettingsState) -> Unit,
+    onPlayOfflineTrack: (Track) -> Unit,
+    onToggleDownloadPinned: (String) -> Unit,
+    onDeleteDownload: (String) -> Unit,
     onScanLocalAudio: () -> Unit,
     onImportLocalAudio: (List<Uri>) -> Unit,
     onClearCache: () -> Unit,
@@ -651,6 +671,34 @@ internal fun StorageAndUpdatesSubPage(
     var showChangelogDialog by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
     val apkInstallState by InAppApkInstaller.state.collectAsStateWithLifecycle()
+
+    val completedOfflineTracks = remember(downloadsState) {
+        downloadsState.values
+            .filter { it.status == TrackDownloadStatus.COMPLETED.name }
+            .sortedWith(
+                compareByDescending<DownloadEntity> { it.isPinned }
+                    .thenByDescending { it.lastPlayedAtMs }
+                    .thenByDescending { it.updatedAtMs }
+            )
+    }
+    val offlineBytesUsed = remember(completedOfflineTracks) {
+        NoctyMediaCache.completedOfflineStorageBytes(completedOfflineTracks)
+    }
+    val usedMb = (offlineBytesUsed / (1024.0 * 1024.0))
+    val usedFormatted = if (usedMb < 1.0 && offlineBytesUsed > 0L) {
+        "${(offlineBytesUsed / 1024L).coerceAtLeast(1L)} KB"
+    } else {
+        "${usedMb.roundToInt()} MB"
+    }
+    val quota = settings.offlineStorageQuota
+    val quotaLabel = if (isIndo) quota.labelId else quota.labelEn
+    val trackCountText = if (isIndo) "${completedOfflineTracks.size} lagu" else "${completedOfflineTracks.size} songs"
+    val quotaProgress = if (quota.limitBytes > 0L) {
+        (offlineBytesUsed.toFloat() / quota.limitBytes.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val isQuotaExceeded = quota.limitBytes > 0L && offlineBytesUsed > quota.limitBytes
 
     val audioPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
@@ -778,6 +826,287 @@ internal fun StorageAndUpdatesSubPage(
                             Icon(Icons.Outlined.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(strings.settingsClearCache, maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Feature 1: Smart Codec Saver (Khusus Download Offline)
+        item {
+            IosSectionHeader(if (isIndo) "Kualitas Download Offline (Smart Codec Saver)" else "Offline Download Quality (Smart Codec Saver)")
+            IosInsetGroupedContainer {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = if (isIndo) {
+                            "Terpisah dari kualitas streaming online. Hemat ruang hingga 60–70% dengan Opus ~48–64 kbps atau pilih otomatis ke stream terdekat."
+                        } else {
+                            "Independent from online streaming quality. Save up to 60–70% storage using Opus ~48–64 kbps with automatic nearest-stream fallback."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
+                    OfflineDownloadQuality.entries.forEach { option ->
+                        val selected = settings.offlineDownloadQuality == option
+                        val titleText = if (isIndo) option.labelId else option.labelEn
+                        val estimateText = if (isIndo) option.estimateId else option.estimateEn
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (selected) NoctyPalette.LimeVolt.copy(alpha = 0.14f) else colors.glassSurface,
+                            border = BorderStroke(
+                                width = if (selected) 1.2.dp else 0.7.dp,
+                                color = if (selected) NoctyPalette.LimeVolt else colors.glassBorderMid
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable {
+                                    onUpdateSettings { it.copy(offlineDownloadQuality = option) }
+                                }
+                                .testTag("settings_offline_quality_${option.code}")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = titleText,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = if (isIndo) "Estimasi ukuran: $estimateText" else "Estimated size: $estimateText",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textSecondary
+                                    )
+                                }
+                                if (selected) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CheckCircle,
+                                        contentDescription = if (isIndo) "Dipilih" else "Selected",
+                                        tint = NoctyPalette.LimeVolt,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Feature 2: Smart Storage Cap & Auto-Evict
+        item {
+            IosSectionHeader(if (isIndo) "Smart Storage Cap & Auto-Evict" else "Smart Storage Cap & Auto-Evict")
+            IosInsetGroupedContainer {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (isIndo) "Kapasitas Offline Terpakai" else "Offline Storage Used",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.textSecondary
+                        )
+                        Text(
+                            text = "$usedFormatted / $quotaLabel • $trackCountText",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isQuotaExceeded) NoctyPalette.ErrorRose else colors.textPrimary,
+                            modifier = Modifier.testTag("settings_offline_usage_label")
+                        )
+                    }
+
+                    if (quota.limitBytes > 0L) {
+                        LinearProgressIndicator(
+                            progress = { quotaProgress },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(8.dp)
+                                .clip(CircleShape),
+                            color = if (isQuotaExceeded || quotaProgress > 0.9f) NoctyPalette.ErrorRose else NoctyPalette.LimeVolt,
+                            trackColor = colors.glassBorderMid,
+                            strokeCap = StrokeCap.Round
+                        )
+                    }
+
+                    Text(
+                        text = if (isIndo) "Batas Kuota Lagu Offline" else "Offline Quota Limit",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.textSecondary
+                    )
+
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        items(OfflineStorageQuota.entries, key = { it.code }) { quotaOption ->
+                            val selected = quota == quotaOption
+                            Surface(
+                                shape = CircleShape,
+                                color = if (selected) NoctyPalette.LimeVolt.copy(alpha = 0.18f) else colors.glassSurface,
+                                border = BorderStroke(
+                                    width = if (selected) 1.2.dp else 0.7.dp,
+                                    color = if (selected) NoctyPalette.LimeVolt else colors.glassBorderMid
+                                ),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        onUpdateSettings { it.copy(offlineStorageQuota = quotaOption) }
+                                    }
+                                    .testTag("settings_offline_quota_${quotaOption.code}")
+                            ) {
+                                Text(
+                                    text = if (isIndo) quotaOption.labelId else quotaOption.labelEn,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (selected) NoctyPalette.LimeVolt else colors.textPrimary,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    IosInsetGroupedToggleRow(
+                        icon = Icons.Outlined.DeleteOutline,
+                        title = if (isIndo) "Auto-Hapus Pintar (> 30 hari)" else "Smart Auto-Evict (> 30 days)",
+                        checked = settings.smartAutoEvictEnabled,
+                        onCheckedChange = { enabled ->
+                            onUpdateSettings { it.copy(smartAutoEvictEnabled = enabled) }
+                        },
+                        showDivider = false,
+                        testTag = "settings_smart_auto_evict_toggle"
+                    )
+                    Text(
+                        text = if (isIndo) {
+                            "Otomatis menghapus file offline lama yang tidak dikunci saat tidak diputar > 30 hari atau melebihi kuota (LRU)."
+                        } else {
+                            "Automatically removes unpinned offline files unplayed for > 30 days or when exceeding quota (LRU)."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
+
+                    // Daftar Lagu Offline + Pin / Kunci Offline
+                    Text(
+                        text = if (isIndo) "Daftar Lagu Offline (${completedOfflineTracks.size})" else "Offline Tracks (${completedOfflineTracks.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = colors.textPrimary
+                    )
+                    if (completedOfflineTracks.isEmpty()) {
+                        Text(
+                            text = if (isIndo) {
+                                "Belum ada lagu offline. Unduh lagu dari pemutar atau halaman Home agar tampil di sini dan bisa dikunci (Pin)."
+                            } else {
+                                "No offline tracks yet. Download a song to manage and pin it here."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary
+                        )
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            completedOfflineTracks.forEach { entity ->
+                                val itemTrack = entity.toOfflineTrack()
+                                val itemBytes = entity.localFilePath
+                                    ?.let { java.io.File(it).takeIf { f -> f.exists() }?.length() }
+                                    ?: entity.fileSizeBytes
+                                val sizeText = "%.1f MB".format(itemBytes / (1024.0 * 1024.0))
+                                val codecBadge = buildString {
+                                    if (entity.codecLabel.isNotBlank()) append(entity.codecLabel)
+                                    if (entity.bitrateKbps > 0) {
+                                        if (isNotEmpty()) append(" ")
+                                        append("${entity.bitrateKbps} kbps")
+                                    }
+                                    if (isNotEmpty()) append(" • ")
+                                    append(sizeText)
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = colors.glassSurface,
+                                    border = BorderStroke(
+                                        0.7.dp,
+                                        if (entity.isPinned) NoctyPalette.LimeVolt.copy(alpha = 0.5f) else colors.glassBorderMid
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .clickable { onPlayOfflineTrack(itemTrack) }
+                                        .testTag("settings_offline_track_${entity.trackId}")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        NoctyCoverArt(
+                                            coverUrl = itemTrack.coverUrl,
+                                            contentDescription = itemTrack.title,
+                                            modifier = Modifier
+                                                .size(42.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = itemTrack.title,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = colors.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "${itemTrack.artist} • $codecBadge",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.textSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { onToggleDownloadPinned(entity.trackId) },
+                                            modifier = Modifier.testTag("settings_offline_pin_${entity.trackId}")
+                                        ) {
+                                            Icon(
+                                                imageVector = if (entity.isPinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
+                                                contentDescription = if (entity.isPinned) {
+                                                    if (isIndo) "Lepas Kunci Offline" else "Unpin Offline Track"
+                                                } else {
+                                                    if (isIndo) "Pin / Kunci Offline" else "Pin / Lock Offline"
+                                                },
+                                                tint = if (entity.isPinned) NoctyPalette.LimeVolt else colors.textSecondary
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { onDeleteDownload(entity.trackId) },
+                                            modifier = Modifier.testTag("settings_offline_delete_${entity.trackId}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.DeleteOutline,
+                                                contentDescription = if (isIndo) "Hapus Unduhan Offline" else "Delete Offline Download",
+                                                tint = NoctyPalette.ErrorRose
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

@@ -3,6 +3,10 @@ package com.example.player
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.MediaPlayer
+import android.media.audiofx.DynamicsProcessing
+import android.media.audiofx.LoudnessEnhancer
+import android.os.Build
+import com.example.data.model.RadioDjVoiceStyle
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -32,6 +36,8 @@ class NoctyRadioDjMixer(private val context: Context) {
     private var activeBroadcastJob: Job? = null
     private var chimePlayer: MediaPlayer? = null
     private var voicePlayer: MediaPlayer? = null
+    private var voiceLoudnessEnhancer: LoudnessEnhancer? = null
+    private var voiceSoftLimiter: DynamicsProcessing? = null
     private var currentDuckVolume: Float = 1.0f
 
     private val chimeFile: File by lazy {
@@ -45,6 +51,7 @@ class NoctyRadioDjMixer(private val context: Context) {
     fun startBroadcast(
         audioFile: File,
         isMiniPodcast: Boolean,
+        voiceStyle: RadioDjVoiceStyle = RadioDjVoiceStyle.COWOK,
         onSetMusicDuckVolume: (Float) -> Unit,
         onSpeakingStarted: () -> Unit,
         onFinished: () -> Unit
@@ -52,13 +59,13 @@ class NoctyRadioDjMixer(private val context: Context) {
         scope.launch {
             activeBroadcastJob?.cancelAndJoin()
             activeBroadcastJob = launch {
-                val duckTarget = if (isMiniPodcast) 0.16f else 0.20f
+                val duckTarget = 0.10f
                 try {
-                    // 1. Smoothly duck background music down
+                    // 1. Smoothly fade background music down (~550ms) before announcer speaks
                     rampVolume(
                         from = currentDuckVolume,
                         to = duckTarget,
-                        durationMs = 380L,
+                        durationMs = 550L,
                         onStep = { v ->
                             currentDuckVolume = v
                             onSetMusicDuckVolume(v)
@@ -69,20 +76,20 @@ class NoctyRadioDjMixer(private val context: Context) {
 
                     // 2. Soft 0.4s radio chime before DJ speaks
                     withContext(Dispatchers.IO) {
-                        playSingleShotFile(chimeFile, isChime = true)
+                        playSingleShotFile(chimeFile, isChime = true, voiceStyle = voiceStyle)
                     }
                     if (!isActive) return@launch
 
-                    // 3. Play DJ voice audio (short transition or 20-40s Mini-Podcast)
+                    // 3. Play DJ voice audio (short transition, long story, or Mini-Podcast)
                     withContext(Dispatchers.IO) {
-                        playSingleShotFile(audioFile, isChime = false)
+                        playSingleShotFile(audioFile, isChime = false, voiceStyle = voiceStyle)
                     }
                 } finally {
-                    // 4. Smoothly restore music back to 100%
+                    // 4. Smoothly fade music back up (~750ms) to 100% after broadcast ends
                     rampVolume(
                         from = currentDuckVolume,
                         to = 1.0f,
-                        durationMs = 450L,
+                        durationMs = 750L,
                         onStep = { v ->
                             currentDuckVolume = v
                             onSetMusicDuckVolume(v)
@@ -110,8 +117,8 @@ class NoctyRadioDjMixer(private val context: Context) {
         durationMs: Long,
         onStep: (Float) -> Unit
     ) {
-        val steps = 8
-        val stepDelay = (durationMs / steps).coerceAtLeast(25L)
+        val steps = 16
+        val stepDelay = (durationMs / steps).coerceAtLeast(20L)
         for (i in 1..steps) {
             val t = i.toFloat() / steps.toFloat()
             val eased = t * t * (3f - 2f * t)
@@ -121,7 +128,11 @@ class NoctyRadioDjMixer(private val context: Context) {
         }
     }
 
-    private suspend fun playSingleShotFile(file: File, isChime: Boolean) {
+    private suspend fun playSingleShotFile(
+        file: File,
+        isChime: Boolean,
+        voiceStyle: RadioDjVoiceStyle = RadioDjVoiceStyle.COWOK
+    ) {
         if (!file.exists() || file.length() < 256L) return
         val done = CompletableDeferred<Unit>()
         val player = MediaPlayer()
@@ -137,7 +148,7 @@ class NoctyRadioDjMixer(private val context: Context) {
                 .build()
             player.setAudioAttributes(attrs)
             player.setDataSource(file.absolutePath)
-            val vol = if (isChime) 0.34f else 1.0f
+            val vol = if (isChime) 0.30f else 1.0f
             player.setVolume(vol, vol)
             player.setOnCompletionListener {
                 if (!done.isCompleted) done.complete(Unit)
@@ -147,11 +158,57 @@ class NoctyRadioDjMixer(private val context: Context) {
                 true
             }
             player.prepare()
+            if (!isChime) {
+                val gainMb = when (voiceStyle) {
+                    RadioDjVoiceStyle.CEWEK -> 450 // +4.5 dB gentle clarity without clipping
+                    RadioDjVoiceStyle.COWOK -> 250 // +2.5 dB balanced warmth without clipping
+                }
+                releaseVoiceEffects()
+                voiceLoudnessEnhancer = runCatching {
+                    LoudnessEnhancer(player.audioSessionId).apply {
+                        setTargetGain(gainMb)
+                        enabled = true
+                    }
+                }.getOrNull()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    voiceSoftLimiter = runCatching {
+                        val dpConfig = DynamicsProcessing.Config.Builder(
+                            DynamicsProcessing.VARIANT_FAVOR_TIME_RESOLUTION,
+                            2,
+                            false,
+                            0,
+                            false,
+                            0,
+                            false,
+                            0,
+                            true
+                        ).build()
+                        DynamicsProcessing(0, player.audioSessionId, dpConfig).apply {
+                            setLimiterAllChannelsTo(
+                                DynamicsProcessing.Limiter(
+                                    true,
+                                    true,
+                                    0,
+                                    1.0f,
+                                    45.0f,
+                                    10.0f,
+                                    -1.5f,
+                                    0.0f
+                                )
+                            )
+                            enabled = true
+                        }
+                    }.getOrNull()
+                }
+            }
             player.start()
             done.await()
         } catch (_: Throwable) {
             if (!done.isCompleted) done.complete(Unit)
         } finally {
+            if (!isChime) {
+                releaseVoiceEffects()
+            }
             runCatching {
                 if (player.isPlaying) player.stop()
             }
@@ -161,7 +218,23 @@ class NoctyRadioDjMixer(private val context: Context) {
         }
     }
 
+    private fun releaseVoiceEffects() {
+        runCatching {
+            voiceLoudnessEnhancer?.enabled = false
+            voiceLoudnessEnhancer?.release()
+        }
+        voiceLoudnessEnhancer = null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching {
+                voiceSoftLimiter?.enabled = false
+                voiceSoftLimiter?.release()
+            }
+        }
+        voiceSoftLimiter = null
+    }
+
     private fun releasePlayers() {
+        releaseVoiceEffects()
         runCatching {
             chimePlayer?.let {
                 if (it.isPlaying) it.stop()

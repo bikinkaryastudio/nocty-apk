@@ -42,6 +42,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -800,6 +801,7 @@ fun NowPlayingSheet(
                         }
 
                         Row(
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
@@ -809,42 +811,14 @@ fun NowPlayingSheet(
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (colors.isDark) Color.White.copy(alpha = 0.65f) else colors.textSecondary,
                                 maxLines = 1,
+                                softWrap = false,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier
-                                    .weight(1f, fill = false)
+                                    .weight(1f)
                                     .clip(RoundedCornerShape(8.dp))
                                     .clickable { onOpenArtistProfile(track.artist) }
                                     .testTag("now_playing_artist_link")
                             )
-
-                            val rateKhz = if (playbackState.streamSampleRateHz >= 1000) {
-                                val khz = playbackState.streamSampleRateHz / 1000.0
-                                if (khz % 1.0 == 0.0) "${khz.toInt()} kHz" else "${"%.1f".format(khz)} kHz"
-                            } else "44.1 kHz"
-                            val streamPrefix = when {
-                                playbackState.activeStreamTier == AudioStreamTier.TIER1_LOCAL -> "Local • "
-                                playbackState.isCurrentTrackCachedOffline ||
-                                    playbackState.activeStreamTier == AudioStreamTier.TIER2_OFFLINE_CACHE -> "Offline • "
-                                else -> ""
-                            }
-                            val tierBadge = "$streamPrefix${playbackState.streamCodecLabel} • ${playbackState.resolvedBitrateKbps} kbps • $rateKhz"
-                            Surface(
-                                shape = CircleShape,
-                                color = Color.White.copy(alpha = 0.10f),
-                                border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.22f))
-                            ) {
-                                Text(
-                                    text = tierBadge,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = JetBrainsMonoFontFamily,
-                                        fontFeatureSettings = "tnum"
-                                    ),
-                                    color = colors.textSecondary,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                )
-                            }
                         }
 
                         if (copiedBanner) {
@@ -975,6 +949,43 @@ fun NowPlayingSheet(
                     }
                 }
 
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val rateKhz = if (playbackState.streamSampleRateHz >= 1000) {
+                        val khz = playbackState.streamSampleRateHz / 1000.0
+                        if (khz % 1.0 == 0.0) "${khz.toInt()} kHz" else "${"%.1f".format(khz)} kHz"
+                    } else "44.1 kHz"
+                    val streamPrefix = when {
+                        playbackState.activeStreamTier == AudioStreamTier.TIER1_LOCAL -> "Local • "
+                        playbackState.isCurrentTrackCachedOffline ||
+                            playbackState.activeStreamTier == AudioStreamTier.TIER2_OFFLINE_CACHE -> "Offline • "
+                        else -> ""
+                    }
+                    val tierBadge = "$streamPrefix${playbackState.streamCodecLabel} • ${playbackState.resolvedBitrateKbps} kbps • $rateKhz"
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.White.copy(alpha = 0.10f),
+                        border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.22f))
+                    ) {
+                        Text(
+                            text = tierBadge,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            color = colors.textSecondary,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+
                 Spacer(modifier = Modifier.height(4.dp))
 
                 // Clean minimalist flat seek bar: thin translucent track, solid white progress, smooth round thumb
@@ -1095,18 +1106,18 @@ fun NowPlayingSheet(
                         if (radioDjRoast.isSpicy) radioDjRoast.spicyCommentaryEn else radioDjRoast.commentaryEn
                     }
                     LiquidGlassSurface(
-                        shape = RoundedCornerShape(18.dp),
-                        accentBorderColor = NoctyPalette.AuroraViolet.copy(alpha = 0.45f),
+                        shape = RoundedCornerShape(14.dp),
+                        accentBorderColor = NoctyPalette.AuroraViolet.copy(alpha = 0.42f),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(bottom = 8.dp)
+                            .padding(bottom = 6.dp)
                             .testTag("now_playing_radio_dj_card")
                     ) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -1115,78 +1126,108 @@ fun NowPlayingSheet(
                             ) {
                                 IosEmojiText(
                                     text = "${radioDjRoast.emoji} ${if (isIndonesian) radioDjRoast.headlineId else radioDjRoast.headlineEn}",
-                                    style = MaterialTheme.typography.labelMedium,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
                                     color = NoctyPalette.CyanPrism,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
+                                Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = "${radioDjRoast.repeatCount}x",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                                     color = colors.textSecondary
                                 )
                             }
                             IosEmojiText(
                                 text = djComment,
-                                style = MaterialTheme.typography.bodySmall,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 15.sp
+                                ),
                                 color = colors.textPrimary,
-                                maxLines = 3,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = colors.pillBackground,
+                                Box(
                                     modifier = Modifier
+                                        .minimumInteractiveComponentSize()
                                         .clip(CircleShape)
                                         .clickable(onClick = onDismissRadioDj)
-                                        .testTag("radio_dj_continue_button")
+                                        .testTag("radio_dj_continue_button"),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    Text(
-                                        text = if (isIndonesian) "Lanjut Dengar" else "Keep Listening",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.textPrimary,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                    )
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = colors.pillBackground
+                                    ) {
+                                        Text(
+                                            text = if (isIndonesian) "Lanjut Dengar" else "Keep Listening",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                            color = colors.textPrimary,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                        )
+                                    }
                                 }
-                                Surface(
-                                    shape = CircleShape,
-                                    color = if (radioDjRoast.isSpicy) {
-                                        Color(0xFFFF453A).copy(alpha = 0.25f)
-                                    } else {
-                                        NoctyPalette.AuroraViolet.copy(alpha = 0.22f)
-                                    },
+                                Box(
                                     modifier = Modifier
+                                        .minimumInteractiveComponentSize()
                                         .clip(CircleShape)
                                         .clickable(onClick = onMakeRadioDjSpicy)
-                                        .testTag("radio_dj_spicy_button")
+                                        .testTag("radio_dj_spicy_button"),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    IosEmojiText(
-                                        text = if (isIndonesian) "Roast Pedas 🔥" else "Spicy Roast 🔥",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.textPrimary,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                    )
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = if (radioDjRoast.isSpicy) {
+                                            Color(0xFFFF453A).copy(alpha = 0.25f)
+                                        } else {
+                                            NoctyPalette.AuroraViolet.copy(alpha = 0.22f)
+                                        }
+                                    ) {
+                                        IosEmojiText(
+                                            text = if (isIndonesian) "Roast Pedas 🔥" else "Spicy Roast 🔥",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                            color = colors.textPrimary,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                        )
+                                    }
                                 }
-                                Surface(
-                                    shape = CircleShape,
-                                    color = NoctyPalette.CyanPrism.copy(alpha = 0.22f),
+                                Box(
                                     modifier = Modifier
+                                        .minimumInteractiveComponentSize()
                                         .clip(CircleShape)
                                         .clickable { onShareRadioDjCard(radioDjRoast) }
-                                        .testTag("radio_dj_share_button")
+                                        .testTag("radio_dj_share_button"),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    Text(
-                                        text = if (isIndonesian) "Kartu 9:16" else "9:16 Card",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.textPrimary,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                    )
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = NoctyPalette.CyanPrism.copy(alpha = 0.22f)
+                                    ) {
+                                        Text(
+                                            text = if (isIndonesian) "Kartu 9:16" else "9:16 Card",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                            color = colors.textPrimary,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -3767,16 +3808,10 @@ private fun SyncedLyricsStage(
     }
 
     val currentLineStartMs = lyrics.getOrNull(activeIndex)?.timestampMs ?: 0L
-    val nextLineStartMs = lyrics.getOrNull(activeIndex + 1)?.timestampMs
-        ?: durationMs.coerceAtLeast(currentLineStartMs + 4_000L)
-    val lineSpanMs = (nextLineStartMs - currentLineStartMs).coerceAtLeast(600L)
-    val activeLineProgress = if (activeIndex >= 0) {
-        ((effectiveMs - currentLineStartMs).toFloat() / lineSpanMs.toFloat()).coerceIn(0f, 1f)
-    } else 0f
-
     var isManualBrowsing by remember(track.id) { mutableStateOf(false) }
     var isProgrammaticScroll by remember(track.id) { mutableStateOf(false) }
     var resyncNonce by remember(track.id) { mutableIntStateOf(0) }
+    var longPressedLyricIndex by remember(track.id) { mutableStateOf<Int?>(null) }
 
     LaunchedEffect(listState.isScrollInProgress) {
         if (listState.isScrollInProgress && !isProgrammaticScroll) {
@@ -3904,7 +3939,13 @@ private fun SyncedLyricsStage(
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                    onClick = onCloseLyrics
+                    onClick = {
+                        if (longPressedLyricIndex != null) {
+                            longPressedLyricIndex = null
+                        } else {
+                            onCloseLyrics()
+                        }
+                    }
                 )
         ) {
             val viewportHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
@@ -4001,8 +4042,10 @@ private fun SyncedLyricsStage(
                             val dist = kotlin.math.abs(idx - activeIndex)
                             val isActive = idx == activeIndex
                             val isPast = idx < activeIndex
+                            val isLongPressed = longPressedLyricIndex == idx
 
                             val targetAlpha = when {
+                                isLongPressed -> 1f
                                 isActive -> 1f
                                 isPast -> 0.36f
                                 dist == 1 -> 0.56f
@@ -4015,7 +4058,7 @@ private fun SyncedLyricsStage(
                                 label = "lyricAlpha"
                             )
                             val activeScale by animateFloatAsState(
-                                targetValue = if (isActive) 1.03f else 1f,
+                                targetValue = if (isActive || isLongPressed) 1.03f else 1f,
                                 animationSpec = spring(
                                     dampingRatio = Spring.DampingRatioNoBouncy,
                                     stiffness = Spring.StiffnessMediumLow
@@ -4023,25 +4066,25 @@ private fun SyncedLyricsStage(
                                 label = "lyricScale"
                             )
                             val highlightBg by animateColorAsState(
-                                targetValue = if (isActive) {
+                                targetValue = if (isLongPressed) {
                                     accentColor.copy(alpha = 0.16f)
                                 } else {
                                     Color.Transparent
                                 },
-                                animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+                                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
                                 label = "lyricHighlightBg"
                             )
                             val highlightBorder by animateColorAsState(
-                                targetValue = if (isActive) {
-                                    accentColor.copy(alpha = 0.38f)
+                                targetValue = if (isLongPressed) {
+                                    accentColor.copy(alpha = 0.42f)
                                 } else {
                                     Color.Transparent
                                 },
-                                animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+                                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
                                 label = "lyricHighlightBorder"
                             )
                             val blurRadius = when {
-                                isActive || isManualBrowsing -> 0.dp
+                                isActive || isLongPressed || isManualBrowsing -> 0.dp
                                 dist == 1 -> 0.45.dp
                                 dist == 2 -> 1.3.dp
                                 else -> 2.4.dp
@@ -4068,14 +4111,14 @@ private fun SyncedLyricsStage(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .minimumInteractiveComponentSize()
-                                    .clip(RoundedCornerShape(18.dp))
+                                    .clip(RoundedCornerShape(16.dp))
                                     .background(highlightBg)
                                     .then(
-                                        if (isActive) {
+                                        if (isLongPressed) {
                                             Modifier.border(
                                                 0.9.dp,
                                                 highlightBorder,
-                                                RoundedCornerShape(18.dp)
+                                                RoundedCornerShape(16.dp)
                                             )
                                         } else {
                                             Modifier
@@ -4084,95 +4127,146 @@ private fun SyncedLyricsStage(
                                     .combinedClickable(
                                         onClick = {
                                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            longPressedLyricIndex = null
                                             isManualBrowsing = false
                                             onSeekTo(line.timestampMs)
                                             resyncNonce++
                                         },
                                         onLongClick = {
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            onOpenLyricCard(line.text)
+                                            if (longPressedLyricIndex == idx) {
+                                                longPressedLyricIndex = null
+                                            } else {
+                                                longPressedLyricIndex = idx
+                                                isManualBrowsing = true
+                                            }
                                         }
                                     )
-                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                                    .padding(horizontal = 10.dp, vertical = 9.dp)
                                     .testTag("lyrics_line_$idx"),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.Top
-                                ) {
-                                    IosEmojiText(
-                                        text = line.text,
-                                        style = MaterialTheme.typography.headlineMedium.copy(
-                                            fontFamily = PlusJakartaSansFontFamily,
-                                            fontSize = fontSize,
-                                            lineHeight = lineHeight,
-                                            letterSpacing = letterSpacing,
-                                            shadow = if (isActive) {
-                                                Shadow(
-                                                    color = accentColor.copy(alpha = 0.55f),
-                                                    offset = Offset.Zero,
-                                                    blurRadius = 18f
-                                                )
-                                            } else null
-                                        ),
-                                        fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                        color = Color.White.copy(alpha = animatedAlpha),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .graphicsLayer {
-                                                scaleX = activeScale
-                                                scaleY = activeScale
-                                                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0.5f)
-                                            }
-                                            .then(if (blurRadius > 0.dp) Modifier.blur(blurRadius) else Modifier)
-                                    )
+                                IosEmojiText(
+                                    text = line.text,
+                                    style = MaterialTheme.typography.headlineMedium.copy(
+                                        fontFamily = PlusJakartaSansFontFamily,
+                                        fontSize = fontSize,
+                                        lineHeight = lineHeight,
+                                        letterSpacing = letterSpacing,
+                                        shadow = if (isActive) {
+                                            Shadow(
+                                                color = accentColor.copy(alpha = 0.50f),
+                                                offset = Offset.Zero,
+                                                blurRadius = 16f
+                                            )
+                                        } else null
+                                    ),
+                                    fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                    color = Color.White.copy(alpha = animatedAlpha),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .graphicsLayer {
+                                            scaleX = activeScale
+                                            scaleY = activeScale
+                                            transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0.5f)
+                                        }
+                                        .then(if (blurRadius > 0.dp) Modifier.blur(blurRadius) else Modifier)
+                                )
 
-                                    if (isActive || isManualBrowsing) {
-                                        Spacer(modifier = Modifier.width(8.dp))
+                                AnimatedVisibility(
+                                    visible = isLongPressed,
+                                    enter = fadeIn(tween(180)),
+                                    exit = fadeOut(tween(150))
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
                                         Text(
                                             text = formatDurationMs(line.timestampMs),
                                             style = MaterialTheme.typography.labelSmall.copy(
                                                 fontFamily = JetBrainsMonoFontFamily,
                                                 fontFeatureSettings = "tnum"
                                             ),
-                                            color = if (isActive) {
-                                                Color.White.copy(alpha = 0.85f)
-                                            } else {
-                                                Color.White.copy(alpha = 0.45f)
-                                            },
-                                            modifier = Modifier.padding(top = 5.dp)
+                                            color = Color.White.copy(alpha = 0.88f)
                                         )
-                                    }
-                                }
-
-                                AnimatedVisibility(
-                                    visible = isActive,
-                                    enter = fadeIn(tween(220)),
-                                    exit = fadeOut(tween(180))
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(2.5.dp)
-                                            .clip(CircleShape)
-                                            .background(Color.White.copy(alpha = 0.14f))
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth(activeLineProgress.coerceIn(0.02f, 1f))
-                                                .fillMaxHeight()
-                                                .clip(CircleShape)
-                                                .background(
-                                                    Brush.horizontalGradient(
-                                                        listOf(
-                                                            accentColor,
-                                                            Color.White
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .clip(CircleShape)
+                                                    .clickable {
+                                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        longPressedLyricIndex = null
+                                                        isManualBrowsing = false
+                                                        onSeekTo(line.timestampMs)
+                                                        resyncNonce++
+                                                    }
+                                                    .testTag("lyrics_longpress_play_$idx"),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Surface(
+                                                    shape = CircleShape,
+                                                    color = Color.White.copy(alpha = 0.14f)
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.PlayArrow,
+                                                            contentDescription = null,
+                                                            tint = Color.White,
+                                                            modifier = Modifier.size(13.dp)
                                                         )
-                                                    )
-                                                )
-                                        )
+                                                        Text(
+                                                            text = if (isIndonesian) "Putar" else "Play",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = Color.White
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .clip(CircleShape)
+                                                    .clickable {
+                                                        longPressedLyricIndex = null
+                                                        onOpenLyricCard(line.text)
+                                                    }
+                                                    .testTag("lyrics_longpress_card_$idx"),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Surface(
+                                                    shape = CircleShape,
+                                                    color = accentColor.copy(alpha = 0.34f)
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Share,
+                                                            contentDescription = null,
+                                                            tint = Color.White,
+                                                            modifier = Modifier.size(13.dp)
+                                                        )
+                                                        Text(
+                                                            text = if (isIndonesian) "Kartu Lirik" else "Lyric Card",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = Color.White
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }

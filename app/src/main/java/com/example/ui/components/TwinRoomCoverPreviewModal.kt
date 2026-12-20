@@ -179,10 +179,10 @@ fun TwinRoomCoverPreviewModal(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xFF07080D))
+                .background(Color.Black)
                 .testTag("twin_room_cover_preview_modal")
         ) {
-            // Subtle blurred album cover layer + Palette dark ambient gradient
+            // Subtle blurred album cover layer + Palette dark ambient gradient fading to #000000
             if (!room.currentTrackCover.isNullOrBlank()) {
                 AsyncImage(
                     model = room.currentTrackCover,
@@ -190,7 +190,7 @@ fun TwinRoomCoverPreviewModal(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxSize()
-                        .alpha(0.22f)
+                        .alpha(0.24f)
                         .blur(38.dp)
                 )
             }
@@ -201,10 +201,10 @@ fun TwinRoomCoverPreviewModal(
                     .background(
                         Brush.verticalGradient(
                             colorStops = arrayOf(
-                                0.0f to animatedPrimary.copy(alpha = 0.72f),
-                                0.42f to animatedSecondary.copy(alpha = 0.78f),
-                                0.78f to Color(0xEE0B0C13),
-                                1.0f to Color(0xFF07080D)
+                                0.0f to animatedPrimary.copy(alpha = 0.78f),
+                                0.42f to animatedSecondary.copy(alpha = 0.80f),
+                                0.78f to Color(0xEE040507),
+                                1.0f to Color.Black
                             )
                         )
                     )
@@ -229,8 +229,8 @@ fun TwinRoomCoverPreviewModal(
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.12f))
-                            .border(0.8.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                            .background(Color.Black.copy(alpha = 0.34f))
+                            .border(0.7.dp, Color.White.copy(alpha = 0.20f), CircleShape)
                             .testTag("room_preview_close_button")
                     ) {
                         Icon(
@@ -239,6 +239,41 @@ fun TwinRoomCoverPreviewModal(
                             tint = Color.White,
                             modifier = Modifier.size(22.dp)
                         )
+                    }
+
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.36f),
+                        border = BorderStroke(0.7.dp, Color.White.copy(alpha = 0.18f)),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(CircleShape)
+                            .clickable { clipboard.setText(AnnotatedString(room.code)) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(NoctyPalette.SuccessMint)
+                            )
+                            Text(
+                                text = room.code,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.ContentCopy,
+                                contentDescription = if (isIndo) "Salin kode" else "Copy code",
+                                tint = Color.White.copy(alpha = 0.72f),
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
                     }
 
                     Box {
@@ -276,11 +311,9 @@ fun TwinRoomCoverPreviewModal(
                                 onClick = {
                                     showMenu = false
                                     runCatching {
-                                        val shareText = if (isIndo) {
-                                            "Yuk gabung room '${room.name}' di NOCTY (Kode: ${room.code}) • nocty://twin/${room.code}"
-                                        } else {
-                                            "Join '${room.name}' on NOCTY (Code: ${room.code}) • nocty://twin/${room.code}"
-                                        }
+                                        val shareText = "Gabung dengerin bareng di NOCTY Twin! \uD83C\uDFA7\n" +
+                                            "Kode: ${room.code}\n" +
+                                            "https://nocty-official.galleryarkan.my.id/twin?code=${room.code}"
                                         val intent = Intent(Intent.ACTION_SEND).apply {
                                             type = "text/plain"
                                             putExtra(Intent.EXTRA_TEXT, shareText)

@@ -414,14 +414,23 @@ object NoctyMediaCache {
     suspend fun downloadTrackToOffline(
         context: Context,
         track: Track,
-        sourceUrl: String
+        sourceUrl: String,
+        preferredCodec: String? = null
     ): Result<Pair<String, Long>> = withContext(Dispatchers.IO) {
         runCatching {
-            val ext = if (sourceUrl.contains("webm", ignoreCase = true) || sourceUrl.contains("opus", ignoreCase = true)) {
-                "webm"
-            } else "m4a"
-            val outFile = File(offlineDir(context), "${sanitizeId(track.id)}.$ext")
-            val tempFile = File(offlineDir(context), "${sanitizeId(track.id)}.$ext.part")
+            val isOpusWebm = preferredCodec.equals("OPUS", ignoreCase = true) ||
+                sourceUrl.contains("webm", ignoreCase = true) ||
+                sourceUrl.contains("opus", ignoreCase = true) ||
+                sourceUrl.contains("itag=249", ignoreCase = true) ||
+                sourceUrl.contains("itag=250", ignoreCase = true) ||
+                sourceUrl.contains("itag=251", ignoreCase = true)
+            val ext = if (isOpusWebm) "webm" else "m4a"
+            val otherExt = if (ext == "webm") "m4a" else "webm"
+            val dir = offlineDir(context)
+            val cleanId = sanitizeId(track.id)
+            val outFile = File(dir, "$cleanId.$ext")
+            val staleOtherFile = File(dir, "$cleanId.$otherExt")
+            val tempFile = File(dir, "$cleanId.$ext.part")
 
             val policy = NoctyStreamHeaderBridge.resolvePolicy(sourceUrl)
             val reqBuilder = Request.Builder()
@@ -452,12 +461,23 @@ object NoctyMediaCache {
             }
 
             if (outFile.exists()) outFile.delete()
+            if (staleOtherFile.exists()) runCatching { staleOtherFile.delete() }
             if (!tempFile.renameTo(outFile)) {
                 tempFile.copyTo(outFile, overwrite = true)
                 tempFile.delete()
             }
             outFile.absolutePath to outFile.length()
         }
+    }
+
+    fun completedOfflineStorageBytes(downloads: Collection<DownloadEntity>): Long {
+        return downloads
+            .asSequence()
+            .filter { it.status == com.example.data.model.TrackDownloadStatus.COMPLETED.name }
+            .sumOf { entity ->
+                val f = entity.localFilePath?.let { File(it) }
+                if (f != null && f.exists()) f.length() else entity.fileSizeBytes.coerceAtLeast(0L)
+            }
     }
 
     fun offlineStorageBytes(context: Context): Long {

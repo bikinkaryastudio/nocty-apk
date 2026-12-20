@@ -11,7 +11,9 @@ import com.example.data.model.InAppNotificationItem
 import com.example.data.model.SocialFeedComment
 import com.example.data.model.SocialFeedItem
 import com.example.data.model.SocialUserProfile
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -34,19 +36,19 @@ class NoctySocialStore(private val context: Context) {
 
     val socialUsersFlow: Flow<List<SocialUserProfile>> = context.noctySocialDataStore.data.map { prefs ->
         decodeUsers(prefs)
-    }
+    }.flowOn(Dispatchers.Default)
 
     val socialFeedFlow: Flow<List<SocialFeedItem>> = context.noctySocialDataStore.data.map { prefs ->
         decodeFeed(prefs)
-    }
+    }.flowOn(Dispatchers.Default)
 
     val myListeningNoteFlow: Flow<String> = context.noctySocialDataStore.data.map { prefs ->
         prefs[Keys.MY_LISTENING_NOTE] ?: ""
-    }
+    }.flowOn(Dispatchers.Default)
 
     val notificationsFlow: Flow<List<InAppNotificationItem>> = context.noctySocialDataStore.data.map { prefs ->
         decodeNotifications(prefs)
-    }
+    }.flowOn(Dispatchers.Default)
 
     suspend fun setMyListeningNote(note: String) {
         context.noctySocialDataStore.edit { prefs ->
@@ -82,6 +84,32 @@ class NoctySocialStore(private val context: Context) {
             prefs[Keys.SOCIAL_USERS_JSON] = json.encodeToString(updated)
         }
         return target
+    }
+
+    suspend fun upsertDiscoveredUsers(users: List<SocialUserProfile>) {
+        if (users.isEmpty()) return
+        context.noctySocialDataStore.edit { prefs ->
+            val current = decodeUsers(prefs)
+            val byId = current.associateByTo(LinkedHashMap()) { it.id }
+            for (incoming in users) {
+                val existing = byId[incoming.id]
+                byId[incoming.id] = if (existing != null) {
+                    existing.copy(
+                        username = incoming.username.ifBlank { existing.username },
+                        displayName = incoming.displayName.ifBlank { existing.displayName },
+                        friendCode = incoming.friendCode.ifBlank { existing.friendCode },
+                        bio = incoming.bio.ifBlank { existing.bio },
+                        avatarUrl = incoming.avatarUrl ?: existing.avatarUrl,
+                        streakDays = maxOf(existing.streakDays, incoming.streakDays),
+                        tierNumber = maxOf(existing.tierNumber, incoming.tierNumber),
+                        favoriteArtists = incoming.favoriteArtists.ifEmpty { existing.favoriteArtists }
+                    )
+                } else {
+                    incoming
+                }
+            }
+            prefs[Keys.SOCIAL_USERS_JSON] = json.encodeToString(byId.values.toList())
+        }
     }
 
     suspend fun reactToNote(userId: String, emoji: String) {

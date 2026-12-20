@@ -138,7 +138,7 @@ fun NoctyStudioScreen(
     currentTrack: Track?,
     fallbackTrack: Track?,
     profile: UserProfile = UserProfile(id = "guest", username = "sena_nocty", displayName = "Sena Ardhana"),
-    recapSummary: RecapSummary = RecapSummary(342, 7, 6, "Tengah Malam", currentTrack ?: fallbackTrack),
+    recapSummary: RecapSummary = RecapSummary(0, 0, 0, "Tengah Malam", currentTrack ?: fallbackTrack),
     recentTracks: List<Track> = emptyList(),
     playEvents: List<PlayEventEntity> = emptyList(),
     recentEntries: List<RecentTrackEntry> = emptyList(),

@@ -17,8 +17,8 @@ android {
     applicationId = "com.aistudio.nocty.xkqmvp"
     minSdk = 24
     targetSdk = 36
-    versionCode = 156
-    versionName = "1.5.6"
+    versionCode = 157
+    versionName = "1.5.7"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     resourceConfigurations += listOf("id", "en")
@@ -153,6 +153,8 @@ dependencies {
   implementation(libs.androidx.palette)
   // Haze Liquid Glass & Blur
   implementation(libs.haze)
+  // Lottie Compose
+  implementation(libs.lottie.compose)
   // Media3 ExoPlayer & MediaSession
   implementation(libs.androidx.media3.exoplayer)
   implementation(libs.androidx.media3.session)

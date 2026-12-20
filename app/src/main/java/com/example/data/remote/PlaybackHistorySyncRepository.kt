@@ -35,16 +35,18 @@ import kotlinx.coroutines.withContext
 class PlaybackHistorySyncRepository(
     context: Context,
     private val localLibraryRepository: NoctyLocalLibraryRepository,
-    private val supabase: SupabaseClient = SupabaseClientProvider.authClient
+    supabaseOverride: SupabaseClient? = null
 ) {
+    private val supabase: SupabaseClient by lazy { supabaseOverride ?: SupabaseClientProvider.authClient }
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val syncMutex = Mutex()
 
-    private val connectivityManager =
+    private val connectivityManager: ConnectivityManager? by lazy {
         appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    }
 
-    private val _isNetworkAvailable = MutableStateFlow(checkCurrentConnectivity())
+    private val _isNetworkAvailable = MutableStateFlow(true)
     val isNetworkAvailable: StateFlow<Boolean> = _isNetworkAvailable.asStateFlow()
 
     private val _isSyncing = MutableStateFlow(false)
@@ -59,9 +61,13 @@ class PlaybackHistorySyncRepository(
     private var registeredCallback: ConnectivityManager.NetworkCallback? = null
 
     init {
-        registerConnectivityObserver()
-        if (_isNetworkAvailable.value) {
-            triggerBackgroundSync()
+        scope.launch {
+            val online = checkCurrentConnectivity()
+            _isNetworkAvailable.value = online
+            registerConnectivityObserver()
+            if (online) {
+                triggerBackgroundSync()
+            }
         }
     }
 

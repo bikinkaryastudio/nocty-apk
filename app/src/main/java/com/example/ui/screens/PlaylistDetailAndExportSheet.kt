@@ -24,14 +24,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DataObject
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.TableChart
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -45,6 +48,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -86,12 +90,17 @@ fun PlaylistDetailModalSheet(
     onDismiss: () -> Unit,
     isResyncing: Boolean = false,
     onResyncPlaylist: (UserPlaylist) -> Unit = {},
-    onToggleKeepSynced: (Boolean) -> Unit = {}
+    onToggleKeepSynced: (Boolean) -> Unit = {},
+    onRenamePlaylist: (UserPlaylist, String) -> Unit = { _, _ -> },
+    onDeletePlaylist: (UserPlaylist) -> Unit = {},
+    onRemoveTrack: (Track) -> Unit = {}
 ) {
     val colors = NoctyTheme.colors
     val isIndo = LocalNoctyStrings.current.language == NoctyLanguage.INDONESIAN
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var filterQuery by remember { mutableStateOf("") }
+    var showRenameSheet by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
 
     val totalDurationText = remember(playlist.tracks) {
         val totalMin = (playlist.tracks.sumOf { it.durationMs } / 60_000L).coerceAtLeast(1L)
@@ -150,19 +159,49 @@ fun PlaylistDetailModalSheet(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = if (isIndo) {
-                            "${playlist.tracks.size} lagu • $totalDurationText"
-                        } else {
-                            "${playlist.tracks.size} tracks • $totalDurationText"
+                        text = buildString {
+                            append(
+                                if (isIndo) {
+                                    "${playlist.tracks.size} lagu • $totalDurationText"
+                                } else {
+                                    "${playlist.tracks.size} tracks • $totalDurationText"
+                                }
+                            )
+                            if (playlist.pendingSync) {
+                                append(if (isIndo) " • Menunggu sync" else " • Pending sync")
+                            }
                         },
                         style = MaterialTheme.typography.labelMedium.copy(
                             fontFamily = JetBrainsMonoFontFamily,
                             fontFeatureSettings = "tnum"
                         ),
-                        color = colors.textSecondary
+                        color = if (playlist.pendingSync) Color(0xFFFFD166) else colors.textSecondary
                     )
                 }
-                IconButton(onClick = onDismiss) {
+                IconButton(
+                    onClick = { showRenameSheet = true },
+                    modifier = Modifier.testTag("playlist_detail_rename_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Edit,
+                        contentDescription = if (isIndo) "Ubah nama playlist" else "Rename playlist",
+                        tint = Color.White
+                    )
+                }
+                IconButton(
+                    onClick = { showDeleteConfirm = true },
+                    modifier = Modifier.testTag("playlist_detail_delete_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = if (isIndo) "Hapus playlist" else "Delete playlist",
+                        tint = Color(0xFFFF6B6B)
+                    )
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("playlist_detail_close_btn")
+                ) {
                     Icon(Icons.Rounded.Close, contentDescription = "Close", tint = Color.White)
                 }
             }
@@ -371,11 +410,150 @@ fun PlaylistDetailModalSheet(
                                 ),
                                 color = colors.textSecondary
                             )
+                            IconButton(
+                                onClick = { onRemoveTrack(track) },
+                                modifier = Modifier.testTag("playlist_detail_remove_track_${track.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = if (isIndo) "Hapus lagu dari playlist" else "Remove track from playlist",
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
                 }
                 item {
                     Spacer(modifier = Modifier.height(16.dp))
+                }
+            }
+        }
+    }
+
+    if (showRenameSheet) {
+        RenamePlaylistGlassSheet(
+            initialName = playlist.name,
+            onDismiss = { showRenameSheet = false },
+            onSave = { newName ->
+                onRenamePlaylist(playlist, newName)
+                showRenameSheet = false
+            }
+        )
+    }
+
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            containerColor = Color(0xFF151822),
+            titleContentColor = Color.White,
+            textContentColor = colors.textSecondary,
+            title = {
+                Text(
+                    text = if (isIndo) "Hapus Playlist?" else "Delete Playlist?",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = if (isIndo) {
+                        "Playlist '${playlist.name}' akan dihapus dari perangkat dan akunmu."
+                    } else {
+                        "Playlist '${playlist.name}' will be removed from your device and account."
+                    }
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteConfirm = false
+                        onDeletePlaylist(playlist)
+                        onDismiss()
+                    },
+                    modifier = Modifier.testTag("playlist_detail_confirm_delete_btn")
+                ) {
+                    Text(
+                        text = if (isIndo) "Hapus" else "Delete",
+                        color = Color(0xFFFF6B6B),
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showDeleteConfirm = false },
+                    modifier = Modifier.testTag("playlist_detail_cancel_delete_btn")
+                ) {
+                    Text(
+                        text = if (isIndo) "Batal" else "Cancel",
+                        color = Color.White
+                    )
+                }
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RenamePlaylistGlassSheet(
+    initialName: String,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit
+) {
+    val isIndo = LocalNoctyStrings.current.language == NoctyLanguage.INDONESIAN
+    val colors = NoctyTheme.colors
+    var nameInput by remember(initialName) { mutableStateOf(initialName) }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = Color(0xF512141B),
+        scrimColor = Color.Black.copy(alpha = 0.65f),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Text(
+                text = if (isIndo) "Ubah Nama Playlist" else "Rename Playlist",
+                style = MaterialTheme.typography.titleLarge,
+                color = Color.White,
+                fontWeight = FontWeight.Bold
+            )
+            OutlinedTextField(
+                value = nameInput,
+                onValueChange = { nameInput = it },
+                singleLine = true,
+                label = { Text(if (isIndo) "Nama playlist baru" else "New playlist name") },
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("rename_playlist_input")
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                OutlinedButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("rename_playlist_cancel")
+                ) {
+                    Text(if (isIndo) "Batal" else "Cancel", color = colors.textSecondary)
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Button(
+                    onClick = { if (nameInput.isNotBlank()) onSave(nameInput.trim()) },
+                    enabled = nameInput.isNotBlank(),
+                    modifier = Modifier.testTag("rename_playlist_confirm")
+                ) {
+                    Text(if (isIndo) "Simpan" else "Save")
                 }
             }
         }

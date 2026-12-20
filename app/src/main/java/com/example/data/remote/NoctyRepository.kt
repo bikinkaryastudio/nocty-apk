@@ -2,6 +2,7 @@ package com.example.data.remote
 
 import android.content.Context
 import android.content.Intent
+import android.util.Log
 import com.example.data.local.LocalProfileOverrides
 import com.example.data.local.NoctyLocalLibraryRepository
 import com.example.data.local.PreferencesRepository
@@ -9,6 +10,7 @@ import com.example.data.model.ArtistProfileData
 import com.example.data.model.AudioQuality
 import com.example.data.model.CuratedMoodChannel
 import com.example.data.model.LyricLine
+import com.example.data.model.SocialUserProfile
 import com.example.data.model.SupabaseFavoriteDto
 import com.example.data.model.SupabaseProfileDto
 import com.example.data.model.Track
@@ -27,7 +29,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.io.File
@@ -48,9 +52,13 @@ class NoctyRepository(
     val musicCatalogApi: MusicCatalogApi = MusicCatalogApi(),
     val lrcLibApi: LrcLibApi = LrcLibApi(localLibraryRepository),
     private val liveCatalogRepository: LiveCatalogRepository? = null,
-    private val supabase: SupabaseClient = SupabaseClientProvider.authClient
+    supabaseOverride: SupabaseClient? = null
 ) {
-    val sessionStatus: Flow<SessionStatus> = supabase.auth.sessionStatus
+    private val supabase: SupabaseClient by lazy { supabaseOverride ?: SupabaseClientProvider.authClient }
+
+    val sessionStatus: Flow<SessionStatus> = flow {
+        emitAll(supabase.auth.sessionStatus)
+    }
 
     fun handleDeeplink(intent: Intent?) {
         if (intent == null) return
@@ -320,6 +328,14 @@ class NoctyRepository(
         runCatching { localLibraryRepository?.savePlaylist(playlist) }
     }
 
+    suspend fun deletePlaylistFromRoom(playlistId: String) {
+        runCatching { localLibraryRepository?.deletePlaylist(playlistId) }
+    }
+
+    suspend fun replacePlaylistsInRoom(playlists: List<UserPlaylist>) {
+        runCatching { localLibraryRepository?.replaceAllPlaylists(playlists) }
+    }
+
     suspend fun computeCacheSizeMb(context: Context): Double = withContext(Dispatchers.IO) {
         val cacheBytes = folderSizeBytes(context.cacheDir)
         val offlineBytes = NoctyMediaCache.offlineStorageBytes(context)
@@ -347,19 +363,21 @@ class NoctyRepository(
         if (isGuest || user == null) {
             return@withContext UserProfile(
                 id = "guest",
-                username = overrides.username ?: "sena_nocty",
+                username = (overrides.username ?: "sena_nocty").trim().removePrefix("@"),
                 displayName = overrides.displayName ?: "Sena Ardhana",
                 bio = overrides.bio ?: "Koleksi musik tengah malam & suara kaca cair di NOCTY",
                 moodStatus = overrides.moodStatus ?: "",
                 externalLink = overrides.externalLink ?: "",
                 avatarUrl = null,
                 localAvatarUri = overrides.localAvatarUri,
-                followersCount = 342,
-                followingCount = 6,
-                listeningMinutes = overrides.listeningMinutes ?: 342,
-                twinFriendsCount = 6,
-                dailyStreak = 7,
-                moodTags = overrides.moodTags ?: listOf("Tengah Malam", "Mellow", "Hi-Fi", "Fokus"),
+                followersCount = 0,
+                followingCount = 0,
+                listeningMinutes = overrides.listeningMinutes ?: 0,
+                twinFriendsCount = 0,
+                dailyStreak = 0,
+                moodTags = (overrides.moodTags ?: listOf("Tengah Malam", "Mellow", "Hi-Fi", "Fokus"))
+                    .map { it.trim().removePrefix("@") }
+                    .filter { it.isNotBlank() },
                 avatarStickers = overrides.avatarStickers ?: listOf("🙂", "😢", "😅"),
                 isGuest = true
             )
@@ -378,19 +396,21 @@ class NoctyRepository(
 
         UserProfile(
             id = user.id,
-            username = overrides.username ?: remoteProfile?.username ?: emailPrefix.lowercase(),
+            username = (overrides.username ?: remoteProfile?.username ?: emailPrefix.lowercase()).trim().removePrefix("@"),
             displayName = resolvedName,
             bio = overrides.bio ?: remoteProfile?.bio ?: "Koleksi musik tengah malam & suara kaca cair di NOCTY",
             moodStatus = overrides.moodStatus ?: "",
             externalLink = overrides.externalLink ?: "",
             avatarUrl = remoteProfile?.avatarUrl,
             localAvatarUri = overrides.localAvatarUri,
-            followersCount = remoteProfile?.listeningMinutes ?: 342,
-            followingCount = remoteProfile?.twinFriends ?: 6,
-            listeningMinutes = overrides.listeningMinutes ?: remoteProfile?.listeningMinutes ?: 342,
-            twinFriendsCount = remoteProfile?.twinFriends ?: 6,
-            dailyStreak = remoteProfile?.dailyStreak ?: 7,
-            moodTags = overrides.moodTags ?: remoteProfile?.moodTags ?: listOf("Tengah Malam", "Mellow", "Hi-Fi", "Fokus"),
+            followersCount = 0,
+            followingCount = remoteProfile?.twinFriends ?: 0,
+            listeningMinutes = overrides.listeningMinutes ?: remoteProfile?.listeningMinutes ?: 0,
+            twinFriendsCount = remoteProfile?.twinFriends ?: 0,
+            dailyStreak = remoteProfile?.dailyStreak ?: 0,
+            moodTags = (overrides.moodTags ?: remoteProfile?.moodTags ?: listOf("Tengah Malam", "Mellow", "Hi-Fi", "Fokus"))
+                .map { it.trim().removePrefix("@") }
+                .filter { it.isNotBlank() },
             avatarStickers = overrides.avatarStickers ?: listOf("🙂", "😢", "😅"),
             isGuest = false
         )
@@ -406,12 +426,16 @@ class NoctyRepository(
         moodStatus: String = current.moodStatus,
         externalLink: String = current.externalLink
     ): UserProfile = withContext(Dispatchers.IO) {
-        val cleanUsername = username.trim().removePrefix("@").ifBlank { current.username }
+        val cleanUsername = username.trim().removePrefix("@").ifBlank { current.username.removePrefix("@") }
         val cleanDisplayName = displayName.trim().ifBlank { current.displayName }
         val cleanBio = bio.trim().ifBlank { current.bio }
         val cleanMoodStatus = moodStatus.trim()
         val cleanLink = externalLink.trim()
-        val cleanTags = moodTags.take(4).ifEmpty { listOf("Tengah Malam") }
+        val cleanTags = moodTags
+            .map { it.trim().removePrefix("@") }
+            .filter { it.isNotBlank() }
+            .take(4)
+            .ifEmpty { listOf("Tengah Malam") }
 
         preferencesRepository.saveProfileOverrides(
             displayName = cleanDisplayName,
@@ -452,6 +476,17 @@ class NoctyRepository(
         )
     }
 
+    suspend fun syncDailyStreak(profile: UserProfile, streakCount: Int) = withContext(Dispatchers.IO) {
+        if (profile.isGuest) return@withContext
+        runCatching {
+            supabase.from("profiles").update(
+                mapOf("daily_streak" to streakCount)
+            ) {
+                filter { eq("id", profile.id) }
+            }
+        }
+    }
+
     suspend fun toggleFavorite(track: Track, isGuest: Boolean): List<Track> = withContext(Dispatchers.IO) {
         val updated = preferencesRepository.toggleFavoriteTrack(track)
         val isNowFav = updated.any { it.id == track.id }
@@ -473,4 +508,121 @@ class NoctyRepository(
         }
         updated
     }
+
+    /**
+     * Cross-version social user search against Supabase `profiles`.
+     * Never filters by app_version so older and newer app builds can discover each other.
+     */
+    suspend fun searchSocialProfiles(rawQuery: String): Result<List<SocialUserProfile>> =
+        withContext(Dispatchers.IO) {
+            val cleaned = rawQuery.trim().removePrefix("@").trim()
+            val safeQuery = cleaned.replace(Regex("[,()\"'\\\\]"), "").trim()
+            val myUserId = runCatching { supabase.auth.currentUserOrNull()?.id }.getOrNull()
+
+            runCatching {
+                val rows: List<SupabaseProfileDto> = if (safeQuery.isBlank()) {
+                    supabase.from("profiles")
+                        .select { limit(25) }
+                        .decodeList<SupabaseProfileDto>()
+                } else {
+                    val primaryResult = runCatching {
+                        supabase.from("profiles")
+                            .select {
+                                filter {
+                                    or {
+                                        ilike("username", "%$safeQuery%")
+                                        ilike("display_name", "%$safeQuery%")
+                                        ilike("friend_code", "%$safeQuery%")
+                                    }
+                                }
+                                limit(30)
+                            }
+                            .decodeList<SupabaseProfileDto>()
+                    }
+
+                    val initialRows = primaryResult.getOrElse { err ->
+                        Log.w(
+                            "NoctySocialSearch",
+                            "Primary profiles search fallback (likely missing friend_code column or PostgREST error): ${err.message}"
+                        )
+                        supabase.from("profiles")
+                            .select {
+                                filter {
+                                    or {
+                                        ilike("username", "%$safeQuery%")
+                                        ilike("display_name", "%$safeQuery%")
+                                    }
+                                }
+                                limit(30)
+                            }
+                            .decodeList<SupabaseProfileDto>()
+                    }
+
+                    // Fallback for older profiles that do not have friend_code persisted in DB yet
+                    if (initialRows.isEmpty() && safeQuery.startsWith("NCTY", ignoreCase = true)) {
+                        val pool = supabase.from("profiles")
+                            .select { limit(100) }
+                            .decodeList<SupabaseProfileDto>()
+                        pool.filter { dto ->
+                            val code = dto.friendCode?.takeIf { it.isNotBlank() }
+                                ?: "NCTY-${dto.id.replace("-", "").take(6).uppercase()}"
+                            code.contains(safeQuery, ignoreCase = true) ||
+                                dto.username.orEmpty().contains(safeQuery, ignoreCase = true) ||
+                                dto.displayName.orEmpty().contains(safeQuery, ignoreCase = true)
+                        }
+                    } else {
+                        initialRows
+                    }
+                }
+
+                if (rows.isEmpty()) {
+                    Log.w(
+                        "NoctySocialSearch",
+                        "Supabase profiles query returned 0 rows for query='$safeQuery' (authUid=${myUserId ?: "anon"}). " +
+                            "If users exist in Supabase, verify RLS SELECT policy on public.profiles."
+                    )
+                } else {
+                    Log.d("NoctySocialSearch", "Loaded ${rows.size} profiles for query='$safeQuery'")
+                }
+
+                rows.asSequence()
+                    .filter { dto -> myUserId == null || dto.id != myUserId }
+                    .distinctBy { it.id }
+                    .map { dto ->
+                        val fallbackHandle = dto.username
+                            ?.trim()
+                            ?.removePrefix("@")
+                            ?.takeIf { it.isNotBlank() }
+                            ?: "nocty_${dto.id.replace("-", "").take(6).lowercase()}"
+                        val resolvedName = dto.displayName
+                            ?.trim()
+                            ?.takeIf { it.isNotBlank() }
+                            ?: fallbackHandle
+                        val resolvedCode = dto.friendCode
+                            ?.trim()
+                            ?.takeIf { it.isNotBlank() }
+                            ?: "NCTY-${dto.id.replace("-", "").take(6).uppercase()}"
+                        val streak = dto.dailyStreak ?: 0
+                        SocialUserProfile(
+                            id = dto.id,
+                            username = fallbackHandle,
+                            displayName = resolvedName,
+                            friendCode = resolvedCode,
+                            bio = dto.bio.orEmpty(),
+                            avatarUrl = dto.avatarUrl,
+                            tierNumber = (streak / 7 + 1).coerceIn(1, 10),
+                            streakDays = streak,
+                            isPublicAccount = true,
+                            favoriteArtists = dto.moodTags.orEmpty()
+                        )
+                    }
+                    .toList()
+            }.onFailure { err ->
+                Log.e(
+                    "NoctySocialSearch",
+                    "Supabase profiles search error (check RLS SELECT policy / network): ${err.message}",
+                    err
+                )
+            }
+        }
 }

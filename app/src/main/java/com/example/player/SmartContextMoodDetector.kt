@@ -78,8 +78,11 @@ class SmartContextMoodDetector(context: Context) {
     private var burstJob: Job? = null
 
     init {
-        evaluateAndPublish()
-        startLightweightMonitor()
+        scope.launch {
+            evaluateAndPublish()
+            delay(1_500L)
+            startLightweightMonitor()
+        }
     }
 
     fun setManualOverride(mode: ManualMoodOverride) {

@@ -8,6 +8,7 @@ import com.example.data.model.AudioQuality
 import com.example.data.model.AudioStreamTier
 import com.example.data.model.CuratedMoodChannel
 import com.example.data.model.MvStreamCandidate
+import com.example.data.model.OfflineDownloadQuality
 import com.example.data.model.Track
 import com.example.ui.theme.NoctyPalette
 import kotlinx.coroutines.Dispatchers
@@ -269,24 +270,75 @@ class MusicCatalogApi {
             .replace(Regex("\\s+"), " ")
             .trim()
 
-        val innerTubeTracks = withTimeoutOrNull(4_500L) {
-            searchInnerTubeCatalogTracks(searchTerm)
-        } ?: emptyList()
+        val (innerTubeTracks, itunesOfficialTracks) = coroutineScope {
+            val ytJob = async {
+                withTimeoutOrNull(4_500L) { searchInnerTubeCatalogTracks(searchTerm) } ?: emptyList()
+            }
+            val itunesJob = async {
+                withTimeoutOrNull(2_800L) { searchDualMarket(searchTerm, limitPerMarket = 12) } ?: emptyList()
+            }
+            ytJob.await() to itunesJob.await()
+        }
 
-        val directVideoTracks = if (innerTubeTracks.size >= 8) {
+        val youtubeTracks = if (innerTubeTracks.size >= 8) {
             innerTubeTracks
         } else {
             val pipedBackup = withTimeoutOrNull(4_000L) {
                 searchPipedCatalogTracks(searchTerm)
             } ?: emptyList()
             (innerTubeTracks + pipedBackup)
-                .distinctBy { it.videoId ?: "${cleanTrackTitle(it.title).lowercase()}|${extractPrimaryArtist(it.artist).lowercase()}" }
+                .distinctBy { it.videoId ?: catalogTrackKey(it) }
         }
 
-        if (directVideoTracks.isNotEmpty()) {
-            val topSorted = directVideoTracks
-                .distinctBy { "${cleanTrackTitle(it.title).lowercase()}|${extractPrimaryArtist(it.artist).lowercase()}" }
-                .sortedByDescending { scoreTrackRelevance(it, searchTerm) }
+        val officialAnchorKeys = itunesOfficialTracks
+            .map { catalogTrackKey(it) }
+            .filter { it.isNotBlank() }
+            .toSet()
+        val itunesByKey = itunesOfficialTracks.associateBy { catalogTrackKey(it) }
+
+        val mergedByKey = LinkedHashMap<String, Track>()
+        for (ytTrack in youtubeTracks) {
+            val key = catalogTrackKey(ytTrack)
+            val official = itunesByKey[key]
+            val candidate = if (official != null) {
+                ytTrack.copy(
+                    coverUrl = official.coverUrl ?: ytTrack.coverUrl,
+                    album = ytTrack.album.ifBlank { official.album },
+                    durationMs = official.durationMs.takeIf { it > 30_000L } ?: ytTrack.durationMs,
+                    genre = ytTrack.genre ?: official.genre
+                )
+            } else {
+                ytTrack
+            }
+            val existing = mergedByKey[key]
+            if (existing == null ||
+                scoreTrackRelevance(candidate, searchTerm, officialAnchorKeys) >
+                scoreTrackRelevance(existing, searchTerm, officialAnchorKeys)
+            ) {
+                mergedByKey[key] = candidate
+            }
+        }
+        for (officialTrack in itunesOfficialTracks) {
+            val key = catalogTrackKey(officialTrack)
+            if (key !in mergedByKey) {
+                mergedByKey[key] = officialTrack
+            }
+        }
+
+        val allMerged = mergedByKey.values.toList()
+        if (allMerged.isNotEmpty()) {
+            val cleanNonAnonymous = allMerged.filter {
+                isCleanMusicTrack(it, searchTerm) && !isAnonymousOrGenericArtist(it.artist)
+            }
+            val cleanAny = if (cleanNonAnonymous.isNotEmpty()) {
+                cleanNonAnonymous
+            } else {
+                allMerged.filter { isCleanMusicTrack(it, searchTerm) }
+            }
+            val rankingPool = if (cleanAny.isNotEmpty()) cleanAny else allMerged
+
+            val topSorted = rankingPool
+                .sortedByDescending { scoreTrackRelevance(it, searchTerm, officialAnchorKeys) }
                 .take(30)
 
             // Lightweight HD artwork enrichment for top results without altering videoId
@@ -309,7 +361,7 @@ class MusicCatalogApi {
         val songFiltered = executeInnerTubeCatalogSearch(
             query = query,
             visitorData = visitorData,
-            paramsFilter = "EgWKAQIIAWoKEAMQBBAJEAoQBQ%3D%3D"
+            paramsFilter = "EgWKAQIIAWoKEAMQBBAJEAoQBQ=="
         )
         if (songFiltered.size >= 6) return@withContext songFiltered
 
@@ -607,7 +659,17 @@ class MusicCatalogApi {
             ?: return null
         val cardSubTokens = renderer["subtitle"].asObj()?.get("runs").asArr().orEmpty()
             .mapNotNull { it.asObj()?.get("text").asStr()?.trim() }
-            .filter { it.isNotBlank() && it != "•" && it != "·" }
+            .filter { it.isNotBlank() && it != "•" && it != "·" && it != "-" }
+        if (cardSubTokens.any {
+                it.equals("Artist", ignoreCase = true) ||
+                    it.equals("Artis", ignoreCase = true) ||
+                    it.equals("Album", ignoreCase = true) ||
+                    it.equals("Playlist", ignoreCase = true) ||
+                    it.equals("Podcast", ignoreCase = true)
+            }
+        ) {
+            return null
+        }
         val accessibilityText = renderer["accessibility"].asObj()
             ?.get("accessibilityData").asObj()
             ?.get("label").asStr()
@@ -619,7 +681,14 @@ class MusicCatalogApi {
         val artist = cardSubTokens.firstOrNull {
             !it.equals("Song", ignoreCase = true) &&
                 !it.equals("Lagu", ignoreCase = true) &&
-                !it.matches(Regex("^\\d{1,2}:\\d{2}(:\\d{2})?$"))
+                !it.equals("Video", ignoreCase = true) &&
+                !it.equals("Single", ignoreCase = true) &&
+                !it.equals("EP", ignoreCase = true) &&
+                !it.matches(Regex("^\\d{1,2}:\\d{2}(:\\d{2})?$")) &&
+                !it.contains("views", ignoreCase = true) &&
+                !it.contains("ditonton", ignoreCase = true) &&
+                !it.contains("plays", ignoreCase = true) &&
+                !it.contains("diputar", ignoreCase = true)
         } ?: "Unknown Artist"
         return InnerTubeParsedMeta(title = cardTitle, artist = artist, album = "", durationMs = durMs)
     }
@@ -710,7 +779,11 @@ class MusicCatalogApi {
                     )
                 }.getOrNull()
             }
-            if (parsed.isNotEmpty()) return@withContext parsed.take(18)
+            val cleanParsed = parsed.filter {
+                !isDisallowedUnofficialVersion("${it.title} ${it.artist}", query, "")
+            }
+            val finalParsed = if (cleanParsed.isNotEmpty()) cleanParsed else parsed
+            if (finalParsed.isNotEmpty()) return@withContext finalParsed.take(18)
         }
         val invidiousMirrors = listOf(
             "https://inv.nadeko.net",
@@ -751,7 +824,11 @@ class MusicCatalogApi {
                     )
                 }.getOrNull()
             }
-            if (parsed.isNotEmpty()) return@withContext parsed.take(18)
+            val cleanParsed = parsed.filter {
+                !isDisallowedUnofficialVersion("${it.title} ${it.artist}", query, "")
+            }
+            val finalParsed = if (cleanParsed.isNotEmpty()) cleanParsed else parsed
+            if (finalParsed.isNotEmpty()) return@withContext finalParsed.take(18)
         }
         emptyList()
     }
@@ -822,7 +899,8 @@ class MusicCatalogApi {
     suspend fun resolvePlayableAudioUrl(
         track: Track,
         quality: AudioQuality = AudioQuality.HIGH,
-        offlineUri: String? = null
+        offlineUri: String? = null,
+        offlineDownloadQuality: OfflineDownloadQuality? = null
     ): ResolvedStream = withContext(Dispatchers.IO) {
         // Tier 1: Device Local Audio
         val rawLocal = track.localUri?.trim()
@@ -864,7 +942,11 @@ class MusicCatalogApi {
         val lockedVideoId = withTimeoutOrNull(6_000L) { resolveOrLockVideoId(track) }
 
         if (!lockedVideoId.isNullOrBlank()) {
-            val vidCacheKey = "vid_${lockedVideoId}_${quality.code}"
+            val vidCacheKey = if (offlineDownloadQuality != null) {
+                "vid_${lockedVideoId}_dl_${offlineDownloadQuality.code}"
+            } else {
+                "vid_${lockedVideoId}_${quality.code}"
+            }
             streamCache.get(vidCacheKey)?.let { cached ->
                 val fresh = (System.currentTimeMillis() - cached.cachedAtMs) <= STREAM_CACHE_TTL_MS
                 if (fresh && !cached.stream.url.isNullOrBlank()) {
@@ -878,7 +960,8 @@ class MusicCatalogApi {
                 track = track,
                 videoId = lockedVideoId,
                 quality = quality,
-                skipStrictMetadataReject = wasPreLocked
+                skipStrictMetadataReject = wasPreLocked,
+                offlineDownloadQuality = offlineDownloadQuality
             )
             val primary = candidates.firstOrNull()
             if (primary != null) {
@@ -914,7 +997,7 @@ class MusicCatalogApi {
 
         // Only if zero videoId could be resolved from track metadata, fall back to strict JioSaavn match
         val saavn = withTimeoutOrNull(5_000L) {
-            runCatching { resolveViaJioSaavn(track, quality) }.getOrNull()
+            runCatching { resolveViaJioSaavn(track, quality, offlineDownloadQuality) }.getOrNull()
         }
         if (saavn != null && !saavn.url.isNullOrBlank()) {
             return@withContext saavn
@@ -931,9 +1014,10 @@ class MusicCatalogApi {
 
     suspend fun resolveAudioViaJioSaavnFallback(
         track: Track,
-        quality: AudioQuality = AudioQuality.HIGH
+        quality: AudioQuality = AudioQuality.HIGH,
+        offlineDownloadQuality: OfflineDownloadQuality? = null
     ): ResolvedStream? = withTimeoutOrNull(5_000L) {
-        runCatching { resolveViaJioSaavn(track, quality) }.getOrNull()
+        runCatching { resolveViaJioSaavn(track, quality, offlineDownloadQuality) }.getOrNull()
     }
 
     /**
@@ -945,7 +1029,8 @@ class MusicCatalogApi {
         track: Track,
         videoId: String,
         quality: AudioQuality,
-        skipStrictMetadataReject: Boolean
+        skipStrictMetadataReject: Boolean,
+        offlineDownloadQuality: OfflineDownloadQuality? = null
     ): List<StreamCandidate> = withContext(Dispatchers.IO) {
         val visitorData = withTimeoutOrNull(1_200L) { fetchYouTubeVisitorData() }
         val collected = mutableListOf<StreamCandidate>()
@@ -964,7 +1049,8 @@ class MusicCatalogApi {
                                 quality = quality,
                                 visitorData = visitorData,
                                 allowDurationToleranceFallback = skipStrictMetadataReject,
-                                skipStrictMetadataReject = skipStrictMetadataReject
+                                skipStrictMetadataReject = skipStrictMetadataReject,
+                                offlineDownloadQuality = offlineDownloadQuality
                             )
                         }
                     }
@@ -1006,7 +1092,8 @@ class MusicCatalogApi {
                                     quality = quality,
                                     visitorData = visitorData,
                                     allowDurationToleranceFallback = skipStrictMetadataReject,
-                                    skipStrictMetadataReject = skipStrictMetadataReject
+                                    skipStrictMetadataReject = skipStrictMetadataReject,
+                                    offlineDownloadQuality = offlineDownloadQuality
                                 )
                             }
                         }
@@ -1038,16 +1125,26 @@ class MusicCatalogApi {
         // Step 2: Same-videoId Piped & Invidious mirrors (strict 6s total cap)
         if (collected.size < 2) {
             val mirrorCands = withTimeoutOrNull(6_000L) {
-                fetchPipedAndInvidiousStreamsByVideoId(videoId, track, quality)
+                fetchPipedAndInvidiousStreamsByVideoId(
+                    videoId = videoId,
+                    track = track,
+                    quality = quality,
+                    offlineDownloadQuality = offlineDownloadQuality
+                )
             }.orEmpty()
             collected += mirrorCands.map {
                 it.copy(permanentMediaId = videoId, permanentSourceType = "YOUTUBE")
             }
         }
 
-        collected
+        val distinctValid = collected
             .filter { it.url.startsWith("https://") }
             .distinctBy { it.url }
+        if (offlineDownloadQuality != null) {
+            sortAudioCandidatesByQuality(distinctValid, quality, offlineDownloadQuality)
+        } else {
+            distinctValid
+        }
     }
 
     suspend fun resolveMvStreams(track: Track): List<MvStreamCandidate> = withContext(Dispatchers.IO) {
@@ -1598,7 +1695,7 @@ class MusicCatalogApi {
             cleanTitleQuery = cleanTitleQuery,
             primaryArtist = primaryArtist,
             visitorData = visitorData,
-            paramsFilter = "EgWKAQIIAWoKEAMQBBAJEAoQBQ%3D%3D"
+            paramsFilter = "EgWKAQIIAWoKEAMQBBAJEAoQBQ=="
         )
         if (songFiltered.isNotEmpty()) return@withContext songFiltered
 
@@ -1608,7 +1705,7 @@ class MusicCatalogApi {
             cleanTitleQuery = cleanTitleQuery,
             primaryArtist = primaryArtist,
             visitorData = visitorData,
-            paramsFilter = "EgWKAQIIAWoKEAMQBBAJEAoQBQ%3D%3D"
+            paramsFilter = "EgWKAQIIAWoKEAMQBBAJEAoQBQ=="
         )
         if (fallbackFiltered.isNotEmpty()) return@withContext fallbackFiltered
 
@@ -1847,13 +1944,15 @@ class MusicCatalogApi {
         val badPhraseHits = listOf(
             "ai cover", "ai voice", "sped up", "sped-up", "slowed + reverb",
             "slowed reverb", "minus one", "no vocal", "without vocal",
+            "lyric video", "lyrics video", "piano version", "guitar version",
+            "violin version", "type beat", "re-upload", "fanmade",
             "lagu anak", "anak-anak", "nursery rhyme", "cocomelon", "baby shark", "8d audio"
         )
         if (badPhraseHits.any { phrase -> t.contains(phrase) && !q.contains(phrase) }) {
             return true
         }
         val badPattern = Regex(
-            "\\b(shorts|karaoke|instrumental|cover|acoustic|remix|dj|koplo|slowed|reverb|8d|nightcore|live|kids|children)\\b",
+            "\\b(shorts|karaoke|instrumental|cover|acoustic|remix|dj|koplo|slowed|reverb|8d|nightcore|live|kids|children|mashup|bootleg|tribute|reupload|lyrics|lirik|lofi|lo-fi|unplugged)\\b",
             RegexOption.IGNORE_CASE
         )
         return badPattern.findAll(t).any { m ->
@@ -1864,8 +1963,28 @@ class MusicCatalogApi {
 
     private fun sortAudioCandidatesByQuality(
         candidates: List<StreamCandidate>,
-        quality: AudioQuality
+        quality: AudioQuality,
+        offlineDownloadQuality: OfflineDownloadQuality? = null
     ): List<StreamCandidate> {
+        if (offlineDownloadQuality != null) {
+            return candidates.sortedByDescending { c ->
+                when (offlineDownloadQuality) {
+                    OfflineDownloadQuality.SUPER_SAVER -> {
+                        val opusBonus = if (c.codec.equals("OPUS", ignoreCase = true)) 10_000 else 0
+                        val lowBitrateBonus = if (c.bitrateKbps in 36..80) 4_000 else 0
+                        opusBonus + lowBitrateBonus - kotlin.math.abs(c.bitrateKbps - 56)
+                    }
+                    OfflineDownloadQuality.STANDARD -> {
+                        val bandBonus = if (c.bitrateKbps in 80..144) 4_000 else 0
+                        bandBonus - kotlin.math.abs(c.bitrateKbps - 112)
+                    }
+                    OfflineDownloadQuality.HIGH -> {
+                        val aacBonus = if (c.codec.equals("AAC", ignoreCase = true)) 50 else 0
+                        c.bitrateKbps + aacBonus
+                    }
+                }
+            }
+        }
         return candidates.sortedByDescending { c ->
             val codecBonus = if (c.codec.equals("AAC", ignoreCase = true)) 10_000 else 0
             val qualityScore = when (quality) {
@@ -1895,29 +2014,31 @@ class MusicCatalogApi {
             ?.get("videoId").asStr()
         if (!onTapVid.isNullOrBlank()) return onTapVid
 
-        return findFirstWatchVideoId(obj)
-    }
-
-    private fun findFirstWatchVideoId(element: JsonElement): String? {
-        return when (element) {
-            is JsonObject -> {
-                val watchVid = element["watchEndpoint"].asObj()?.get("videoId").asStr()
-                if (!watchVid.isNullOrBlank()) return watchVid
-                for (value in element.values) {
-                    val found = findFirstWatchVideoId(value)
-                    if (!found.isNullOrBlank()) return found
-                }
-                null
-            }
-            is JsonArray -> {
-                for (item in element) {
-                    val found = findFirstWatchVideoId(item)
-                    if (!found.isNullOrBlank()) return found
-                }
-                null
-            }
-            else -> null
+        val firstFlexRuns = obj["flexColumns"].asArr()
+            ?.getOrNull(0).asObj()
+            ?.get("musicResponsiveListItemFlexColumnRenderer").asObj()
+            ?.get("text").asObj()
+            ?.get("runs").asArr()
+            .orEmpty()
+        for (runEl in firstFlexRuns) {
+            val vid = runEl.asObj()
+                ?.get("navigationEndpoint").asObj()
+                ?.get("watchEndpoint").asObj()
+                ?.get("videoId").asStr()
+            if (!vid.isNullOrBlank()) return vid
         }
+
+        val titleRuns = obj["title"].asObj()?.get("runs").asArr().orEmpty()
+        for (runEl in titleRuns) {
+            val vid = runEl.asObj()
+                ?.get("navigationEndpoint").asObj()
+                ?.get("watchEndpoint").asObj()
+                ?.get("videoId").asStr()
+            if (!vid.isNullOrBlank()) return vid
+        }
+
+        // Never recurse across menus/buttons/nested shelf items — doing so can bind an unrelated radio/shuffle videoId.
+        return null
     }
 
     private fun extractRunsText(element: JsonElement): String {
@@ -1940,7 +2061,8 @@ class MusicCatalogApi {
     private suspend fun fetchPipedAndInvidiousStreamsByVideoId(
         videoId: String,
         track: Track,
-        quality: AudioQuality
+        quality: AudioQuality,
+        offlineDownloadQuality: OfflineDownloadQuality? = null
     ): List<StreamCandidate> = withContext(Dispatchers.IO) {
         val out = mutableListOf<StreamCandidate>()
         val pipedMirrors = listOf(
@@ -1980,7 +2102,8 @@ class MusicCatalogApi {
                                 sourceLabel = "Piped"
                             )
                         },
-                        quality
+                        quality,
+                        offlineDownloadQuality
                     )
                     parsed.firstOrNull()?.let { out += it }
                 }
@@ -2025,7 +2148,8 @@ class MusicCatalogApi {
                                 sourceLabel = "Invidious"
                             )
                         }.orEmpty(),
-                        quality
+                        quality,
+                        offlineDownloadQuality
                     )
                     val firstAdaptive = parsedAdaptive.firstOrNull()
                     if (firstAdaptive != null) {
@@ -2061,7 +2185,8 @@ class MusicCatalogApi {
      */
     suspend fun resolveAudioViaFallbackRelays(
         track: Track,
-        quality: AudioQuality = AudioQuality.HIGH
+        quality: AudioQuality = AudioQuality.HIGH,
+        offlineDownloadQuality: OfflineDownloadQuality? = null
     ): List<StreamCandidate> = withContext(Dispatchers.IO) {
         val videoId = resolveOrLockVideoId(track) ?: return@withContext emptyList()
         val candidates = mutableListOf<StreamCandidate>()
@@ -2103,7 +2228,8 @@ class MusicCatalogApi {
                                 permanentSourceType = "YOUTUBE"
                             )
                         },
-                        quality
+                        quality,
+                        offlineDownloadQuality
                     )
                 }.getOrNull()
             }.orEmpty()
@@ -2146,7 +2272,8 @@ class MusicCatalogApi {
                                 permanentSourceType = "YOUTUBE"
                             )
                         },
-                        quality
+                        quality,
+                        offlineDownloadQuality
                     )
                     if (adaptive.isNotEmpty()) adaptive else {
                         root["formatStreams"].asArr().orEmpty().mapNotNull { el ->
@@ -2172,9 +2299,14 @@ class MusicCatalogApi {
             candidates += invFound.take(2)
         }
 
-        candidates
+        val validDistinct = candidates
             .filter { it.url.startsWith("https://") }
             .distinctBy { it.url }
+        if (offlineDownloadQuality != null) {
+            sortAudioCandidatesByQuality(validDistinct, quality, offlineDownloadQuality)
+        } else {
+            validDistinct
+        }
     }
 
     private suspend fun fetchPlayerStreamWithProfile(
@@ -2184,7 +2316,8 @@ class MusicCatalogApi {
         quality: AudioQuality,
         visitorData: String?,
         allowDurationToleranceFallback: Boolean,
-        skipStrictMetadataReject: Boolean = false
+        skipStrictMetadataReject: Boolean = false,
+        offlineDownloadQuality: OfflineDownloadQuality? = null
     ): ResolvedStream? = withContext(Dispatchers.IO) {
         runCatching {
             val payload = buildJsonObject {
@@ -2345,42 +2478,78 @@ class MusicCatalogApi {
                 .filter { it.contentLengthBytes > 0L }
                 .ifEmpty { allValidAdaptive }
 
-            // Prefer M4A / AAC (mp4a / itag 141, 140) over OPUS for hardware ExoPlayer stability & instant buffering
-            val pickedAdaptive = when (quality) {
-                AudioQuality.STANDARD -> validAdaptive.firstOrNull { it.itag == 140 }
-                    ?: validAdaptive.filter { it.codec == "AAC" }.minByOrNull { it.bitrateBps }
-                    ?: validAdaptive.minByOrNull { it.bitrateBps }
-                AudioQuality.HIGH -> validAdaptive.firstOrNull { it.itag == 141 }
-                    ?: validAdaptive.firstOrNull { it.itag == 140 }
-                    ?: validAdaptive.filter { it.codec == "AAC" }
-                        .minByOrNull { kotlin.math.abs(it.bitrateBps - 192_000) }
-                    ?: validAdaptive.firstOrNull { it.itag == 251 }
-                    ?: validAdaptive.minByOrNull { kotlin.math.abs(it.bitrateBps - 160_000) }
-                AudioQuality.LOSSLESS -> validAdaptive.firstOrNull { it.itag == 141 }
-                    ?: validAdaptive.filter { it.codec == "AAC" }.maxByOrNull { it.bitrateBps }
-                    ?: validAdaptive.firstOrNull { it.itag == 140 }
-                    ?: validAdaptive.maxByOrNull {
-                        val hifiTagBonus = when (it.itag) {
-                            141 -> 48_000
-                            140 -> 36_000
-                            251 -> 12_000
-                            else -> 0
+            // When Smart Codec Saver offline download is active, match OPUS ~48-64 kbps / ~96-128 kbps / best quality first,
+            // with automatic fallback to nearest stream if unavailable. Otherwise keep AAC priority for online streaming.
+            val pickedAdaptive = if (offlineDownloadQuality != null) {
+                when (offlineDownloadQuality) {
+                    OfflineDownloadQuality.SUPER_SAVER ->
+                        validAdaptive.firstOrNull { it.itag == 249 }
+                            ?: validAdaptive.firstOrNull { it.itag == 250 }
+                            ?: validAdaptive.filter { it.codec == "OPUS" && it.bitrateBps in 32_000..85_000 }
+                                .minByOrNull { kotlin.math.abs(it.bitrateBps - 56_000) }
+                            ?: validAdaptive.filter { it.codec == "OPUS" }
+                                .minByOrNull { kotlin.math.abs(it.bitrateBps - 56_000) }
+                            ?: validAdaptive.minByOrNull { kotlin.math.abs(it.bitrateBps - 56_000) }
+                    OfflineDownloadQuality.STANDARD ->
+                        validAdaptive.filter { it.bitrateBps in 85_000..145_000 }
+                            .minByOrNull { kotlin.math.abs(it.bitrateBps - 112_000) }
+                            ?: validAdaptive.firstOrNull { it.itag == 140 }
+                            ?: validAdaptive.minByOrNull { kotlin.math.abs(it.bitrateBps - 112_000) }
+                    OfflineDownloadQuality.HIGH ->
+                        validAdaptive.firstOrNull { it.itag == 141 }
+                            ?: validAdaptive.maxByOrNull { it.bitrateBps }
+                }
+            } else {
+                // Prefer M4A / AAC (mp4a / itag 141, 140) over OPUS for hardware ExoPlayer stability & instant buffering
+                when (quality) {
+                    AudioQuality.STANDARD -> validAdaptive.firstOrNull { it.itag == 140 }
+                        ?: validAdaptive.filter { it.codec == "AAC" }.minByOrNull { it.bitrateBps }
+                        ?: validAdaptive.minByOrNull { it.bitrateBps }
+                    AudioQuality.HIGH -> validAdaptive.firstOrNull { it.itag == 141 }
+                        ?: validAdaptive.firstOrNull { it.itag == 140 }
+                        ?: validAdaptive.filter { it.codec == "AAC" }
+                            .minByOrNull { kotlin.math.abs(it.bitrateBps - 192_000) }
+                        ?: validAdaptive.firstOrNull { it.itag == 251 }
+                        ?: validAdaptive.minByOrNull { kotlin.math.abs(it.bitrateBps - 160_000) }
+                    AudioQuality.LOSSLESS -> validAdaptive.firstOrNull { it.itag == 141 }
+                        ?: validAdaptive.filter { it.codec == "AAC" }.maxByOrNull { it.bitrateBps }
+                        ?: validAdaptive.firstOrNull { it.itag == 140 }
+                        ?: validAdaptive.maxByOrNull {
+                            val hifiTagBonus = when (it.itag) {
+                                141 -> 48_000
+                                140 -> 36_000
+                                251 -> 12_000
+                                else -> 0
+                            }
+                            it.bitrateBps + hifiTagBonus
                         }
-                        it.bitrateBps + hifiTagBonus
-                    }
+                }
             }
 
             if (pickedAdaptive != null) {
                 val kbps = (pickedAdaptive.bitrateBps / 1000).coerceIn(48, 320)
                 val extras = validAdaptive
                     .filter { it.url != pickedAdaptive.url }
-                    .sortedByDescending {
-                        when (it.itag) {
-                            141 -> 340
-                            140 -> 320
-                            251 -> 220
-                            else -> if (it.codec == "AAC") 260 else 120
-                        } + (if (it.contentLengthBytes > 0L) 100 else 0)
+                    .sortedByDescending { alt ->
+                        if (offlineDownloadQuality != null) {
+                            when (offlineDownloadQuality) {
+                                OfflineDownloadQuality.SUPER_SAVER -> {
+                                    val opusBonus = if (alt.codec == "OPUS") 100_000 else 0
+                                    opusBonus - kotlin.math.abs(alt.bitrateBps - 56_000) / 1000
+                                }
+                                OfflineDownloadQuality.STANDARD ->
+                                    -kotlin.math.abs(alt.bitrateBps - 112_000) / 1000
+                                OfflineDownloadQuality.HIGH ->
+                                    alt.bitrateBps / 1000
+                            }
+                        } else {
+                            when (alt.itag) {
+                                141 -> 340
+                                140 -> 320
+                                251 -> 220
+                                else -> if (alt.codec == "AAC") 260 else 120
+                            } + (if (alt.contentLengthBytes > 0L) 100 else 0)
+                        }
                     }
                     .take(2)
                     .map { alt ->
@@ -2592,7 +2761,12 @@ class MusicCatalogApi {
         null
     }
 
-    private suspend fun resolveViaJioSaavn(track: Track, quality: AudioQuality): ResolvedStream? = withContext(Dispatchers.IO) {
+    private suspend fun resolveViaJioSaavn(
+        track: Track,
+        quality: AudioQuality,
+        offlineDownloadQuality: OfflineDownloadQuality? = null
+    ): ResolvedStream? = withContext(Dispatchers.IO) {
+        val targetKbps = offlineDownloadQuality?.targetKbps ?: quality.targetKbps
         val cleanTitleQuery = track.title
             .replace(Regex("\\((feat|ft|with|from).*?\\)|\\[.*?]", RegexOption.IGNORE_CASE), " ")
             .replace(Regex("\\s*-\\s*(remaster|live|acoustic|single|version).*$", RegexOption.IGNORE_CASE), "")
@@ -2633,7 +2807,7 @@ class MusicCatalogApi {
                     val pickedObj = downloads.minByOrNull { item ->
                         val kbps = item.asObj()?.get("quality").asStr()
                             ?.replace("kbps", "")?.trim()?.toIntOrNull() ?: 160
-                        kotlin.math.abs(kbps - quality.targetKbps)
+                        kotlin.math.abs(kbps - targetKbps)
                     }.asObj() ?: return@mapNotNull null
 
                     val pickedKbps = pickedObj["quality"].asStr()
@@ -2787,31 +2961,91 @@ class MusicCatalogApi {
         return excludedTerms.any { kw -> hay.contains(kw) && !q.contains(kw) }
     }
 
-    private fun scoreTrackRelevance(track: Track, query: String): Int {
+    private fun normalizeCatalogText(raw: String): String =
+        raw.lowercase()
+            .replace(Regex("\\((official|audio|music video|lyric|lyrics|feat|ft|with|from).*?\\)|\\[.*?]", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("\\s*-\\s*(official.*|remaster.*|single|version)$", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("[^a-z0-9\\s]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+    private fun catalogTrackKey(track: Track): String {
+        val t = normalizeCatalogText(cleanTrackTitle(track.title))
+        val a = normalizeCatalogText(extractPrimaryArtist(track.artist))
+        return "$t|$a"
+    }
+
+    private fun isAnonymousOrGenericArtist(rawArtist: String): Boolean {
+        val lower = rawArtist.trim().lowercase()
+        return lower.isBlank() ||
+            lower == "unknown artist" ||
+            lower == "independent artist" ||
+            lower == "various artists" ||
+            lower == "device audio" ||
+            lower == "artist" ||
+            lower == "artis"
+    }
+
+    private fun scoreTrackRelevance(
+        track: Track,
+        query: String,
+        officialAnchorKeys: Set<String> = emptySet()
+    ): Int {
         val q = query.lowercase()
             .replace(Regex("\\s+[-–—]\\s+"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
-        val title = track.title.lowercase()
-        val artist = track.artist.lowercase()
+        val qNorm = normalizeCatalogText(q)
+        val rawTitle = track.title.lowercase()
+        val cleanTitle = normalizeCatalogText(cleanTrackTitle(track.title))
+        val artist = normalizeCatalogText(track.artist)
+        val primaryArtist = normalizeCatalogText(extractPrimaryArtist(track.artist))
+
         var score = 0
-        if (title == q) score += 120
-        else if (title.startsWith(q)) score += 80
-        else if (title.contains(q)) score += 50
+        when {
+            cleanTitle == qNorm && qNorm.isNotBlank() -> score += 170
+            rawTitle == q -> score += 160
+            cleanTitle.startsWith(qNorm) && qNorm.isNotBlank() -> score += 105
+            rawTitle.startsWith(q) -> score += 95
+            cleanTitle.contains(qNorm) && qNorm.isNotBlank() -> score += 60
+            rawTitle.contains(q) -> score += 50
+        }
 
-        if (artist == q) score += 100
-        else if (artist.contains(q)) score += 60
+        when {
+            primaryArtist == qNorm && qNorm.isNotBlank() -> score += 110
+            artist.contains(qNorm) && qNorm.isNotBlank() -> score += 65
+        }
 
-        val words = q.split(" ").filter { it.length >= 2 }
+        if ("$cleanTitle $primaryArtist".trim() == qNorm || "$primaryArtist $cleanTitle".trim() == qNorm) {
+            score += 140
+        }
+
+        val words = qNorm.split(" ").filter { it.length >= 2 }
         var matchedAll = words.isNotEmpty()
         for (word in words) {
-            val inTitle = title.contains(word)
+            val inTitle = cleanTitle.contains(word) || rawTitle.contains(word)
             val inArtist = artist.contains(word)
-            if (inTitle) score += 20
-            if (inArtist) score += 18
+            if (inTitle) score += 22
+            if (inArtist) score += 20
             if (!inTitle && !inArtist) matchedAll = false
         }
-        if (matchedAll) score += 45
+        if (matchedAll) score += 55
+
+        if (catalogTrackKey(track) in officialAnchorKeys) {
+            score += 140
+        }
+        if (track.album.isNotBlank()) {
+            score += 30
+        }
+        if (track.coverUrl?.contains("mzstatic.com", ignoreCase = true) == true) {
+            score += 20
+        }
+        if (isAnonymousOrGenericArtist(track.artist)) {
+            score -= 240
+        }
+        if (isDisallowedUnofficialVersion("${track.title} ${track.artist}", query, "")) {
+            score -= 260
+        }
         return score
     }
 

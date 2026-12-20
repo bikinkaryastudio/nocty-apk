@@ -499,7 +499,7 @@ fun EditProfileScreen(
 
                         IosEmojiInputField(
                             value = username,
-                            onValueChange = { username = it.replace(" ", "").lowercase() },
+                            onValueChange = { username = it.replace(" ", "").removePrefix("@").lowercase() },
                             label = strings.usernameLabel,
                             prefix = "@",
                             maxLines = 1,
@@ -553,7 +553,7 @@ fun EditProfileScreen(
                                 val active = tag in selectedTags
                                 NoctyGlassChip(
                                     selected = active,
-                                    label = "@${tag.lowercase().replace(" ", "")}",
+                                    label = "@${tag.trim().removePrefix("@").lowercase().replace(" ", "")}",
                                     onClick = {
                                         selectedTags = when {
                                             active -> selectedTags - tag
@@ -1145,7 +1145,7 @@ private fun EditProfileLivePreviewCard(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = "@$username",
+                            text = "@${username.trim().removePrefix("@")}",
                             style = MaterialTheme.typography.bodyMedium,
                             color = Color.White.copy(alpha = 0.72f),
                             maxLines = 1,
@@ -1270,7 +1270,7 @@ private fun EditProfileLivePreviewCard(
                                 .padding(horizontal = 10.dp, vertical = 4.dp)
                         ) {
                             Text(
-                                text = "@${tag.lowercase().replace(" ", "")}",
+                                text = "@${tag.trim().removePrefix("@").lowercase().replace(" ", "")}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color.White
                             )

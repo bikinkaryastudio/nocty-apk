@@ -61,7 +61,6 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -72,6 +71,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -84,9 +84,12 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.crossfade
 import com.example.R
 import com.example.i18n.LocalNoctyStrings
 import com.example.i18n.NoctyLanguage
+import com.example.ui.components.rememberSupportsAdaptiveBlur
 import com.example.ui.theme.NoctyFontFamily
 import com.example.ui.theme.NoctyPalette
 import dev.chrisbanes.haze.HazeState
@@ -241,6 +244,7 @@ fun WelcomeAuthGateScreen(
     val strings = LocalNoctyStrings.current
     var showEmailDialog by remember { mutableStateOf(false) }
     val welcomeHazeState = remember { HazeState() }
+    val supportsBlur = rememberSupportsAdaptiveBlur()
     val density = LocalDensity.current
 
     // ONLY the bottom Liquid Glass Sheet receives the bouncy "plung" bubble pop-up animation.
@@ -447,6 +451,19 @@ fun WelcomeAuthGateScreen(
 
         // Layer 3: Liquid Glass Bottom Sheet with bouncy "plung" bubble pop-up animation
         val sheetShape = RoundedCornerShape(topStart = 38.dp, topEnd = 38.dp)
+        val sheetGlassModifier = if (supportsBlur) {
+            Modifier.hazeEffect(
+                state = welcomeHazeState,
+                style = HazeStyle(
+                    backgroundColor = Color(0xFF14161B),
+                    tint = HazeTint(Color(0xFF14161B).copy(alpha = 0.72f)),
+                    blurRadius = 20.dp,
+                    noiseFactor = 0f
+                )
+            )
+        } else {
+            Modifier.background(Color(0xE814161B))
+        }
         Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -458,22 +475,8 @@ fun WelcomeAuthGateScreen(
                     scaleY = sheetScale.value
                     transformOrigin = TransformOrigin(0.5f, 1f)
                 }
-                .shadow(
-                    elevation = 28.dp,
-                    shape = sheetShape,
-                    ambientColor = Color.Black.copy(alpha = 0.70f),
-                    spotColor = Color.Black.copy(alpha = 0.70f)
-                )
                 .clip(sheetShape)
-                .hazeEffect(
-                    state = welcomeHazeState,
-                    style = HazeStyle(
-                        backgroundColor = Color(0xFF14161B),
-                        tint = HazeTint(Color(0xFF14161B).copy(alpha = 0.68f)),
-                        blurRadius = 32.dp,
-                        noiseFactor = 0.03f
-                    )
-                )
+                .then(sheetGlassModifier)
                 .border(
                     width = 1.dp,
                     brush = Brush.verticalGradient(
@@ -680,23 +683,25 @@ private fun AlbumCollageTile(
     spec: CollageCoverSpec,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val shape = RoundedCornerShape(24.dp)
+    val request = remember(context, spec.artworkUrl) {
+        ImageRequest.Builder(context)
+            .data(spec.artworkUrl)
+            .size(256)
+            .crossfade(false)
+            .build()
+    }
     Box(
         modifier = modifier
             .rotate(spec.rotationDeg)
             .size(spec.sizeDp)
-            .shadow(
-                elevation = 18.dp,
-                shape = shape,
-                ambientColor = Color.Black.copy(alpha = 0.65f),
-                spotColor = Color.Black.copy(alpha = 0.65f)
-            )
             .clip(shape)
             .background(Brush.linearGradient(spec.fallbackGradient))
             .border(0.75.dp, Color.White.copy(alpha = 0.16f), shape)
     ) {
         AsyncImage(
-            model = spec.artworkUrl,
+            model = request,
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize()

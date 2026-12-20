@@ -79,8 +79,27 @@ data class DownloadEntity(
     val localFilePath: String?,
     val sourceUrl: String?,
     val fileSizeBytes: Long,
-    val updatedAtMs: Long = System.currentTimeMillis()
-)
+    val updatedAtMs: Long = System.currentTimeMillis(),
+    val isPinned: Boolean = false,
+    val lastPlayedAtMs: Long = updatedAtMs,
+    val title: String = "",
+    val artist: String = "",
+    val coverUrl: String? = null,
+    val durationMs: Long = 0L,
+    val codecLabel: String = "",
+    val bitrateKbps: Int = 0
+) {
+    fun toOfflineTrack(): Track = Track(
+        id = trackId,
+        title = title.ifBlank { "Offline Track" },
+        artist = artist.ifBlank { "NOCTY Offline" },
+        coverUrl = coverUrl,
+        localUri = localFilePath?.let { android.net.Uri.fromFile(java.io.File(it)).toString() },
+        videoId = trackId.takeIf { it.startsWith("yt_") && it.length > 3 }?.removePrefix("yt_"),
+        durationMs = durationMs.takeIf { it > 0L } ?: 200_000L,
+        moodTag = "Offline"
+    )
+}
 
 @Entity(tableName = "lyrics_cache")
 data class LyricsCacheEntity(
@@ -121,6 +140,9 @@ interface NoctySongDao {
 interface NoctyPlaylistDao {
     @Query("SELECT * FROM playlists ORDER BY createdAtMs DESC")
     fun observePlaylists(): Flow<List<PlaylistEntity>>
+
+    @Query("SELECT * FROM playlists ORDER BY createdAtMs DESC")
+    suspend fun getAllPlaylistsOnce(): List<PlaylistEntity>
 
     @Query("SELECT * FROM playlists WHERE id = :id LIMIT 1")
     suspend fun getPlaylistById(id: String): PlaylistEntity?
@@ -164,14 +186,23 @@ interface NoctyPlayEventDao {
 
 @Dao
 interface NoctyDownloadDao {
-    @Query("SELECT * FROM downloads")
+    @Query("SELECT * FROM downloads ORDER BY isPinned DESC, lastPlayedAtMs DESC, updatedAtMs DESC")
     fun observeAllDownloads(): Flow<List<DownloadEntity>>
+
+    @Query("SELECT * FROM downloads")
+    suspend fun getAllDownloadsOnce(): List<DownloadEntity>
 
     @Query("SELECT * FROM downloads WHERE trackId = :trackId LIMIT 1")
     suspend fun getDownload(trackId: String): DownloadEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertDownload(download: DownloadEntity)
+
+    @Query("UPDATE downloads SET isPinned = :isPinned WHERE trackId = :trackId")
+    suspend fun updatePinned(trackId: String, isPinned: Boolean)
+
+    @Query("UPDATE downloads SET lastPlayedAtMs = :lastPlayedAtMs WHERE trackId = :trackId")
+    suspend fun updateLastPlayed(trackId: String, lastPlayedAtMs: Long)
 
     @Query("DELETE FROM downloads WHERE trackId = :trackId")
     suspend fun deleteDownload(trackId: String)
@@ -206,7 +237,7 @@ interface NoctyLyricsDao {
         DownloadEntity::class,
         LyricsCacheEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class NoctyDatabase : RoomDatabase() {
@@ -244,6 +275,19 @@ abstract class NoctyDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE downloads ADD COLUMN isPinned INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE downloads ADD COLUMN lastPlayedAtMs INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE downloads ADD COLUMN title TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE downloads ADD COLUMN artist TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE downloads ADD COLUMN coverUrl TEXT")
+                db.execSQL("ALTER TABLE downloads ADD COLUMN durationMs INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE downloads ADD COLUMN codecLabel TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE downloads ADD COLUMN bitrateKbps INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun getInstance(context: Context): NoctyDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -251,7 +295,7 @@ abstract class NoctyDatabase : RoomDatabase() {
                     NoctyDatabase::class.java,
                     "nocty_room_db"
                 )
-                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .fallbackToDestructiveMigration(true)
                     .build()
                     .also { INSTANCE = it }
@@ -343,6 +387,21 @@ class NoctyLocalLibraryRepository(private val database: NoctyDatabase) {
         )
     }
 
+    suspend fun deletePlaylist(playlistId: String) {
+        playlistDao.deletePlaylist(playlistId)
+    }
+
+    suspend fun replaceAllPlaylists(playlists: List<UserPlaylist>) {
+        val existingIds = playlistDao.getAllPlaylistsOnce().map { it.id }.toSet()
+        val targetIds = playlists.map { it.id }.toSet()
+        for (staleId in existingIds - targetIds) {
+            playlistDao.deletePlaylist(staleId)
+        }
+        for (playlist in playlists) {
+            savePlaylist(playlist)
+        }
+    }
+
     suspend fun recordPlayEvent(track: Track, durationListenedMs: Long = track.durationMs): Long {
         upsertTrack(track)
         return playEventDao.insertEvent(
@@ -383,22 +442,139 @@ class NoctyLocalLibraryRepository(private val database: NoctyDatabase) {
     suspend fun getDownload(trackId: String): DownloadEntity? =
         downloadDao.getDownload(trackId)
 
+    suspend fun getAllDownloadsOnce(): List<DownloadEntity> =
+        downloadDao.getAllDownloadsOnce()
+
     suspend fun updateDownloadStatus(
         trackId: String,
         status: TrackDownloadStatus,
         localFilePath: String? = null,
         sourceUrl: String? = null,
-        fileSizeBytes: Long = 0L
+        fileSizeBytes: Long = 0L,
+        track: Track? = null,
+        codecLabel: String? = null,
+        bitrateKbps: Int? = null
     ) {
+        val existing = downloadDao.getDownload(trackId)
+        val songMeta = if (track == null) songDao.getSongById(trackId) else null
+        val now = System.currentTimeMillis()
         downloadDao.upsertDownload(
             DownloadEntity(
                 trackId = trackId,
                 status = status.name,
-                localFilePath = localFilePath,
-                sourceUrl = sourceUrl,
-                fileSizeBytes = fileSizeBytes
+                localFilePath = localFilePath ?: existing?.localFilePath,
+                sourceUrl = sourceUrl ?: existing?.sourceUrl,
+                fileSizeBytes = if (fileSizeBytes > 0L) fileSizeBytes else existing?.fileSizeBytes ?: 0L,
+                updatedAtMs = now,
+                isPinned = existing?.isPinned ?: false,
+                lastPlayedAtMs = existing?.lastPlayedAtMs?.takeIf { it > 0L } ?: now,
+                title = track?.title?.takeIf { it.isNotBlank() }
+                    ?: existing?.title?.takeIf { it.isNotBlank() }
+                    ?: songMeta?.title.orEmpty(),
+                artist = track?.artist?.takeIf { it.isNotBlank() }
+                    ?: existing?.artist?.takeIf { it.isNotBlank() }
+                    ?: songMeta?.artist.orEmpty(),
+                coverUrl = track?.coverUrl ?: existing?.coverUrl ?: songMeta?.coverUrl,
+                durationMs = track?.durationMs?.takeIf { it > 0L }
+                    ?: existing?.durationMs?.takeIf { it > 0L }
+                    ?: songMeta?.durationMs
+                    ?: 0L,
+                codecLabel = codecLabel?.takeIf { it.isNotBlank() }
+                    ?: existing?.codecLabel.orEmpty(),
+                bitrateKbps = bitrateKbps?.takeIf { it > 0 }
+                    ?: existing?.bitrateKbps
+                    ?: 0
             )
         )
+    }
+
+    suspend fun setDownloadPinned(trackId: String, isPinned: Boolean) {
+        downloadDao.updatePinned(trackId, isPinned)
+    }
+
+    suspend fun toggleDownloadPinned(trackId: String): Boolean {
+        val current = downloadDao.getDownload(trackId)?.isPinned ?: false
+        val next = !current
+        downloadDao.updatePinned(trackId, next)
+        return next
+    }
+
+    suspend fun touchDownloadLastPlayed(trackId: String, playedAtMs: Long = System.currentTimeMillis()) {
+        if (downloadDao.getDownload(trackId) != null) {
+            downloadDao.updateLastPlayed(trackId, playedAtMs)
+        }
+    }
+
+    suspend fun deleteDownloadRecordAndFile(trackId: String): Boolean {
+        val existing = downloadDao.getDownload(trackId) ?: return false
+        existing.localFilePath?.let { path ->
+            runCatching { java.io.File(path).delete() }
+        }
+        downloadDao.deleteDownload(trackId)
+        return true
+    }
+
+    /**
+     * Smart Storage Cap & Auto-Evict (LRU):
+     * 1. When [smartAutoEvictEnabled] is true, deletes non-pinned offline files unplayed for > 30 days.
+     * 2. When [quotaLimitBytes] > 0 and total remaining offline bytes exceed [quotaLimitBytes],
+     *    if [smartAutoEvictEnabled] is true, iteratively deletes the least-recently-played non-pinned
+     *    offline tracks until usage fits within [quotaLimitBytes].
+     */
+    suspend fun enforceSmartStorageCapAndAutoEvict(
+        quotaLimitBytes: Long,
+        smartAutoEvictEnabled: Boolean,
+        nowMs: Long = System.currentTimeMillis()
+    ): Int {
+        val thirtyDaysMs = 30L * 24L * 60L * 60L * 1000L
+        val allCompleted = downloadDao.getAllDownloadsOnce()
+            .filter { it.status == TrackDownloadStatus.COMPLETED.name }
+            .toMutableList()
+
+        if (allCompleted.isEmpty()) return 0
+
+        fun effectiveLastPlayed(entity: DownloadEntity): Long =
+            if (entity.lastPlayedAtMs > 0L) entity.lastPlayedAtMs else entity.updatedAtMs
+
+        fun actualBytes(entity: DownloadEntity): Long {
+            val f = entity.localFilePath?.let { java.io.File(it) }
+            return if (f != null && f.exists()) f.length() else entity.fileSizeBytes.coerceAtLeast(0L)
+        }
+
+        var evictedCount = 0
+
+        // Phase 1: Evict non-pinned files unplayed > 30 days
+        if (smartAutoEvictEnabled) {
+            val expired = allCompleted
+                .filter { !it.isPinned && (nowMs - effectiveLastPlayed(it)) > thirtyDaysMs }
+                .sortedBy { effectiveLastPlayed(it) }
+            for (item in expired) {
+                item.localFilePath?.let { path -> runCatching { java.io.File(path).delete() } }
+                downloadDao.deleteDownload(item.trackId)
+                allCompleted.remove(item)
+                evictedCount++
+            }
+        }
+
+        // Phase 2: Enforce storage quota via LRU eviction on non-pinned files
+        if (quotaLimitBytes > 0L && smartAutoEvictEnabled) {
+            var totalBytes = allCompleted.sumOf { actualBytes(it) }
+            if (totalBytes > quotaLimitBytes) {
+                val evictCandidates = allCompleted
+                    .filter { !it.isPinned }
+                    .sortedBy { effectiveLastPlayed(it) }
+                for (item in evictCandidates) {
+                    if (totalBytes <= quotaLimitBytes) break
+                    val freed = actualBytes(item)
+                    item.localFilePath?.let { path -> runCatching { java.io.File(path).delete() } }
+                    downloadDao.deleteDownload(item.trackId)
+                    totalBytes = (totalBytes - freed).coerceAtLeast(0L)
+                    evictedCount++
+                }
+            }
+        }
+
+        return evictedCount
     }
 
     suspend fun clearAllDownloads() = downloadDao.clearAllDownloads()

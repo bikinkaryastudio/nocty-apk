@@ -98,7 +98,9 @@ import com.example.system.NoctyShazamEngine
 import kotlinx.coroutines.launch
 import coil3.compose.AsyncImage
 import com.example.data.model.CuratedMoodChannel
+import com.example.data.model.NoctyStreakState
 import com.example.data.model.ShazamHistoryItem
+import com.example.data.model.StreakVisualMood
 import com.example.data.model.Track
 import com.example.data.model.UserPlaylist
 import com.example.data.model.UserProfile
@@ -108,6 +110,7 @@ import com.example.ui.components.Ios26GlassPanel
 import com.example.ui.components.IosTrackContextMenuOverlay
 import com.example.ui.components.LiquidGlassSurface
 import com.example.ui.components.NoctyCoverArt
+import com.example.ui.components.NoctyFlameMascot
 import com.example.ui.components.formatDurationMs
 import com.example.ui.theme.NoctyPalette
 import com.example.ui.theme.NoctyTheme
@@ -150,6 +153,8 @@ fun HomeScreen(
     onMakeRadioDjSpicy: () -> Unit = {},
     onShareRadioDjCard: (RadioDjRoastCard) -> Unit = {},
     hasIntegratedTopHeader: Boolean = false,
+    streakState: NoctyStreakState = NoctyStreakState(),
+    onOpenStreak: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val strings = LocalNoctyStrings.current
@@ -228,8 +233,9 @@ fun HomeScreen(
                             maxLines = 2
                         )
                     Spacer(modifier = Modifier.height(2.dp))
+                    val displayStreakDays = maxOf(profile.dailyStreak, streakState.count)
                     Text(
-                        text = "@${profile.username} • ${profile.dailyStreak}d ${strings.streakLabel.lowercase()}",
+                        text = "@${profile.username} • ${displayStreakDays}d ${strings.streakLabel.lowercase()}",
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.textSecondary,
                         maxLines = 1,
@@ -299,42 +305,81 @@ fun HomeScreen(
                     .padding(bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                LiquidGlassSurface(
-                    shape = RoundedCornerShape(20.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
+                if (streakState.showStreakOnHome) {
+                    val displayStreakDays = maxOf(profile.dailyStreak, streakState.count)
+                    val tierTint = when (streakState.visualMood) {
+                        StreakVisualMood.FROZEN -> Color(0xFF7DD3FC)
+                        StreakVisualMood.EXTINGUISHED -> colors.textSecondary
+                        StreakVisualMood.AT_RISK -> Color(0xFFFDBA74)
+                        StreakVisualMood.NORMAL -> streakState.tier.mainColor
+                    }
+                    LiquidGlassSurface(
+                        shape = RoundedCornerShape(20.dp),
+                        accentBorderColor = tierTint.copy(alpha = 0.28f),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                            .clickable(onClick = onOpenStreak)
+                            .testTag("home_streak_card")
                     ) {
-                        Column {
-                            Text(
-                                text = strings.dailyStreak,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = colors.textSecondary
-                            )
-                            Text(
-                                text = "🔥 ${profile.dailyStreak} ${strings.streakDaysSuffix}",
-                                style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
-                                fontWeight = FontWeight.Bold,
-                                color = colors.textPrimary
-                            )
-                        }
-                        Surface(
-                            shape = CircleShape,
-                            color = colors.pillBackground,
-                            border = BorderStroke(0.8.dp, colors.glassBorderMid)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "${profile.listeningMinutes}m",
-                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.textPrimary,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                NoctyFlameMascot(
+                                    tier = streakState.tier,
+                                    mood = streakState.visualMood,
+                                    size = 44.dp,
+                                    interactive = false,
+                                    showBackgroundGlow = false
+                                )
+                                Column {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = strings.dailyStreak,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = colors.textSecondary
+                                        )
+                                        Text(
+                                            text = "• ${streakState.tier.title}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = tierTint,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Text(
+                                        text = "$displayStreakDays ${strings.streakDaysSuffix}",
+                                        style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                                        fontWeight = FontWeight.Bold,
+                                        color = colors.textPrimary
+                                    )
+                                }
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = colors.pillBackground,
+                                border = BorderStroke(0.8.dp, colors.glassBorderMid)
+                            ) {
+                                Text(
+                                    text = "${profile.listeningMinutes}m",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.textPrimary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
                         }
                     }
                 }

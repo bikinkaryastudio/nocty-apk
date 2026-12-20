@@ -38,6 +38,8 @@ import com.example.data.model.AudioStreamTier
 import com.example.data.model.EqPreset
 import com.example.data.model.MvStreamCandidate
 import com.example.data.model.NoctyRepeatMode
+import com.example.data.model.OfflineDownloadQuality
+import com.example.data.model.OfflineStorageQuota
 import com.example.data.model.Track
 import com.example.data.model.TrackDownloadStatus
 import com.example.data.model.TransitionMode
@@ -136,6 +138,9 @@ class NoctyPlayerManager(
         }
 
         if (track.isLocalAudio || track.localUri?.startsWith("local:") == true || !verifiedOfflineUri.isNullOrBlank()) {
+            if (!verifiedOfflineUri.isNullOrBlank()) {
+                runCatching { localLibraryRepository?.touchDownloadLastPlayed(track.id) }
+            }
             val fastLocal = runCatching {
                 musicCatalogApi.resolvePlayableAudioUrl(
                     track = track,
@@ -289,6 +294,7 @@ class NoctyPlayerManager(
         const val MIRROR_READ_TIMEOUT_MS = 8_000
         const val RESOLVE_ATTEMPT_TIMEOUT_MS = 8_000L
         const val PREPARE_TIMEOUT_MS = 8_000L
+        const val PREBUFFER_LEAD_MS = 20_000L
 
         @Volatile
         private var sharedInstance: NoctyPlayerManager? = null
@@ -376,6 +382,14 @@ class NoctyPlayerManager(
     private var onPlaybackChangedCallback: ((Track?, Boolean, Long) -> Unit)? = null
     private var onTrackCompletedNaturallyCallback: ((Track) -> Unit)? = null
     private var onQueueExhaustedCallback: ((Track) -> Unit)? = null
+    private var onOfflineStorageChangedCallback: ((Int) -> Unit)? = null
+
+    @Volatile
+    private var offlineDownloadQuality: OfflineDownloadQuality = OfflineDownloadQuality.SUPER_SAVER
+    @Volatile
+    private var offlineStorageQuota: OfflineStorageQuota = OfflineStorageQuota.MB_500
+    @Volatile
+    private var smartAutoEvictEnabled: Boolean = true
 
     private val controllerListener = object : MediaController.Listener {
         override fun onExtrasChanged(controller: MediaController, extras: Bundle) {
@@ -392,9 +406,16 @@ class NoctyPlayerManager(
                 }
             }
             if (extras.containsKey(NoctyPlaybackService.EXTRA_STANDBY_READY_TRACK_ID)) {
-                standbyReadyTrackId = extras.getString(NoctyPlaybackService.EXTRA_STANDBY_READY_TRACK_ID)
+                val readyId = extras.getString(NoctyPlaybackService.EXTRA_STANDBY_READY_TRACK_ID)
+                standbyReadyTrackId = readyId
+                val curId = _state.value.currentTrack?.id
+                val nextId = plannedNextTrack?.id
+                if (!readyId.isNullOrBlank() && !curId.isNullOrBlank() && readyId == nextId) {
+                    precuedReadyPairKey = "$curId->$readyId"
+                }
             } else if (extras.containsKey(NoctyPlaybackService.EXTRA_MIX_ACTIVE)) {
                 standbyReadyTrackId = null
+                precuedReadyPairKey = null
             }
             val completedId = extras.getString(NoctyPlaybackService.EXTRA_MIX_COMPLETED_TRACK_ID)
             val mixActive = extras.getBoolean(NoctyPlaybackService.EXTRA_MIX_ACTIVE, false)
@@ -473,6 +494,26 @@ class NoctyPlayerManager(
 
     fun setQueueExhaustedCallback(callback: ((Track) -> Unit)?) {
         onQueueExhaustedCallback = callback
+    }
+
+    fun setOnOfflineStorageChangedCallback(callback: ((Int) -> Unit)?) {
+        onOfflineStorageChangedCallback = callback
+    }
+
+    fun setOfflineStorageConfig(
+        downloadQuality: OfflineDownloadQuality,
+        quota: OfflineStorageQuota,
+        smartAutoEvict: Boolean
+    ) {
+        offlineDownloadQuality = downloadQuality
+        offlineStorageQuota = quota
+        smartAutoEvictEnabled = smartAutoEvict
+    }
+
+    fun markTrackOfflineCacheDeleted(trackId: String) {
+        if (_state.value.currentTrack?.id == trackId) {
+            _state.update { it.copy(isCurrentTrackCachedOffline = false) }
+        }
     }
 
     fun setMoodRadioStatus(active: Boolean, refreshing: Boolean = _state.value.isRadioRefreshing) {
@@ -815,6 +856,9 @@ class NoctyPlayerManager(
             )
         }
         extractDynamicColors(track)
+        scope.launch(Dispatchers.IO) {
+            runCatching { localLibraryRepository?.touchDownloadLastPlayed(track.id) }
+        }
 
         val controller = mediaController
         if (controller == null) {
@@ -1115,8 +1159,13 @@ class NoctyPlayerManager(
     fun downloadTrackForOffline(track: Track) {
         if (track.isLocalAudio) return
         scope.launch {
+            val dlQuality = offlineDownloadQuality
             runCatching {
-                localLibraryRepository?.updateDownloadStatus(track.id, TrackDownloadStatus.DOWNLOADING)
+                localLibraryRepository?.updateDownloadStatus(
+                    trackId = track.id,
+                    status = TrackDownloadStatus.DOWNLOADING,
+                    track = track
+                )
             }
             val dlEntity = runCatching { localLibraryRepository?.getDownload(track.id) }.getOrNull()
             val alreadyVerified = withContext(Dispatchers.IO) {
@@ -1125,30 +1174,93 @@ class NoctyPlayerManager(
             if (!alreadyVerified.isNullOrBlank() && alreadyVerified.startsWith("file://")) {
                 val path = Uri.parse(alreadyVerified).path
                 val size = path?.let { java.io.File(it).length() } ?: 0L
+                val isOpus = alreadyVerified.contains("webm", ignoreCase = true)
                 runCatching {
                     localLibraryRepository?.updateDownloadStatus(
                         trackId = track.id,
                         status = TrackDownloadStatus.COMPLETED,
                         localFilePath = path,
                         sourceUrl = track.streamUrl,
-                        fileSizeBytes = size
+                        fileSizeBytes = size,
+                        track = track,
+                        codecLabel = dlEntity?.codecLabel?.takeIf { it.isNotBlank() }
+                            ?: if (isOpus) "OPUS" else "AAC",
+                        bitrateKbps = dlEntity?.bitrateKbps?.takeIf { it > 0 }
+                            ?: dlQuality.targetKbps
                     )
                 }
-                if (_state.value.currentTrack?.id == track.id) {
-                    _state.update { it.copy(isCurrentTrackCachedOffline = true) }
+                val evicted = withContext(Dispatchers.IO) {
+                    runCatching {
+                        localLibraryRepository?.enforceSmartStorageCapAndAutoEvict(
+                            quotaLimitBytes = offlineStorageQuota.limitBytes,
+                            smartAutoEvictEnabled = smartAutoEvictEnabled
+                        ) ?: 0
+                    }.getOrDefault(0)
                 }
+                val stillExists = runCatching { localLibraryRepository?.getDownload(track.id) != null }.getOrDefault(true)
+                if (_state.value.currentTrack?.id == track.id) {
+                    _state.update { it.copy(isCurrentTrackCachedOffline = stillExists) }
+                }
+                onOfflineStorageChangedCallback?.invoke(evicted)
                 return@launch
             }
 
-            val resolved = musicCatalogApi.resolvePlayableAudioUrl(
-                track = track,
-                quality = _state.value.audioQuality,
-                offlineUri = null
-            )
-            val sourceUrl = normalizePlayableUrl(resolved.url)
-            if (sourceUrl.isNullOrBlank() || !sourceUrl.startsWith("https://")) {
+            var resolved = withTimeoutOrNull(RESOLVE_ATTEMPT_TIMEOUT_MS) {
                 runCatching {
-                    localLibraryRepository?.updateDownloadStatus(track.id, TrackDownloadStatus.FAILED)
+                    musicCatalogApi.resolvePlayableAudioUrl(
+                        track = track,
+                        quality = _state.value.audioQuality,
+                        offlineUri = null,
+                        offlineDownloadQuality = dlQuality
+                    )
+                }.getOrNull()
+            }
+            if (resolved == null || resolved.url.isNullOrBlank()) {
+                val relay = withTimeoutOrNull(RESOLVE_ATTEMPT_TIMEOUT_MS) {
+                    runCatching {
+                        musicCatalogApi.resolveAudioViaFallbackRelays(
+                            track = track,
+                            quality = _state.value.audioQuality,
+                            offlineDownloadQuality = dlQuality
+                        )
+                    }.getOrDefault(emptyList())
+                }.orEmpty().firstOrNull()
+                if (relay != null) {
+                    resolved = ResolvedStream(
+                        url = relay.url,
+                        isFullStream = true,
+                        durationMs = relay.durationMs.takeIf { it > 30_000L } ?: track.durationMs,
+                        tier = AudioStreamTier.TIER3_FULL_STREAM,
+                        bitrateKbps = relay.bitrateKbps,
+                        codec = relay.codec,
+                        sampleRateHz = relay.sampleRateHz,
+                        userAgent = relay.userAgent,
+                        useBrowserReferer = relay.useBrowserReferer,
+                        permanentMediaId = relay.permanentMediaId ?: track.videoId,
+                        permanentSourceType = "YOUTUBE"
+                    )
+                }
+            }
+            if (resolved == null || resolved.url.isNullOrBlank()) {
+                resolved = withTimeoutOrNull(6_000L) {
+                    runCatching {
+                        musicCatalogApi.resolveAudioViaJioSaavnFallback(
+                            track = track,
+                            quality = _state.value.audioQuality,
+                            offlineDownloadQuality = dlQuality
+                        )
+                    }.getOrNull()
+                }
+            }
+
+            val sourceUrl = normalizePlayableUrl(resolved?.url)
+            if (resolved == null || sourceUrl.isNullOrBlank() || !sourceUrl.startsWith("https://")) {
+                runCatching {
+                    localLibraryRepository?.updateDownloadStatus(
+                        trackId = track.id,
+                        status = TrackDownloadStatus.FAILED,
+                        track = track
+                    )
                 }
                 return@launch
             }
@@ -1158,7 +1270,12 @@ class NoctyPlayerManager(
                 userAgent = resolved.resolvedUserAgent,
                 useBrowserReferer = resolved.useBrowserReferer
             )
-            NoctyMediaCache.downloadTrackToOffline(context, track, sourceUrl)
+            NoctyMediaCache.downloadTrackToOffline(
+                context = context,
+                track = track,
+                sourceUrl = sourceUrl,
+                preferredCodec = resolved.codec
+            )
                 .onSuccess { (path, size) ->
                     runCatching {
                         localLibraryRepository?.updateDownloadStatus(
@@ -1166,16 +1283,33 @@ class NoctyPlayerManager(
                             status = TrackDownloadStatus.COMPLETED,
                             localFilePath = path,
                             sourceUrl = sourceUrl,
-                            fileSizeBytes = size
+                            fileSizeBytes = size,
+                            track = track,
+                            codecLabel = resolved.codec,
+                            bitrateKbps = resolved.bitrateKbps
                         )
                     }
-                    if (_state.value.currentTrack?.id == track.id) {
-                        _state.update { it.copy(isCurrentTrackCachedOffline = true) }
+                    val evicted = withContext(Dispatchers.IO) {
+                        runCatching {
+                            localLibraryRepository?.enforceSmartStorageCapAndAutoEvict(
+                                quotaLimitBytes = offlineStorageQuota.limitBytes,
+                                smartAutoEvictEnabled = smartAutoEvictEnabled
+                            ) ?: 0
+                        }.getOrDefault(0)
                     }
+                    val stillExists = runCatching { localLibraryRepository?.getDownload(track.id) != null }.getOrDefault(true)
+                    if (_state.value.currentTrack?.id == track.id) {
+                        _state.update { it.copy(isCurrentTrackCachedOffline = stillExists) }
+                    }
+                    onOfflineStorageChangedCallback?.invoke(evicted)
                 }
                 .onFailure {
                     runCatching {
-                        localLibraryRepository?.updateDownloadStatus(track.id, TrackDownloadStatus.FAILED)
+                        localLibraryRepository?.updateDownloadStatus(
+                            trackId = track.id,
+                            status = TrackDownloadStatus.FAILED,
+                            track = track
+                        )
                     }
                 }
         }
@@ -1535,7 +1669,7 @@ class NoctyPlayerManager(
         val preStreamUrl = precuedNextStreamUrl
         if (controller != null &&
             !preStreamUrl.isNullOrBlank() &&
-            (standbyReadyTrackId == nextTrack.id || precuedReadyPairKey == pairKey)
+            standbyReadyTrackId == nextTrack.id
         ) {
             val readyTrack = if (nextTrack.isLocalAudio) nextTrack else nextTrack.copy(streamUrl = preStreamUrl)
             resetDeckPlanning()
@@ -1607,7 +1741,7 @@ class NoctyPlayerManager(
     }
 
     fun setBroadcastDuckVolume(volume: Float) {
-        val clamped = volume.coerceIn(0.10f, 1.0f)
+        val clamped = volume.coerceIn(0.08f, 1.0f)
         val args = Bundle().apply {
             putFloat(NoctyPlaybackService.EXTRA_DUCK_VOLUME, clamped)
         }
@@ -1828,12 +1962,11 @@ class NoctyPlayerManager(
                     putString(NoctyPlaybackService.EXTRA_NEXT_COVER_URL, it)
                 }
             }
+            precuedNextStreamUrl = streamUrl
             controller.sendCustomCommand(
                 SessionCommand(NoctyPlaybackService.ACTION_PRECUE_DECK_B, Bundle.EMPTY),
                 args
             )
-            precuedNextStreamUrl = streamUrl
-            precuedReadyPairKey = pairKey
         }
     }
 
@@ -1860,9 +1993,9 @@ class NoctyPlayerManager(
             warmNextTrackRollingBuffer(curTrack.id, nextTrack)
         }
 
-        // Pre-cue Standby Deck B at <= 25s remaining (or early for short tracks) for zero-gap transitions
+        // Pre-cue & pre-buffer Standby Deck B at <= 20s remaining (or early for short tracks)
         val remainingMs = (dur - pos).coerceAtLeast(0L)
-        if ((remainingMs <= 25_000L || dur <= 35_000L) &&
+        if ((remainingMs <= PREBUFFER_LEAD_MS || dur <= 30_000L) &&
             precuedPairKey != pairKey &&
             precueJob?.isActive != true
         ) {
@@ -1871,13 +2004,16 @@ class NoctyPlayerManager(
         }
 
         if (transitionLeadMs <= 0L) return
-        if (precuedReadyPairKey == pairKey &&
+        val isStandbyReady = standbyReadyTrackId == nextTrack.id &&
+            (precuedReadyPairKey == pairKey || precuedPairKey == pairKey)
+        if (isStandbyReady &&
             remainingMs in 350L..transitionLeadMs &&
             transitionStartedForPairKey != pairKey
         ) {
             transitionStartedForPairKey = pairKey
             val streamUrl = precuedNextStreamUrl ?: return
             val controller = mediaController ?: return
+            val effectiveLeadMs = minOf(transitionLeadMs, (remainingMs - 250L).coerceAtLeast(350L))
             _state.update { it.copy(isMixing = true, mixingNextTrack = nextTrack) }
             val args = Bundle().apply {
                 putString(NoctyPlaybackService.EXTRA_NEXT_TRACK_ID, nextTrack.id)
@@ -1889,7 +2025,7 @@ class NoctyPlayerManager(
                     putString(NoctyPlaybackService.EXTRA_NEXT_COVER_URL, it)
                 }
                 putString(NoctyPlaybackService.EXTRA_TRANSITION_MODE, mode.code)
-                putLong(NoctyPlaybackService.EXTRA_TRANSITION_DURATION_MS, transitionLeadMs)
+                putLong(NoctyPlaybackService.EXTRA_TRANSITION_DURATION_MS, effectiveLeadMs)
             }
             controller.sendCustomCommand(
                 SessionCommand(NoctyPlaybackService.ACTION_START_DECK_TRANSITION, Bundle.EMPTY),

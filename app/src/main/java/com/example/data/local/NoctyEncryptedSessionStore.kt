@@ -37,7 +37,10 @@ data class EncryptedServiceSessionPayload(
  */
 class NoctyEncryptedSessionStore(context: Context) {
 
-    private val prefs = context.getSharedPreferences("nocty_encrypted_service_vault", Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val prefs by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        appContext.getSharedPreferences("nocty_encrypted_service_vault", Context.MODE_PRIVATE)
+    }
     private val json = Json { ignoreUnknownKeys = true }
 
     companion object {

@@ -7,6 +7,7 @@ import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import com.example.BuildConfig
 import com.example.data.local.PlayEventEntity
+import com.example.data.model.DetectedEmotionType
 import com.example.data.model.RadioDjVoiceStyle
 import com.example.data.model.Track
 import kotlinx.coroutines.CompletableDeferred
@@ -47,20 +48,96 @@ data class RadioDjBroadcastAsset(
     val workerCallsUsedToday: Int
 )
 
+enum class NoctyRadioMood(
+    val code: String,
+    val cowokFolder: String,
+    val cowokPrefix: String,
+    val cewekFolder: String?,
+    val cewekPrefix: String?,
+    val labelId: String,
+    val labelEn: String
+) {
+    CHILL(
+        code = "chill",
+        cowokFolder = "chil",
+        cowokPrefix = "chill_m",
+        cewekFolder = "chill",
+        cewekPrefix = "chill_f",
+        labelId = "Santai",
+        labelEn = "Chill"
+    ),
+    NIGHT(
+        code = "night",
+        cowokFolder = "night",
+        cowokPrefix = "night_m",
+        cewekFolder = "night",
+        cewekPrefix = "night_f",
+        labelId = "Larut Malam",
+        labelEn = "Late Night"
+    ),
+    BOOST(
+        code = "boost",
+        cowokFolder = "boost",
+        cowokPrefix = "boost_m",
+        cewekFolder = null,
+        cewekPrefix = null,
+        labelId = "Energi",
+        labelEn = "Boost"
+    ),
+    FOCUS(
+        code = "focus",
+        cowokFolder = "focus",
+        cowokPrefix = "focus_m",
+        cewekFolder = null,
+        cewekPrefix = null,
+        labelId = "Fokus",
+        labelEn = "Focus"
+    ),
+    UMUM(
+        code = "umum",
+        cowokFolder = "umum",
+        cowokPrefix = "trans_m",
+        cewekFolder = null,
+        cewekPrefix = null,
+        labelId = "Transisi",
+        labelEn = "Transition"
+    )
+}
+
+private data class SupabaseRadioClipTarget(
+    val effectiveVoice: RadioDjVoiceStyle,
+    val mood: NoctyRadioMood,
+    val folder: String,
+    val prefix: String,
+    val clipNumber: Int,
+    val primaryRelativePath: String,
+    val fallbackRelativePath: String,
+    val cacheFileName: String
+)
+
 /**
- * NOCTY AI Radio DJ Split Routing Engine (Smart Token Saver 5 Lapis):
- * - Layer 1: Local preset MP3 cache (`cacheDir/radio_dj_preset/<category>_<clipIndex>.mp3`)
- * - Layer 2: Daily Worker Quota Cap (`SharedPreferences`, max 3 Cloudflare Worker calls/day)
- * - Layer 3: Route A — Cloudflare Worker ElevenLabs shared preset cache (`X-App-Secret` via BuildConfig)
- * - Layer 4: Route B — Microsoft Edge Neural Voice (`id-ID-ArdiNeural` / `id-ID-GadisNeural`)
- *            for unique personal callouts (<= 85 chars), 25-40s Mini-Podcast Recaps (0 ElevenLabs quota),
- *            and automatic fallback when Worker returns 429 or daily cap is reached
- * - Layer 5: On-device Android TextToSpeech synthesis fallback so voice playback never silently fails
+ * NOCTY Radio Voiceover Client:
+ * - Primary: Supabase Storage public bucket `nocty-radio`
+ *   Base URL: https://bcilgwrhhyafgszbdrco.supabase.co/storage/v1/object/public/nocty-radio/
+ *   - Cowok: `cowok/chil/chill_m_{01..10}.mp3.mp3`, `cowok/night/night_m_{01..10}.mp3.mp3`,
+ *            `cowok/boost/boost_m_{01..10}.mp3.mp3`, `cowok/focus/focus_m_{01..10}.mp3.mp3`,
+ *            `cowok/umum/trans_m_{01..10}.mp3.mp3`
+ *   - Cewek: `cewek/chill/chill_f_{01..10}.mp3.mp3`, `cewek/night/night_f_{01..10}.mp3.mp3`
+ *            (mood boost/focus/umum otomatis fallback ke `cowok` pada mood yang sama)
+ *   - Fallback otomatis dari `.mp3.mp3` ke `.mp3` jika HTTP 404.
+ *   - Cache lokal persisten di `cacheDir/nocty_radio/`.
+ *   - Non-repeating shuffle (`01`..`10`) per bucket suara & mood.
+ * - Mini-Podcast Recap & emergency offline fallback: Edge Neural / Android TTS.
  */
 class NoctyRadioDjClient(private val context: Context) {
 
     companion object {
         private const val TAG = "NoctyRadioDjClient"
+        const val SUPABASE_RADIO_BASE_URL =
+            "https://bcilgwrhhyafgszbdrco.supabase.co/storage/v1/object/public/nocty-radio/"
+        private const val CLIPS_PER_MOOD = 10
+        private const val LONG_CLIPS_PER_VOICE = 5
+
         private const val WORKER_URL = "https://noctypodcast.bikinkaryastudio.workers.dev"
         private const val DEFAULT_MODEL_ID = "eleven_v3"
         private const val DEFAULT_VOICE_ID = "pNInz6obpgDQGcFmaJgB"
@@ -74,32 +151,36 @@ class NoctyRadioDjClient(private val context: Context) {
             "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1"
         private const val EDGE_CHROMIUM_VERSION = "130.0.2849.68"
 
-        val PRESET_CATEGORIES = listOf(
-            "repeat_roast",
-            "late_night",
-            "focus_mode",
-            "up_next",
-            "streak_milestone",
-            "podcast_segment"
-        )
         private val EXPRESSION_TAG_REGEX = Regex("\\[[^\\]]+\\]")
         private val MULTI_SPACE_REGEX = Regex("\\s+")
     }
 
-    private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
-        .build()
+    private val appContext = context.applicationContext
 
-    private val quotaPrefs = context.getSharedPreferences(QUOTA_PREFS_NAME, Context.MODE_PRIVATE)
-    private val presetCacheDir: File by lazy {
-        File(context.cacheDir, "radio_dj_preset").apply { mkdirs() }
+    private val httpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private val quotaPrefs by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        appContext.getSharedPreferences(QUOTA_PREFS_NAME, Context.MODE_PRIVATE)
+    }
+    private val noctyRadioCacheDir: File by lazy {
+        File(context.cacheDir, "nocty_radio").apply { mkdirs() }
     }
     private val ttsCacheDir: File by lazy {
         File(context.cacheDir, "radio_dj_tts").apply { mkdirs() }
     }
     private val quotaMutex = Mutex()
+    private val shuffleMutex = Mutex()
+
+    private val shuffledBags = mutableMapOf<String, ArrayDeque<Int>>()
+    private val lastClipIndexPerBucket = mutableMapOf<String, Int>()
+    private var hasPlayedSessionOpener: Boolean = false
+    private var lastBroadcastWasLongText: Boolean = false
 
     fun getWorkerCallsUsedToday(): Int {
         val today = todayDateKey()
@@ -134,9 +215,9 @@ class NoctyRadioDjClient(private val context: Context) {
     }
 
     /**
-     * Generates a short transition broadcast (4-7 seconds):
-     * - If personal track/user callout is selected (<= 85 chars) -> Route B (Edge Neural, 0 Worker quota)
-     * - Otherwise tries Local Preset Cache -> Route A (Cloudflare Worker ElevenLabs within 3/day cap) -> Route B fallback
+     * Prepares a voiceover broadcast from Supabase Storage `nocty-radio` with automatic mood
+     * detection, local cache (`cacheDir/nocty_radio/`), non-repeating shuffle, and `.mp3.mp3` -> `.mp3`
+     * + `cewek` -> `cowok` fallbacks.
      */
     suspend fun prepareTransitionBroadcast(
         displayName: String,
@@ -146,88 +227,490 @@ class NoctyRadioDjClient(private val context: Context) {
         dailyStreak: Int,
         voiceStyle: RadioDjVoiceStyle,
         isIndonesian: Boolean,
-        preferPersonalizedCallout: Boolean
+        emotionType: DetectedEmotionType? = null
     ): RadioDjBroadcastAsset? = withContext(Dispatchers.IO) {
-        val safeName = cleanFirstName(displayName)
         val hour24 = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-        val category = selectPresetCategory(
-            repeatCount = repeatCount,
+        val isOpenerTurn = !hasPlayedSessionOpener
+        val detectedMood = detectRadioMood(
+            track = currentTrack,
+            emotionType = emotionType,
             hour24 = hour24,
-            dailyStreak = dailyStreak,
-            hasNextTrack = nextTrack != null
+            repeatCount = repeatCount
         )
 
-        if (preferPersonalizedCallout) {
-            val shortScript = buildPersonalShortCallout(
-                firstName = safeName,
+        // Special-moment Long-Text (25-45s) on mid/end transitions (never on session opener, never back-to-back)
+        if (!isOpenerTurn && !lastBroadcastWasLongText && shouldTriggerLongText(detectedMood, currentTrack, emotionType)) {
+            prepareSupabaseLongTextVoiceover(
+                voiceStyle = voiceStyle,
+                mood = detectedMood,
                 currentTrack = currentTrack,
-                nextTrack = nextTrack,
-                repeatCount = repeatCount,
-                voiceStyle = voiceStyle,
                 isIndonesian = isIndonesian
-            )
-            return@withContext synthesizeViaRouteB(
-                script = shortScript,
-                subtitle = shortScript,
-                category = category,
-                isMiniPodcast = false,
-                voiceStyle = voiceStyle,
-                isIndonesian = isIndonesian
-            )
+            )?.let { longAsset ->
+                lastBroadcastWasLongText = true
+                return@withContext longAsset
+            }
         }
 
-        val clipIndex = selectClipIndexForCategory(category, voiceStyle)
-        // Layer 1: Check local device preset cache first (0 network, 0 quota)
-        getCachedPresetAsset(category, clipIndex, isMiniPodcast = false)?.let { cached ->
-            return@withContext cached
+        // Primary: Supabase Storage `nocty-radio` + local cache `cacheDir/nocty_radio/`
+        prepareSupabaseRadioVoiceover(
+            voiceStyle = voiceStyle,
+            mood = detectedMood,
+            currentTrack = currentTrack,
+            nextTrack = nextTrack,
+            isIndonesian = isIndonesian,
+            isOpener = isOpenerTurn
+        )?.let { supabaseAsset ->
+            if (isOpenerTurn) {
+                hasPlayedSessionOpener = true
+            }
+            lastBroadcastWasLongText = false
+            return@withContext supabaseAsset
         }
 
-        // Layer 2 & 3: Route A — Cloudflare Worker ElevenLabs if secret configured & quota < 3/day
-        val workerAsset = if (canConsumeWorkerQuota()) {
-            fetchPresetFromWorker(
-                category = category,
-                clipIndex = clipIndex,
-                voiceStyle = voiceStyle,
-                isMiniPodcast = false,
-                fallbackSubtitle = buildGenericPresetSubtitle(
-                    category = category,
-                    nextTrack = nextTrack,
-                    isIndonesian = isIndonesian
-                )
-            )
-        } else null
-
-        if (workerAsset != null) {
-            return@withContext workerAsset
+        if (isOpenerTurn) {
+            hasPlayedSessionOpener = true
         }
+        lastBroadcastWasLongText = false
 
-        // Reuse any cached clip of the same category before hitting Edge Neural if quota reached
-        findAnyCachedClipForCategory(category, isMiniPodcast = false)?.let { cached ->
-            return@withContext cached
-        }
-
-        // Layer 4/5: Automatic fallback to Route B (Edge Neural + TTS safety)
+        // Emergency offline fallback: Edge Neural / system TTS so playback never breaks
+        val safeName = cleanFirstName(displayName)
         val fallbackScript = buildPersonalShortCallout(
             firstName = safeName,
             currentTrack = currentTrack,
             nextTrack = nextTrack,
             repeatCount = repeatCount,
             voiceStyle = voiceStyle,
+            mood = detectedMood,
             isIndonesian = isIndonesian
         )
         synthesizeViaRouteB(
             script = fallbackScript,
             subtitle = fallbackScript,
-            category = category,
+            category = detectedMood.code,
             isMiniPodcast = false,
             voiceStyle = voiceStyle,
+            isCalmMood = detectedMood == NoctyRadioMood.NIGHT || detectedMood == NoctyRadioMood.CHILL,
             isIndonesian = isIndonesian
         )
     }
 
     /**
+     * Immediately prepares a short sample clip for the "Tes Suara" button in Settings.
+     * Picks CHILL/NIGHT for Cewek so the authentic female voiceover plays instead of falling back to Cowok.
+     */
+    suspend fun prepareTestVoicePreview(
+        displayName: String,
+        currentTrack: Track?,
+        voiceStyle: RadioDjVoiceStyle,
+        isIndonesian: Boolean
+    ): RadioDjBroadcastAsset? = withContext(Dispatchers.IO) {
+        val hour24 = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        val previewMood = if (voiceStyle == RadioDjVoiceStyle.CEWEK) {
+            if (hour24 >= 20 || hour24 < 6) NoctyRadioMood.NIGHT else NoctyRadioMood.CHILL
+        } else {
+            detectRadioMood(
+                track = currentTrack,
+                emotionType = null,
+                hour24 = hour24,
+                repeatCount = 1
+            )
+        }
+
+        prepareSupabaseRadioVoiceover(
+            voiceStyle = voiceStyle,
+            mood = previewMood,
+            currentTrack = currentTrack,
+            nextTrack = null,
+            isIndonesian = isIndonesian,
+            isOpener = false
+        )?.let { return@withContext it }
+
+        val safeName = cleanFirstName(displayName)
+        val previewScript = if (isIndonesian) {
+            "Halo $safeName, ini tes suara penyiar ${voiceStyle.labelId} NOCTY Radio. Selamat menikmati musik tanpa jeda!"
+        } else {
+            "Hey $safeName, this is a NOCTY Radio ${voiceStyle.labelEn} host voice check. Enjoy your music!"
+        }
+        synthesizeViaRouteB(
+            script = previewScript,
+            subtitle = previewScript,
+            category = previewMood.code,
+            isMiniPodcast = false,
+            voiceStyle = voiceStyle,
+            isCalmMood = voiceStyle == RadioDjVoiceStyle.CEWEK,
+            isIndonesian = isIndonesian
+        )
+    }
+
+    /**
+     * Automatically detects the most fitting NOCTY Radio mood based on the currently playing track's
+     * mood/genre/title metadata, smart context emotion, and time-of-day fallback.
+     */
+    fun detectRadioMood(
+        track: Track?,
+        emotionType: DetectedEmotionType?,
+        hour24: Int,
+        repeatCount: Int = 1
+    ): NoctyRadioMood {
+        val meta = buildString {
+            if (track != null) {
+                append(track.moodTag).append(' ')
+                append(track.genre.orEmpty()).append(' ')
+                append(track.title).append(' ')
+                append(track.album)
+            }
+        }.lowercase(Locale.US)
+
+        val nightKeywords = listOf(
+            "night", "malam", "midnight", "larut", "sad", "galau", "melanchol",
+            "ballad", "ambient", "slowed", "sleep", "dream", "heartbreak",
+            "r&b", "soul", "lullaby", "nostalgia"
+        )
+        val chillKeywords = listOf(
+            "chill", "santai", "acoustic", "akustik", "indie", "folk",
+            "coffee", "cafe", "soft", "easy", "groove", "senja", "sunset", "warm"
+        )
+        val focusKeywords = listOf(
+            "focus", "fokus", "study", "work", "instrumental", "lofi", "lo-fi",
+            "piano", "classical", "jazz", "coding", "reading", "deep focus", "synthwave"
+        )
+        val boostKeywords = listOf(
+            "boost", "workout", "gym", "fitness", "run", "energetic", "semangat",
+            "upbeat", "party", "dance", "edm", "electronic", "hip-hop", "hip hop",
+            "rap", "rock", "punk", "phonk", "sped up", "funk", "hype", "disco"
+        )
+
+        val hasSpecificSongMood = when {
+            nightKeywords.any { meta.contains(it) } -> NoctyRadioMood.NIGHT
+            focusKeywords.any { meta.contains(it) } -> NoctyRadioMood.FOCUS
+            chillKeywords.any { meta.contains(it) } -> NoctyRadioMood.CHILL
+            boostKeywords.any { meta.contains(it) } -> NoctyRadioMood.BOOST
+            meta.contains("pop") -> NoctyRadioMood.BOOST
+            else -> null
+        }
+
+        if (hasSpecificSongMood != null) {
+            return hasSpecificSongMood
+        }
+
+        // Secondary signal from SmartContextMoodDetector emotion
+        when (emotionType) {
+            DetectedEmotionType.MELANCHOLIC -> return NoctyRadioMood.NIGHT
+            DetectedEmotionType.FOCUSED -> return NoctyRadioMood.FOCUS
+            DetectedEmotionType.ENERGETIC_HAPPY,
+            DetectedEmotionType.RESTLESS_NEED_REFRESH -> return NoctyRadioMood.BOOST
+            DetectedEmotionType.CALM -> if (hour24 in 15..20) return NoctyRadioMood.CHILL
+            null -> Unit
+        }
+
+        // Time-of-day fallback when track metadata is generic / absent
+        return when {
+            hour24 >= 21 || hour24 < 5 -> NoctyRadioMood.NIGHT
+            hour24 in 5..9 -> NoctyRadioMood.BOOST
+            hour24 in 10..15 -> NoctyRadioMood.FOCUS
+            else -> NoctyRadioMood.CHILL
+        }
+    }
+
+    private fun isDeepNightOrEmotionalMoment(
+        mood: NoctyRadioMood,
+        track: Track,
+        emotionType: DetectedEmotionType?
+    ): Boolean {
+        if (mood == NoctyRadioMood.NIGHT || emotionType == DetectedEmotionType.MELANCHOLIC) {
+            return true
+        }
+        val meta = "${track.moodTag} ${track.genre.orEmpty()} ${track.title} ${track.album}"
+            .lowercase(Locale.US)
+        val deepKeywords = listOf(
+            "galau", "sad", "overthink", "capek", "lelah", "tired", "lonely",
+            "heartbreak", "midnight", "larut", "melanchol", "hurt", "miss", "rain"
+        )
+        return deepKeywords.any { meta.contains(it) }
+    }
+
+    private fun shouldTriggerLongText(
+        mood: NoctyRadioMood,
+        track: Track,
+        emotionType: DetectedEmotionType?
+    ): Boolean {
+        val chance = if (isDeepNightOrEmotionalMoment(mood, track, emotionType)) 70 else 25
+        return kotlin.random.Random.nextInt(100) < chance
+    }
+
+    private suspend fun prepareSupabaseLongTextVoiceover(
+        voiceStyle: RadioDjVoiceStyle,
+        mood: NoctyRadioMood,
+        currentTrack: Track?,
+        isIndonesian: Boolean
+    ): RadioDjBroadcastAsset? {
+        val voicesToTry = if (voiceStyle == RadioDjVoiceStyle.CEWEK) {
+            listOf(RadioDjVoiceStyle.CEWEK, RadioDjVoiceStyle.COWOK)
+        } else {
+            listOf(RadioDjVoiceStyle.COWOK, RadioDjVoiceStyle.CEWEK)
+        }
+
+        val subtitle = buildLongTextSubtitle(mood, currentTrack, isIndonesian)
+        val sourceLabel = if (isIndonesian) "NOCTY Radio • Cerita Malam" else "NOCTY Radio • Deep Story"
+
+        for (candidateVoice in voicesToTry) {
+            val folder = "long"
+            val prefix = if (candidateVoice == RadioDjVoiceStyle.CEWEK) "long_f" else "long_m"
+            val bucketKey = "${candidateVoice.supabaseFolder}_long"
+            val clipNum = nextShuffledClipNumber(
+                bucketKey = bucketKey,
+                minClip = 1,
+                maxClip = LONG_CLIPS_PER_VOICE
+            )
+            val idxStr = "%02d".format(Locale.US, clipNum)
+            val baseRelative = "${candidateVoice.supabaseFolder}/$folder/${prefix}_${idxStr}"
+            val target = SupabaseRadioClipTarget(
+                effectiveVoice = candidateVoice,
+                mood = mood,
+                folder = folder,
+                prefix = prefix,
+                clipNumber = clipNum,
+                primaryRelativePath = "$baseRelative.mp3.mp3",
+                fallbackRelativePath = "$baseRelative.mp3",
+                cacheFileName = "${candidateVoice.supabaseFolder}_${folder}_${prefix}_${idxStr}.mp3"
+            )
+            val cachedFile = File(noctyRadioCacheDir, target.cacheFileName)
+            if (cachedFile.exists() && cachedFile.length() >= 1_024L) {
+                return RadioDjBroadcastAsset(
+                    audioFile = cachedFile,
+                    subtitleText = subtitle,
+                    category = "${mood.code}_long",
+                    isMiniPodcast = false,
+                    sourceLabel = sourceLabel,
+                    workerCallsUsedToday = getWorkerCallsUsedToday()
+                )
+            }
+            val downloaded = downloadClipToCache(target, cachedFile)
+            if (downloaded != null && downloaded.exists() && downloaded.length() >= 1_024L) {
+                return RadioDjBroadcastAsset(
+                    audioFile = downloaded,
+                    subtitleText = subtitle,
+                    category = "${mood.code}_long",
+                    isMiniPodcast = false,
+                    sourceLabel = sourceLabel,
+                    workerCallsUsedToday = getWorkerCallsUsedToday()
+                )
+            }
+            findAnyCachedSupabaseClip(
+                voiceFolder = candidateVoice.supabaseFolder,
+                folder = folder,
+                prefix = prefix,
+                avoidClipNumber = clipNum
+            )?.let { localCached ->
+                return RadioDjBroadcastAsset(
+                    audioFile = localCached,
+                    subtitleText = subtitle,
+                    category = "${mood.code}_long",
+                    isMiniPodcast = false,
+                    sourceLabel = sourceLabel,
+                    workerCallsUsedToday = getWorkerCallsUsedToday()
+                )
+            }
+        }
+        return null
+    }
+
+    private suspend fun prepareSupabaseRadioVoiceover(
+        voiceStyle: RadioDjVoiceStyle,
+        mood: NoctyRadioMood,
+        currentTrack: Track?,
+        nextTrack: Track?,
+        isIndonesian: Boolean,
+        isOpener: Boolean = false
+    ): RadioDjBroadcastAsset? {
+        val target = buildClipTarget(voiceStyle = voiceStyle, mood = mood, isOpener = isOpener)
+        val cachedFile = File(noctyRadioCacheDir, target.cacheFileName)
+        val subtitle = buildSupabaseMoodSubtitle(
+            mood = mood,
+            currentTrack = currentTrack,
+            nextTrack = nextTrack,
+            isIndonesian = isIndonesian
+        )
+        val moodLabel = if (isIndonesian) mood.labelId else mood.labelEn
+        val sourceLabel = "NOCTY Radio • $moodLabel"
+
+        // 1. Direct local cache hit (zero network)
+        if (cachedFile.exists() && cachedFile.length() >= 1_024L) {
+            return RadioDjBroadcastAsset(
+                audioFile = cachedFile,
+                subtitleText = subtitle,
+                category = mood.code,
+                isMiniPodcast = false,
+                sourceLabel = sourceLabel,
+                workerCallsUsedToday = getWorkerCallsUsedToday()
+            )
+        }
+
+        // 2. Download from Supabase Storage with automatic `.mp3.mp3` -> `.mp3` 404 fallback
+        val downloaded = downloadClipToCache(target, cachedFile)
+        if (downloaded != null && downloaded.exists() && downloaded.length() >= 1_024L) {
+            return RadioDjBroadcastAsset(
+                audioFile = downloaded,
+                subtitleText = subtitle,
+                category = mood.code,
+                isMiniPodcast = false,
+                sourceLabel = sourceLabel,
+                workerCallsUsedToday = getWorkerCallsUsedToday()
+            )
+        }
+
+        // 3. Offline cache fallback for same voice + mood in `cacheDir/nocty_radio/`
+        //    (never pick opener *_01 during mid/end queue transitions)
+        findAnyCachedSupabaseClip(
+            voiceFolder = target.effectiveVoice.supabaseFolder,
+            folder = target.folder,
+            prefix = target.prefix,
+            avoidClipNumber = target.clipNumber,
+            excludeClipNumbers = if (isOpener) emptySet() else setOf(1)
+        )?.let { localCached ->
+            return RadioDjBroadcastAsset(
+                audioFile = localCached,
+                subtitleText = subtitle,
+                category = mood.code,
+                isMiniPodcast = false,
+                sourceLabel = sourceLabel,
+                workerCallsUsedToday = getWorkerCallsUsedToday()
+            )
+        }
+
+        return null
+    }
+
+    private suspend fun buildClipTarget(
+        voiceStyle: RadioDjVoiceStyle,
+        mood: NoctyRadioMood,
+        isOpener: Boolean
+    ): SupabaseRadioClipTarget {
+        val cewekFolder = mood.cewekFolder
+        val cewekPrefix = mood.cewekPrefix
+        val useCewek = voiceStyle == RadioDjVoiceStyle.CEWEK && cewekFolder != null && cewekPrefix != null
+
+        val effectiveVoice = if (useCewek) RadioDjVoiceStyle.CEWEK else RadioDjVoiceStyle.COWOK
+        val folder = if (useCewek && cewekFolder != null) cewekFolder else mood.cowokFolder
+        val prefix = if (useCewek && cewekPrefix != null) cewekPrefix else mood.cowokPrefix
+        val clipNum = if (isOpener) {
+            1
+        } else {
+            val bucketKey = "${effectiveVoice.supabaseFolder}_${mood.code}_trans"
+            nextShuffledClipNumber(bucketKey = bucketKey, minClip = 2, maxClip = CLIPS_PER_MOOD)
+        }
+        val idxStr = "%02d".format(Locale.US, clipNum)
+
+        val baseRelative = "${effectiveVoice.supabaseFolder}/$folder/${prefix}_${idxStr}"
+        return SupabaseRadioClipTarget(
+            effectiveVoice = effectiveVoice,
+            mood = mood,
+            folder = folder,
+            prefix = prefix,
+            clipNumber = clipNum,
+            primaryRelativePath = "$baseRelative.mp3.mp3",
+            fallbackRelativePath = "$baseRelative.mp3",
+            cacheFileName = "${effectiveVoice.supabaseFolder}_${folder}_${prefix}_${idxStr}.mp3"
+        )
+    }
+
+    private suspend fun nextShuffledClipNumber(
+        bucketKey: String,
+        minClip: Int = 1,
+        maxClip: Int = CLIPS_PER_MOOD
+    ): Int = shuffleMutex.withLock {
+        val bag = shuffledBags.getOrPut(bucketKey) { ArrayDeque() }
+        val last = lastClipIndexPerBucket[bucketKey]
+        if (bag.isEmpty()) {
+            val fresh = (minClip..maxClip).shuffled().toMutableList()
+            if (last != null && fresh.size > 1 && fresh.first() == last) {
+                val swapIdx = (1 until fresh.size).random()
+                val tmp = fresh[0]
+                fresh[0] = fresh[swapIdx]
+                fresh[swapIdx] = tmp
+            }
+            bag.addAll(fresh)
+        }
+        val picked = bag.removeFirst()
+        lastClipIndexPerBucket[bucketKey] = picked
+        picked
+    }
+
+    private fun downloadClipToCache(target: SupabaseRadioClipTarget, destFile: File): File? {
+        val primaryUrl = "$SUPABASE_RADIO_BASE_URL${target.primaryRelativePath}"
+        val fallbackUrl = "$SUPABASE_RADIO_BASE_URL${target.fallbackRelativePath}"
+
+        val firstAttempt = fetchBytesFromUrl(primaryUrl)
+        val bytes = when {
+            firstAttempt.bytes != null -> firstAttempt.bytes
+            firstAttempt.statusCode == 404 -> {
+                Log.i(TAG, "Supabase 404 for ${target.primaryRelativePath}, falling back to ${target.fallbackRelativePath}")
+                fetchBytesFromUrl(fallbackUrl).bytes
+            }
+            else -> null
+        } ?: return null
+
+        if (bytes.size < 1_024) return null
+
+        return runCatching {
+            val tempFile = File(noctyRadioCacheDir, "${destFile.name}.tmp")
+            tempFile.writeBytes(bytes)
+            if (destFile.exists()) destFile.delete()
+            if (!tempFile.renameTo(destFile)) {
+                destFile.writeBytes(bytes)
+                tempFile.delete()
+            }
+            destFile
+        }.onFailure {
+            Log.w(TAG, "Failed writing NOCTY Radio cache ${destFile.name}: ${it.message}")
+        }.getOrNull()
+    }
+
+    private data class HttpBytesResult(val statusCode: Int, val bytes: ByteArray?)
+
+    private fun fetchBytesFromUrl(url: String): HttpBytesResult {
+        return runCatching {
+            val req = Request.Builder()
+                .url(url)
+                .header("Accept", "audio/mpeg, audio/*")
+                .get()
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return@use HttpBytesResult(resp.code, null)
+                }
+                val data = resp.body?.bytes()
+                HttpBytesResult(resp.code, data)
+            }
+        }.onFailure {
+            Log.w(TAG, "Supabase Radio fetch failed ($url): ${it.message}")
+        }.getOrDefault(HttpBytesResult(-1, null))
+    }
+
+    private fun findAnyCachedSupabaseClip(
+        voiceFolder: String,
+        folder: String,
+        prefix: String,
+        avoidClipNumber: Int,
+        excludeClipNumbers: Set<Int> = emptySet()
+    ): File? {
+        val namePrefix = "${voiceFolder}_${folder}_${prefix}_"
+        val excludedSuffixes = excludeClipNumbers.map { "%02d.mp3".format(Locale.US, it) }
+        val files = noctyRadioCacheDir.listFiles { file ->
+            file.name.startsWith(namePrefix) &&
+                file.name.endsWith(".mp3") &&
+                file.length() >= 1_024L &&
+                excludedSuffixes.none { suffix -> file.name.endsWith(suffix) }
+        }?.toList().orEmpty()
+        if (files.isEmpty()) return null
+        val avoidStr = "%02d.mp3".format(Locale.US, avoidClipNumber)
+        val nonRepeat = files.filterNot { it.name.endsWith(avoidStr) }
+        return (if (nonRepeat.isNotEmpty()) nonRepeat else files).randomOrNull()
+    }
+
+    /**
      * Generates a 20-40 second Mini-Podcast Recap (~350-500 chars) summarizing user name,
-     * top artist this week, and listening habit. Routed strictly to Edge Neural (0 ElevenLabs quota).
+     * top artist this week, and listening habit. Routed to Edge Neural (0 ElevenLabs quota).
      */
     suspend fun prepareMiniPodcastRecap(
         displayName: String,
@@ -255,108 +738,9 @@ class NoctyRadioDjClient(private val context: Context) {
             category = "podcast_segment",
             isMiniPodcast = true,
             voiceStyle = voiceStyle,
+            isCalmMood = voiceStyle == RadioDjVoiceStyle.CEWEK,
             isIndonesian = isIndonesian
         )
-    }
-
-    private fun getCachedPresetAsset(
-        category: String,
-        clipIndex: Int,
-        isMiniPodcast: Boolean
-    ): RadioDjBroadcastAsset? {
-        val mp3File = File(presetCacheDir, "${category}_${clipIndex}.mp3")
-        if (!mp3File.exists() || mp3File.length() < 1_024L) return null
-        val subFile = File(presetCacheDir, "${category}_${clipIndex}.sub.txt")
-        val sub = subFile.takeIf { it.exists() }?.readText()?.trim().orEmpty()
-            .ifBlank { buildGenericPresetSubtitle(category, null, isIndonesian = true) }
-        return RadioDjBroadcastAsset(
-            audioFile = mp3File,
-            subtitleText = cleanSubtitleText(sub),
-            category = category,
-            isMiniPodcast = isMiniPodcast,
-            sourceLabel = "ElevenLabs Preset Cache",
-            workerCallsUsedToday = getWorkerCallsUsedToday()
-        )
-    }
-
-    private fun findAnyCachedClipForCategory(
-        category: String,
-        isMiniPodcast: Boolean
-    ): RadioDjBroadcastAsset? {
-        val match = presetCacheDir.listFiles { file ->
-            file.name.startsWith("${category}_") && file.name.endsWith(".mp3") && file.length() >= 1_024L
-        }?.randomOrNull() ?: return null
-        val idxStr = match.name.removePrefix("${category}_").removeSuffix(".mp3")
-        val idx = idxStr.toIntOrNull() ?: 0
-        return getCachedPresetAsset(category, idx, isMiniPodcast)
-    }
-
-    private suspend fun fetchPresetFromWorker(
-        category: String,
-        clipIndex: Int,
-        voiceStyle: RadioDjVoiceStyle,
-        isMiniPodcast: Boolean,
-        fallbackSubtitle: String
-    ): RadioDjBroadcastAsset? {
-        val secret = readAppSecret()
-        if (secret.isBlank() || secret.startsWith("YOUR_")) {
-            Log.w(TAG, "NOCTY_APP_SECRET missing/placeholder; skipping Cloudflare Worker and routing to Edge Neural.")
-            return null
-        }
-
-        return runCatching {
-            val payload = JSONObject().apply {
-                put("category", category)
-                put("clipIndex", clipIndex)
-                put("voiceId", voiceStyle.elevenLabsVoiceId.ifBlank { DEFAULT_VOICE_ID })
-                put("modelId", DEFAULT_MODEL_ID)
-            }.toString()
-
-            val request = Request.Builder()
-                .url(WORKER_URL)
-                .header("X-App-Secret", secret)
-                .header("Accept", "audio/mpeg, audio/*")
-                .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
-                .build()
-
-            httpClient.newCall(request).execute().use { response ->
-                if (response.code == 429) {
-                    Log.w(TAG, "Cloudflare Worker returned 429 (ALL_ELEVENLABS_QUOTA_EXHAUSTED); falling back to Edge Neural.")
-                    return@use null
-                }
-                if (!response.isSuccessful) {
-                    Log.w(TAG, "Cloudflare Worker HTTP ${response.code}; falling back to Edge Neural.")
-                    return@use null
-                }
-
-                val bytes = response.body?.bytes()
-                if (bytes == null || bytes.size < 1_024) {
-                    return@use null
-                }
-
-                val rawHeaderSub = response.header("X-Subtitle-Text").orEmpty()
-                val decodedSub = runCatching {
-                    if (rawHeaderSub.isNotBlank()) URLDecoder.decode(rawHeaderSub, "UTF-8") else ""
-                }.getOrDefault(rawHeaderSub)
-                val cleanSub = cleanSubtitleText(decodedSub).ifBlank { cleanSubtitleText(fallbackSubtitle) }
-
-                val outMp3 = File(presetCacheDir, "${category}_${clipIndex}.mp3")
-                outMp3.writeBytes(bytes)
-                File(presetCacheDir, "${category}_${clipIndex}.sub.txt").writeText(cleanSub)
-
-                val used = incrementWorkerCallsToday()
-                RadioDjBroadcastAsset(
-                    audioFile = outMp3,
-                    subtitleText = cleanSub,
-                    category = category,
-                    isMiniPodcast = isMiniPodcast,
-                    sourceLabel = "ElevenLabs Shared Cache",
-                    workerCallsUsedToday = used
-                )
-            }
-        }.onFailure {
-            Log.w(TAG, "Cloudflare Worker request failed: ${it.message}")
-        }.getOrNull()
     }
 
     private suspend fun synthesizeViaRouteB(
@@ -365,18 +749,19 @@ class NoctyRadioDjClient(private val context: Context) {
         category: String,
         isMiniPodcast: Boolean,
         voiceStyle: RadioDjVoiceStyle,
+        isCalmMood: Boolean,
         isIndonesian: Boolean
     ): RadioDjBroadcastAsset? {
         val cleanSub = cleanSubtitleText(subtitle)
         val voiceName = when {
-            !isIndonesian -> if (voiceStyle == RadioDjVoiceStyle.LATE_NIGHT_CALM) "en-US-JennyNeural" else "en-US-GuyNeural"
+            !isIndonesian -> if (voiceStyle == RadioDjVoiceStyle.CEWEK) "en-US-JennyNeural" else "en-US-GuyNeural"
             else -> voiceStyle.edgeVoiceName
         }
 
         val edgeFile = synthesizeEdgeNeuralMp3(
             text = cleanSub,
             voiceName = voiceName,
-            isCalmStyle = voiceStyle == RadioDjVoiceStyle.LATE_NIGHT_CALM
+            isCalmStyle = isCalmMood || voiceStyle == RadioDjVoiceStyle.CEWEK
         )
         if (edgeFile != null && edgeFile.exists() && edgeFile.length() >= 512L) {
             return RadioDjBroadcastAsset(
@@ -384,16 +769,15 @@ class NoctyRadioDjClient(private val context: Context) {
                 subtitleText = cleanSub,
                 category = category,
                 isMiniPodcast = isMiniPodcast,
-                sourceLabel = "Edge Neural (${voiceName.substringAfterLast('-')})",
+                sourceLabel = "NOCTY Radio (${voiceStyle.labelId})",
                 workerCallsUsedToday = getWorkerCallsUsedToday()
             )
         }
 
-        // Layer 5: Android system TTS file synthesis fallback
         val ttsWav = synthesizeAndroidTtsFallback(
             text = cleanSub,
             isIndonesian = isIndonesian,
-            isCalmStyle = voiceStyle == RadioDjVoiceStyle.LATE_NIGHT_CALM
+            isCalmStyle = isCalmMood || voiceStyle == RadioDjVoiceStyle.CEWEK
         ) ?: return null
 
         return RadioDjBroadcastAsset(
@@ -401,7 +785,7 @@ class NoctyRadioDjClient(private val context: Context) {
             subtitleText = cleanSub,
             category = category,
             isMiniPodcast = isMiniPodcast,
-            sourceLabel = "Offline Neural Fallback",
+            sourceLabel = "NOCTY Radio Offline",
             workerCallsUsedToday = getWorkerCallsUsedToday()
         )
     }
@@ -586,31 +970,58 @@ class NoctyRadioDjClient(private val context: Context) {
         }
     }
 
-    private fun readAppSecret(): String {
-        return runCatching { BuildConfig.NOCTY_APP_SECRET.trim() }.getOrDefault("")
-    }
-
-    private fun selectPresetCategory(
-        repeatCount: Int,
-        hour24: Int,
-        dailyStreak: Int,
-        hasNextTrack: Boolean
-    ): String = when {
-        repeatCount >= 3 -> "repeat_roast"
-        hour24 >= 22 || hour24 < 5 -> "late_night"
-        dailyStreak >= 5 && (hour24 % 3 == 0) -> "streak_milestone"
-        hour24 in 9..17 -> "focus_mode"
-        hasNextTrack -> "up_next"
-        else -> "late_night"
-    }
-
-    private fun selectClipIndexForCategory(category: String, voiceStyle: RadioDjVoiceStyle): Int {
-        val base = when (voiceStyle) {
-            RadioDjVoiceStyle.ROAST_CASUAL -> 0
-            RadioDjVoiceStyle.LATE_NIGHT_CALM -> 1
+    private fun buildSupabaseMoodSubtitle(
+        mood: NoctyRadioMood,
+        currentTrack: Track?,
+        nextTrack: Track?,
+        isIndonesian: Boolean
+    ): String {
+        val shortTitle = currentTrack?.title?.take(24)?.trim()?.takeIf { it.isNotBlank() } ?: "NOCTY Radio"
+        val nextTitle = nextTrack?.title?.take(22)?.trim()
+        return if (isIndonesian) {
+            when (mood) {
+                NoctyRadioMood.CHILL -> "Vibe santai mengiringi $shortTitle bersama penyiar NOCTY Radio."
+                NoctyRadioMood.NIGHT -> "Sesi larut malam di NOCTY Radio, menikmati alunan $shortTitle."
+                NoctyRadioMood.BOOST -> "Energi penuh menyala! Terus lanjut bareng $shortTitle di NOCTY Radio."
+                NoctyRadioMood.FOCUS -> "Mode fokus aktif — menjaga ritme produktif kamu tetap tenang."
+                NoctyRadioMood.UMUM -> if (nextTitle != null) {
+                    "Transisi mulus dari $shortTitle menuju $nextTitle di NOCTY Radio."
+                } else {
+                    "Kamu lagi mendengarkan NOCTY Radio, musik tanpa jeda sesuai suasana."
+                }
+            }
+        } else {
+            when (mood) {
+                NoctyRadioMood.CHILL -> "Easy chill flow with $shortTitle on NOCTY Radio."
+                NoctyRadioMood.NIGHT -> "Late-night NOCTY Radio session with $shortTitle."
+                NoctyRadioMood.BOOST -> "Keeping the energy high with $shortTitle on NOCTY Radio."
+                NoctyRadioMood.FOCUS -> "Deep focus flow — keeping your listening rhythm steady."
+                NoctyRadioMood.UMUM -> if (nextTitle != null) {
+                    "Gliding smoothly from $shortTitle into $nextTitle on NOCTY Radio."
+                } else {
+                    "Tuned into NOCTY Radio, adapting seamlessly to your track."
+                }
+            }
         }
-        val hourBucket = Calendar.getInstance().get(Calendar.HOUR_OF_DAY) % 3
-        return (base + hourBucket + kotlin.math.abs(category.hashCode())) % 3
+    }
+
+    private fun buildLongTextSubtitle(
+        mood: NoctyRadioMood,
+        currentTrack: Track?,
+        isIndonesian: Boolean
+    ): String {
+        val shortTitle = currentTrack?.title?.take(24)?.trim()?.takeIf { it.isNotBlank() } ?: "lagu ini"
+        return if (isIndonesian) {
+            when (mood) {
+                NoctyRadioMood.NIGHT -> "Sesi cerita larut malam NOCTY Radio, menemani $shortTitle tanpa terburu-buru."
+                else -> "Jeda sejenak di NOCTY Radio — ruang tenang menemani alunan $shortTitle."
+            }
+        } else {
+            when (mood) {
+                NoctyRadioMood.NIGHT -> "Late-night NOCTY Radio story, taking an unhurried moment with $shortTitle."
+                else -> "Taking a quiet pause on NOCTY Radio alongside $shortTitle."
+            }
+        }
     }
 
     private fun buildPersonalShortCallout(
@@ -619,6 +1030,7 @@ class NoctyRadioDjClient(private val context: Context) {
         nextTrack: Track?,
         repeatCount: Int,
         voiceStyle: RadioDjVoiceStyle,
+        mood: NoctyRadioMood,
         isIndonesian: Boolean
     ): String {
         val shortTitle = currentTrack.title.take(22).trim()
@@ -627,26 +1039,27 @@ class NoctyRadioDjClient(private val context: Context) {
             when {
                 repeatCount >= 3 ->
                     "Hei $firstName, lagu '$shortTitle' udah diputar $repeatCount kali. Belum move on ya?"
-                voiceStyle == RadioDjVoiceStyle.LATE_NIGHT_CALM && nextTrack != null ->
+                mood == NoctyRadioMood.NIGHT && nextTrack != null ->
                     "Malam $firstName, habis $shortTitle kita lanjut ke ${nextTrack.title.take(20)}."
                 nextTrack != null ->
-                    "Yo $firstName, siapin telinga! Habis $shortArtist kita gas ke ${nextTrack.title.take(18)}."
+                    "Hai $firstName, habis $shortArtist kita lanjut ke ${nextTrack.title.take(18)} di NOCTY Radio."
+                voiceStyle == RadioDjVoiceStyle.CEWEK ->
+                    "Hai $firstName, nikmatin alunan $shortTitle bareng NOCTY Radio."
                 else ->
-                    "Hei $firstName, nikmatin $shortTitle bareng radio pribadi NOCTY malam ini."
+                    "Hei $firstName, nikmatin $shortTitle bareng NOCTY Radio sekarang."
             }
         } else {
             when {
                 repeatCount >= 3 ->
-                    "Hey $firstName, '$shortTitle' is on repeat ${repeatCount}x today. Stuck in your feels?"
-                voiceStyle == RadioDjVoiceStyle.LATE_NIGHT_CALM && nextTrack != null ->
+                    "Hey $firstName, '$shortTitle' is on repeat ${repeatCount}x today."
+                mood == NoctyRadioMood.NIGHT && nextTrack != null ->
                     "Evening $firstName, fading from $shortTitle right into ${nextTrack.title.take(20)}."
                 nextTrack != null ->
                     "Hey $firstName, up next after $shortArtist is ${nextTrack.title.take(20)}."
                 else ->
-                    "Hey $firstName, vibing to $shortTitle on your personal NOCTY radio."
+                    "Hey $firstName, vibing to $shortTitle on NOCTY Radio."
             }
         }
-        // Strictly enforce <= 85 characters for short personalized callouts
         return if (raw.length <= 85) raw else raw.take(82).trimEnd() + "..."
     }
 
@@ -695,7 +1108,7 @@ class NoctyRadioDjClient(private val context: Context) {
         val nowTitle = currentTrack?.title?.take(28) ?: "trek pilihanmu"
 
         return if (isIndonesian) {
-            if (voiceStyle == RadioDjVoiceStyle.LATE_NIGHT_CALM) {
+            if (voiceStyle == RadioDjVoiceStyle.CEWEK) {
                 "Selamat datang di segmen mini podcast NOCTY, $firstName. Minggu ini telinga kamu paling sering " +
                     "singgah ke lagu-lagu dari $topArtist, terutama saat $avgHour. Dengan total $hoursDisplay jam " +
                     "mendengarkan dan streak $dailyStreak hari, selera musik kamu terasa makin hangat dan terarah. " +
@@ -707,8 +1120,8 @@ class NoctyRadioDjClient(private val context: Context) {
                     "Gokil sih konsistensinya. Oke, sambil nikmatin $nowTitle di latar belakang, kita lanjutin lagi perjalanan musik kamu!"
             }
         } else {
-            if (voiceStyle == RadioDjVoiceStyle.LATE_NIGHT_CALM) {
-                "Welcome to your NOCTY late-night mini podcast, $firstName. This week your headphones kept coming " +
+            if (voiceStyle == RadioDjVoiceStyle.CEWEK) {
+                "Welcome to your NOCTY mini podcast, $firstName. This week your headphones kept coming " +
                     "back to $topArtist, especially during your $avgHour. With $hoursDisplay hours logged and a " +
                     "$dailyStreak day streak, your soundtrack feels effortlessly personal. Take a slow breath and let " +
                     "$nowTitle carry the room before we ease into the next record."
@@ -717,33 +1130,6 @@ class NoctyRadioDjClient(private val context: Context) {
                     "$topArtist completely owned your rotation, especially around your $avgHour. You've clocked around " +
                     "$hoursDisplay hours of listening on a $dailyStreak day streak. Respect the dedication! " +
                     "Keep $nowTitle rolling in the background as we glide straight into the next track."
-            }
-        }
-    }
-
-    private fun buildGenericPresetSubtitle(
-        category: String,
-        nextTrack: Track?,
-        isIndonesian: Boolean
-    ): String {
-        val nextTitle = nextTrack?.title?.take(24)
-        return if (isIndonesian) {
-            when (category) {
-                "repeat_roast" -> "Lagu ini lagi diputar terus ya? Kita nikmatin aja bareng NOCTY Radio."
-                "focus_mode" -> "Mode fokus aktif. Biar ritme musik ini jaga konsentrasi kamu tetap stabil."
-                "streak_milestone" -> "Mantap! Streak mendengarkan kamu makin panjang hari ini."
-                "up_next" -> if (nextTitle != null) "Siap-siap, sebentar lagi kita lanjut ke $nextTitle." else "Transisi mulus menuju trek berikutnya di NOCTY."
-                "podcast_segment" -> "Segmen spesial NOCTY Radio menemani waktu mendengarkan kamu."
-                else -> "Malam makin larut, biar NOCTY Radio nemenin vibe tenang kamu sekarang."
-            }
-        } else {
-            when (category) {
-                "repeat_roast" -> "Running this track back again? NOCTY Radio is right here with you."
-                "focus_mode" -> "Focus mode locked in. Let the steady groove keep your flow moving."
-                "streak_milestone" -> "Nice work keeping your daily listening streak alive on NOCTY."
-                "up_next" -> if (nextTitle != null) "Up next, gliding smoothly into $nextTitle." else "Easing smoothly into the next record on NOCTY."
-                "podcast_segment" -> "Special NOCTY Radio host segment for your listening session."
-                else -> "Late hours are here. Let NOCTY Radio keep the midnight glow steady."
             }
         }
     }

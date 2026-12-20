@@ -17,13 +17,16 @@ import com.example.data.local.NoctyLocalLibraryRepository
 import com.example.data.local.NoctySocialStore
 import com.example.data.local.PlayEventEntity
 import com.example.data.local.PreferencesRepository
+import com.example.data.local.StreakEngine
 import com.example.data.model.ArtistProfileData
 import com.example.data.model.AudioQuality
 import com.example.data.model.AuthState
 import com.example.data.model.BlendPlaylistPreview
 import com.example.data.model.ConnectedMusicService
+import com.example.data.model.CoupleStreakState
 import com.example.data.model.CritterDefinition
 import com.example.data.model.CritterGamificationState
+import com.example.data.model.NoctyStreakState
 import com.example.data.model.CuratedMoodChannel
 import com.example.data.model.DmFriendThread
 import com.example.data.model.DmMessage
@@ -76,6 +79,7 @@ import com.example.data.remote.NoctyRepository
 import com.example.data.remote.PlaybackHistorySyncRepository
 import com.example.data.remote.RadioSessionContextStore
 import com.example.data.remote.SpotifyImportManager
+import com.example.data.remote.SupabasePlaylistSyncRepository
 import com.example.data.remote.SupabaseTwinAndDmRepository
 import com.example.data.remote.TwinWebSocketClient
 import com.example.data.remote.YtMusicOAuthManager
@@ -113,18 +117,34 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import java.util.UUID
 
 class NoctyViewModel(application: Application) : AndroidViewModel(application) {
+
+    companion object {
+        const val RADIO_MIN_SONGS_INTERVAL = 2
+        const val RADIO_MAX_SONGS_INTERVAL = 3
+    }
 
     private val preferencesRepository = PreferencesRepository(application)
     private val localDatabase = NoctyDatabase.getInstance(application)
     private val localLibraryRepository = NoctyLocalLibraryRepository(localDatabase)
     private val playbackHistorySyncRepository = PlaybackHistorySyncRepository(application, localLibraryRepository)
+    private val playlistSyncRepository = SupabasePlaylistSyncRepository(
+        context = application,
+        preferencesRepository = preferencesRepository,
+        localLibraryRepository = localLibraryRepository
+    )
     private val catalogApi = MusicCatalogApi()
     private val liveCatalogRepository = LiveCatalogRepository(application, catalogApi)
     private val repository = NoctyRepository(
@@ -158,7 +178,15 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.Eagerly, NoctySettingsState())
 
     val critterState: StateFlow<CritterGamificationState> = preferencesRepository.critterGamificationFlow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, CritterGamificationState())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CritterGamificationState())
+
+    private val _streakState = MutableStateFlow(NoctyStreakState())
+    val streakState: StateFlow<NoctyStreakState> = _streakState.asStateFlow()
+
+    private val _coupleStreakState = MutableStateFlow(CoupleStreakState())
+    val coupleStreakState: StateFlow<CoupleStreakState> = _coupleStreakState.asStateFlow()
+
+    private var lastSyncedStreakToCloud: Int? = null
 
     private val _capsuleOutcome = MutableStateFlow<Triple<CritterDefinition, Boolean, List<String>>?>(null)
     val capsuleOutcome: StateFlow<Triple<CritterDefinition, Boolean, List<String>>?> = _capsuleOutcome.asStateFlow()
@@ -166,7 +194,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
     val twinServerUrl: StateFlow<String> = preferencesRepository.twinServerUrlFlow
         .stateIn(
             viewModelScope,
-            SharingStarted.Eagerly,
+            SharingStarted.WhileSubscribed(5_000),
             "wss://ais-dev-bthyuabtnj4esbhqiyoib5-519239937671.asia-southeast1.run.app/ws/twin"
         )
 
@@ -216,7 +244,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _radioDjBroadcastState = MutableStateFlow(
         RadioDjBroadcastState(
-            workerCallsUsedToday = radioDjClient.getWorkerCallsUsedToday(),
+            workerCallsUsedToday = 0,
             workerCallsLimitPerDay = NoctyRadioDjClient.DAILY_WORKER_LIMIT
         )
     )
@@ -239,6 +267,17 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
 
     val userPlaylists: StateFlow<List<UserPlaylist>> = preferencesRepository.playlistsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val isSyncingPlaylists: StateFlow<Boolean> = playlistSyncRepository.isSyncing
+    val isPlaylistCloudOnline: StateFlow<Boolean> = playlistSyncRepository.isOnline
+    val pendingPlaylistSyncCount: StateFlow<Int> = combine(
+        userPlaylists,
+        preferencesRepository.pendingPlaylistDeletesFlow
+    ) { playlists, pendingDeletes ->
+        playlists.count { it.pendingSync } + pendingDeletes.size
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+
+    private var lastPlaylistSyncAtMs: Long = 0L
 
     val localAudioTracks: StateFlow<List<Track>> = preferencesRepository.localTracksFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -312,7 +351,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
     private val _cacheSizeMb = MutableStateFlow(0.0)
     val cacheSizeMb: StateFlow<Double> = _cacheSizeMb.asStateFlow()
 
-    val deviceIslandInfo: DeviceIslandInfo = DeviceCapabilityDetector.detect()
+    val deviceIslandInfo: DeviceIslandInfo by lazy { DeviceCapabilityDetector.detect() }
 
     private val _appUpdateChecking = MutableStateFlow(false)
     val appUpdateChecking: StateFlow<Boolean> = _appUpdateChecking.asStateFlow()
@@ -338,14 +377,27 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
     // Nocty Twin state
     val twinState: StateFlow<TwinRoomUiState> = twinClient.state
 
+    private val _isTwinRoomMinimized = MutableStateFlow(false)
+    val isTwinRoomMinimized: StateFlow<Boolean> = _isTwinRoomMinimized.asStateFlow()
+
+    fun minimizeTwinRoom() {
+        if (twinState.value.roomCode != null) {
+            _isTwinRoomMinimized.value = true
+        }
+    }
+
+    fun expandTwinRoom() {
+        _isTwinRoomMinimized.value = false
+    }
+
     // Encrypted Spotify & YouTube Music connectors + Live Playlist Importer
     private val _spotifyConnection = MutableStateFlow(
-        encryptedSessionStore.loadSessionState(ConnectedMusicService.SPOTIFY)
+        ServiceConnectionState(service = ConnectedMusicService.SPOTIFY, isConnected = false)
     )
     val spotifyConnection: StateFlow<ServiceConnectionState> = _spotifyConnection.asStateFlow()
 
     private val _ytMusicConnection = MutableStateFlow(
-        encryptedSessionStore.loadSessionState(ConnectedMusicService.YOUTUBE_MUSIC)
+        ServiceConnectionState(service = ConnectedMusicService.YOUTUBE_MUSIC, isConnected = false)
     )
     val ytMusicConnection: StateFlow<ServiceConnectionState> = _ytMusicConnection.asStateFlow()
 
@@ -364,7 +416,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
 
     // Nocty DM Mutual Friends Threads
     val dmThreads: StateFlow<List<DmFriendThread>> = preferencesRepository.dmThreadsFlow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val _requestedDmFriendId = MutableStateFlow<String?>(null)
     val requestedDmFriendId: StateFlow<String?> = _requestedDmFriendId.asStateFlow()
@@ -375,20 +427,28 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
 
     // Nocty Shazam Recognition History
     val shazamHistory: StateFlow<List<ShazamHistoryItem>> = preferencesRepository.shazamHistoryFlow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     // Three-Layer Social Hub & In-App Notification Center
     val socialUsers: StateFlow<List<SocialUserProfile>> = socialStore.socialUsersFlow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val _remoteSocialSearchResults = MutableStateFlow<List<SocialUserProfile>>(emptyList())
+    val remoteSocialSearchResults: StateFlow<List<SocialUserProfile>> = _remoteSocialSearchResults.asStateFlow()
+
+    private val _socialSearchLoading = MutableStateFlow(false)
+    val socialSearchLoading: StateFlow<Boolean> = _socialSearchLoading.asStateFlow()
+
+    private var socialUserSearchJob: Job? = null
 
     val socialFeed: StateFlow<List<SocialFeedItem>> = socialStore.socialFeedFlow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val myListeningNote: StateFlow<String> = socialStore.myListeningNoteFlow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, "Lagi nyari vibe tengah malam 🎧")
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "Lagi nyari vibe tengah malam 🎧")
 
     val inAppNotifications: StateFlow<List<InAppNotificationItem>> = socialStore.notificationsFlow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val radarMatches: StateFlow<List<RadarFrequencyMatch>> = combine(
         socialUsers,
@@ -521,12 +581,36 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         observeAiRadioDjListeningTimer()
         setupTwinCallbacks()
         observeRealtimeDm()
+        observeRealProfileStatsSync()
+        observeStreakEngine()
+        observeTwinRoomMinimizedReset()
         NoctyOverlayStateBridge.setOnToggleFavoriteHandler {
             playbackState.value.currentTrack?.let { toggleFavorite(it) }
         }
-        refreshCacheSize()
-        if (LocalAudioScanner.hasAudioScanPermission(application)) {
-            scanDeviceMediaStoreAudio()
+        playerManager.setOnOfflineStorageChangedCallback { evicted ->
+            refreshCacheSize()
+            if (evicted > 0) {
+                val isIndo = settings.value.language == NoctyLanguage.INDONESIAN
+                _spotifyAuthToast.value = if (isIndo) {
+                    "Auto-Hapus Pintar membebaskan $evicted lagu lama agar sesuai kuota."
+                } else {
+                    "Smart Auto-Evict removed $evicted older track(s) to fit quota."
+                }
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val radioCallsUsed = radioDjClient.getWorkerCallsUsedToday()
+            _radioDjBroadcastState.value = _radioDjBroadcastState.value.copy(
+                workerCallsUsedToday = radioCallsUsed
+            )
+            _spotifyConnection.value = encryptedSessionStore.loadSessionState(ConnectedMusicService.SPOTIFY)
+            _ytMusicConnection.value = encryptedSessionStore.loadSessionState(ConnectedMusicService.YOUTUBE_MUSIC)
+            delay(400L)
+            refreshCacheSize()
+            enforceOfflineStorageCap(showToastIfEvicted = false)
+            if (LocalAudioScanner.hasAudioScanPermission(application)) {
+                scanDeviceMediaStoreAudio()
+            }
         }
     }
 
@@ -542,6 +626,8 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+        var lastQuota: com.example.data.model.OfflineStorageQuota? = null
+        var lastAutoEvict: Boolean? = null
         viewModelScope.launch {
             settings.collect { s ->
                 playerManager.setAudioQuality(s.audioQuality)
@@ -551,6 +637,16 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                     gapless = s.gaplessPlayback,
                     crossfadeSec = s.crossfadeSeconds
                 )
+                playerManager.setOfflineStorageConfig(
+                    downloadQuality = s.offlineDownloadQuality,
+                    quota = s.offlineStorageQuota,
+                    smartAutoEvict = s.smartAutoEvictEnabled
+                )
+                if (lastQuota != null && (lastQuota != s.offlineStorageQuota || lastAutoEvict != s.smartAutoEvictEnabled)) {
+                    enforceOfflineStorageCap(showToastIfEvicted = true)
+                }
+                lastQuota = s.offlineStorageQuota
+                lastAutoEvict = s.smartAutoEvictEnabled
                 _radioDjBroadcastState.value = _radioDjBroadcastState.value.copy(
                     voiceStyle = s.aiRadioDjVoiceStyle
                 )
@@ -574,11 +670,149 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                 syncDynamicIslandOverlayService(s)
             }
         }
+        viewModelScope.launch {
+            combine(
+                NoctyOverlayStateBridge.appInForeground,
+                playbackState.map { it.isPlaying }.distinctUntilChanged(),
+                NoctyOverlayStateBridge.incomingNotification.map { it != null }.distinctUntilChanged()
+            ) { inForeground, isPlaying, hasNotif ->
+                Triple(inForeground, isPlaying, hasNotif)
+            }.distinctUntilChanged().collect {
+                syncDynamicIslandOverlayService(settings.value)
+            }
+        }
+    }
+
+    private fun observeTwinRoomMinimizedReset() {
+        viewModelScope.launch {
+            twinState.map { it.roomCode == null }.distinctUntilChanged().collect { isEmpty ->
+                if (isEmpty) {
+                    _isTwinRoomMinimized.value = false
+                }
+            }
+        }
+    }
+
+    private fun observeRealProfileStatsSync() {
+        viewModelScope.launch {
+            combine(
+                playHistoryEvents,
+                socialUsers,
+                preferencesRepository.localProfileOverridesFlow
+            ) { events, users, overrides ->
+                Triple(events, users, overrides.listeningMinutes ?: 0)
+            }.flowOn(Dispatchers.Default).collect { (events, users, localMinutes) ->
+                val cur = _authState.value as? AuthState.Authenticated ?: return@collect
+                val updated = applyRealProfileStats(cur.profile, events, users, localMinutes)
+                if (updated != cur.profile) {
+                    _authState.value = AuthState.Authenticated(updated)
+                }
+            }
+        }
+    }
+
+    private fun observeStreakEngine() {
+        viewModelScope.launch {
+            combine(
+                playHistoryEvents,
+                preferencesRepository.streakMetadataFlow,
+                preferencesRepository.coupleStreakFlow,
+                socialUsers
+            ) { events, meta, couple, users ->
+                StreakEngine.evaluate(
+                    events = events,
+                    metadata = meta,
+                    couple = couple,
+                    socialUsers = users
+                )
+            }.flowOn(Dispatchers.Default).collect { evaluation ->
+                _streakState.value = evaluation.state
+                _coupleStreakState.value = evaluation.coupleState
+
+                evaluation.updatedMetadata?.let { updatedMeta ->
+                    preferencesRepository.updateStreakMetadata { updatedMeta }
+                }
+                evaluation.updatedCoupleState?.let { updatedCouple ->
+                    preferencesRepository.updateCoupleStreak { updatedCouple }
+                }
+
+                val streakCount = evaluation.state.count
+                preferencesRepository.syncCritterAutoUnlocks(streakCount)
+
+                val curAuth = _authState.value as? AuthState.Authenticated
+                if (curAuth != null) {
+                    val effectiveStreak = if (curAuth.profile.isGuest) {
+                        streakCount
+                    } else {
+                        maxOf(streakCount, curAuth.profile.dailyStreak)
+                    }
+                    if (curAuth.profile.dailyStreak != effectiveStreak) {
+                        _authState.value = AuthState.Authenticated(
+                            curAuth.profile.copy(dailyStreak = effectiveStreak)
+                        )
+                    }
+                    if (!curAuth.profile.isGuest && lastSyncedStreakToCloud != effectiveStreak) {
+                        lastSyncedStreakToCloud = effectiveStreak
+                        repository.syncDailyStreak(curAuth.profile, effectiveStreak)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun computeRealStreakDays(events: List<PlayEventEntity>): Int {
+        val engineCount = _streakState.value.count
+        if (engineCount > 0) return engineCount
+        if (events.isEmpty()) return 0
+        val zone = ZoneId.systemDefault()
+        val activeDates = events
+            .asSequence()
+            .map { Instant.ofEpochMilli(it.playedAtMs).atZone(zone).toLocalDate() }
+            .toSet()
+        val today = LocalDate.now(zone)
+        var cursor = when {
+            today in activeDates -> today
+            today.minusDays(1) in activeDates -> today.minusDays(1)
+            else -> return 0
+        }
+        var streak = 0
+        while (cursor in activeDates) {
+            streak += 1
+            cursor = cursor.minusDays(1)
+        }
+        return streak
+    }
+
+    private fun applyRealProfileStats(
+        profile: UserProfile,
+        events: List<PlayEventEntity>,
+        users: List<SocialUserProfile>,
+        localMinutes: Int
+    ): UserProfile {
+        val realFollowers = users.count { it.followsMe }
+        val realFollowing = users.count { it.isFollowing }
+        val realTwinFriends = users.count { it.isMutual }
+        val localStreak = computeRealStreakDays(events)
+        val realStreak = if (profile.isGuest) localStreak else maxOf(localStreak, profile.dailyStreak)
+        val realMinutes = if (profile.isGuest) localMinutes else maxOf(localMinutes, profile.listeningMinutes)
+        return profile.copy(
+            followersCount = realFollowers,
+            followingCount = realFollowing,
+            twinFriendsCount = realTwinFriends,
+            dailyStreak = realStreak,
+            listeningMinutes = realMinutes
+        )
     }
 
     fun syncDynamicIslandOverlayService(currentSettings: NoctySettingsState = settings.value) {
         val app = getApplication<Application>()
-        val shouldRun = currentSettings.floatingDynamicIslandEnabled && Settings.canDrawOverlays(app)
+        val inForeground = NoctyOverlayStateBridge.appInForeground.value
+        val isAudioPlaying = playbackState.value.isPlaying
+        val hasActiveNotif = NoctyOverlayStateBridge.incomingNotification.value != null
+        val shouldRun = currentSettings.floatingDynamicIslandEnabled &&
+            Settings.canDrawOverlays(app) &&
+            !inForeground &&
+            (isAudioPlaying || hasActiveNotif)
         val serviceIntent = Intent(app, NoctyDynamicIslandOverlayService::class.java)
         runCatching {
             if (shouldRun) {
@@ -626,14 +860,16 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
     private fun bootstrapApp() {
         viewModelScope.launch {
             delay(850L)
-            val isGuest = preferencesRepository.isGuestActiveFlow.first()
-            val status = repository.sessionStatus.first()
+            val (isGuest, status) = withContext(Dispatchers.IO) {
+                preferencesRepository.isGuestActiveFlow.first() to repository.sessionStatus.first()
+            }
             when {
                 status is SessionStatus.Authenticated -> {
                     val profile = repository.loadUserProfile(isGuest = false)
                     _authState.value = AuthState.Authenticated(profile)
                     refreshHomeFeed()
                     autoResyncSavedSpotifyOnStartup()
+                    syncPlaylistsWithCloud(silent = true, showMigratedToast = true)
                 }
                 isGuest -> {
                     val profile = repository.loadUserProfile(isGuest = true)
@@ -663,6 +899,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                         supabaseTwinAndDmRepo.startDmRealtimeObserver(profile.id)
                         playbackHistorySyncRepository.triggerBackgroundSync()
                         launch { playbackHistorySyncRepository.pullRemoteHistory() }
+                        syncPlaylistsWithCloud(silent = true, showMigratedToast = true)
                     }
                     is SessionStatus.NotAuthenticated -> {
                         val isGuest = preferencesRepository.isGuestActiveFlow.first()
@@ -774,13 +1011,34 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
     fun handleLaunchIntent(intent: Intent?) {
         repository.handleDeeplink(intent)
         val uri = intent?.data
+        if (uri != null && (uri.scheme == "https" || uri.scheme == "http") &&
+            uri.host.equals("nocty-official.galleryarkan.my.id", ignoreCase = true)
+        ) {
+            val path = uri.path.orEmpty()
+            if (path.startsWith("/twin", ignoreCase = true)) {
+                val code = uri.getQueryParameter("code")?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
+                    ?: uri.pathSegments.drop(1).firstOrNull()?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
+                if (!code.isNullOrBlank()) {
+                    val nick = (_authState.value as? AuthState.Authenticated)?.profile?.displayName ?: "Nocty Listener"
+                    _isSearchOpen.value = false
+                    _isNowPlayingOpen.value = false
+                    _selectedTab.value = NoctyTab.TWIN
+                    _isTwinRoomMinimized.value = false
+                    joinTwinRoom(code, nick)
+                }
+            }
+        }
         if (uri != null && uri.scheme == "nocty") {
             when (uri.host) {
                 "twin" -> {
-                    val code = uri.lastPathSegment?.trim()?.uppercase()
+                    val code = uri.getQueryParameter("code")?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
+                        ?: uri.lastPathSegment?.trim()?.uppercase()?.takeIf { it.isNotBlank() && !it.equals("twin", ignoreCase = true) }
                     if (!code.isNullOrBlank()) {
                         val nick = (_authState.value as? AuthState.Authenticated)?.profile?.displayName ?: "Nocty Listener"
+                        _isSearchOpen.value = false
+                        _isNowPlayingOpen.value = false
                         _selectedTab.value = NoctyTab.TWIN
+                        _isTwinRoomMinimized.value = false
                         joinTwinRoom(code, nick)
                     }
                 }
@@ -858,6 +1116,8 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         _selectedTab.value = tab
         if (tab == NoctyTab.TWIN) {
             refreshPublicTwinRooms()
+        } else if (tab == NoctyTab.LIBRARY) {
+            syncPlaylistsWithCloud(silent = true, showMigratedToast = false)
         }
     }
 
@@ -881,20 +1141,203 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         _libraryFilter.value = filter
     }
 
-    fun createPlaylist(name: String, initialTrack: Track? = null) {
+    private fun activeCloudUserIdOrNull(): String? {
+        val profile = (_authState.value as? AuthState.Authenticated)?.profile ?: return null
+        if (profile.isGuest || profile.id == "guest" || profile.id.isBlank()) return null
+        return profile.id
+    }
+
+    private fun showPendingCloudSyncToast() {
+        val isIndo = settings.value.language == NoctyLanguage.INDONESIAN
+        _spotifyAuthToast.value = if (isIndo) {
+            "Offline — perubahan tersimpan lokal, menunggu koneksi untuk sinkronisasi."
+        } else {
+            "Offline — saved locally, waiting for connection to sync."
+        }
+    }
+
+    fun syncPlaylistsWithCloud(
+        silent: Boolean = true,
+        showMigratedToast: Boolean = false
+    ) {
+        val userId = activeCloudUserIdOrNull()
+        if (userId == null) {
+            if (!silent) {
+                val isIndo = settings.value.language == NoctyLanguage.INDONESIAN
+                _spotifyAuthToast.value = if (isIndo) {
+                    "Mode Tamu aktif — playlist tersimpan aman di perangkat."
+                } else {
+                    "Guest mode — playlists are saved locally on this device."
+                }
+            }
+            return
+        }
+        val now = System.currentTimeMillis()
+        if (silent && now - lastPlaylistSyncAtMs < 4_000L) return
+        lastPlaylistSyncAtMs = now
         viewModelScope.launch {
-            preferencesRepository.createPlaylist(name, initialTrack)
-            userPlaylists.value.firstOrNull { it.name == name.trim() }?.let {
-                repository.syncPlaylistToRoom(it)
+            val isIndo = settings.value.language == NoctyLanguage.INDONESIAN
+            playlistSyncRepository.syncAllWithCloud(triggerMigrationIfEmpty = true)
+                .onSuccess { outcome ->
+                    if (outcome.skippedOfflineOrGuest) {
+                        if (!silent) {
+                            _spotifyAuthToast.value = if (isIndo) {
+                                "Offline — menampilkan playlist dari cache perangkat."
+                            } else {
+                                "Offline — showing playlists from device cache."
+                            }
+                        }
+                        return@onSuccess
+                    }
+                    if (showMigratedToast && outcome.migratedCount > 0) {
+                        _spotifyAuthToast.value = if (isIndo) {
+                            "${outcome.migratedCount} playlist lokal berhasil dimigrasikan ke cloud!"
+                        } else {
+                            "${outcome.migratedCount} local playlists migrated to cloud!"
+                        }
+                    } else if (!silent) {
+                        _spotifyAuthToast.value = if (isIndo) {
+                            "Playlist tersinkronisasi (${outcome.pulledCount} di cloud)."
+                        } else {
+                            "Playlists synced (${outcome.pulledCount} in cloud)."
+                        }
+                    }
+                }
+                .onFailure {
+                    if (!silent) {
+                        _spotifyAuthToast.value = if (isIndo) {
+                            "Gagal menyinkronkan playlist — menggunakan cache lokal."
+                        } else {
+                            "Playlist sync failed — using local cache."
+                        }
+                    }
+                }
+        }
+    }
+
+    fun refreshLibraryPlaylists(manualPull: Boolean = true) {
+        lastPlaylistSyncAtMs = 0L
+        syncPlaylistsWithCloud(silent = !manualPull, showMigratedToast = true)
+    }
+
+    fun migrateLocalPlaylistsToCloud() {
+        val userId = activeCloudUserIdOrNull()
+        val isIndo = settings.value.language == NoctyLanguage.INDONESIAN
+        if (userId == null) {
+            _spotifyAuthToast.value = if (isIndo) {
+                "Masuk dengan akun untuk mengunggah playlist ke cloud."
+            } else {
+                "Sign in to upload playlists to the cloud."
+            }
+            return
+        }
+        viewModelScope.launch {
+            playlistSyncRepository.migrateLocalPlaylistsToCloud()
+                .onSuccess { count ->
+                    _spotifyAuthToast.value = if (isIndo) {
+                        if (count > 0) "$count playlist lokal berhasil diunggah ke cloud!"
+                        else "Semua playlist lokal sudah berada di cloud."
+                    } else {
+                        if (count > 0) "$count local playlists uploaded to cloud!"
+                        else "All local playlists are already synced to cloud."
+                    }
+                }
+                .onFailure {
+                    showPendingCloudSyncToast()
+                }
+        }
+    }
+
+    fun createPlaylist(name: String, initialTrack: Track? = null) {
+        val cleanName = name.trim()
+        if (cleanName.isBlank()) return
+        val cloudUserId = activeCloudUserIdOrNull()
+        viewModelScope.launch {
+            val created = preferencesRepository.createPlaylist(
+                name = cleanName,
+                initialTrack = initialTrack,
+                pendingSync = cloudUserId != null,
+                ownerUserId = cloudUserId
+            )
+            repository.syncPlaylistToRoom(created)
+            if (cloudUserId != null) {
+                playlistSyncRepository.pushPlaylistWithTracks(created)
+                    .onFailure { showPendingCloudSyncToast() }
+            }
+        }
+    }
+
+    fun renamePlaylist(playlistId: String, newName: String) {
+        val cleanName = newName.trim()
+        if (cleanName.isBlank()) return
+        val cloudUserId = activeCloudUserIdOrNull()
+        viewModelScope.launch {
+            val updated = preferencesRepository.renamePlaylist(
+                playlistId = playlistId,
+                newName = cleanName,
+                pendingSync = cloudUserId != null,
+                ownerUserId = cloudUserId
+            ) ?: return@launch
+            repository.syncPlaylistToRoom(updated)
+            if (cloudUserId != null) {
+                playlistSyncRepository.pushRename(updated)
+                    .onFailure { showPendingCloudSyncToast() }
+            }
+        }
+    }
+
+    fun deletePlaylist(playlistId: String) {
+        val cloudUserId = activeCloudUserIdOrNull()
+        viewModelScope.launch {
+            preferencesRepository.deletePlaylist(
+                playlistId = playlistId,
+                queueCloudDelete = cloudUserId != null
+            )
+            repository.deletePlaylistFromRoom(playlistId)
+            if (cloudUserId != null) {
+                playlistSyncRepository.pushDelete(playlistId)
+                    .onFailure { showPendingCloudSyncToast() }
             }
         }
     }
 
     fun addTrackToPlaylist(playlistId: String, track: Track) {
+        val cloudUserId = activeCloudUserIdOrNull()
         viewModelScope.launch {
-            preferencesRepository.addTrackToPlaylist(playlistId, track)
-            userPlaylists.value.firstOrNull { it.id == playlistId }?.let {
-                repository.syncPlaylistToRoom(it)
+            val updated = preferencesRepository.addTrackToPlaylist(
+                playlistId = playlistId,
+                track = track,
+                pendingSync = cloudUserId != null,
+                ownerUserId = cloudUserId
+            ) ?: return@launch
+            repository.syncPlaylistToRoom(updated)
+            if (cloudUserId != null) {
+                val pos = updated.tracks.indexOfFirst { it.id == track.id }
+                    .takeIf { it >= 0 } ?: (updated.tracks.size - 1).coerceAtLeast(0)
+                playlistSyncRepository.pushAddTrack(
+                    playlist = updated,
+                    addedTrack = track,
+                    position = pos
+                ).onFailure { showPendingCloudSyncToast() }
+            }
+        }
+    }
+
+    fun removeTrackFromPlaylist(playlistId: String, trackId: String) {
+        val cloudUserId = activeCloudUserIdOrNull()
+        viewModelScope.launch {
+            val updated = preferencesRepository.removeTrackFromPlaylist(
+                playlistId = playlistId,
+                trackId = trackId,
+                pendingSync = cloudUserId != null,
+                ownerUserId = cloudUserId
+            ) ?: return@launch
+            repository.syncPlaylistToRoom(updated)
+            if (cloudUserId != null) {
+                playlistSyncRepository.pushRemoveTrack(
+                    playlist = updated,
+                    removedTrackId = trackId
+                ).onFailure { showPendingCloudSyncToast() }
             }
         }
     }
@@ -903,7 +1346,9 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         val app = getApplication<Application>()
         viewModelScope.launch {
             _scanningLocalAudio.value = true
-            val scanned = LocalAudioScanner.scanDeviceAudio(app)
+            val scanned = withContext(Dispatchers.IO) {
+                LocalAudioScanner.scanDeviceAudio(app)
+            }
             if (scanned.isNotEmpty()) {
                 preferencesRepository.addLocalTracks(scanned)
                 repository.syncLocalTracksToRoom(scanned)
@@ -1039,6 +1484,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                     val profile = repository.loadUserProfile(isGuest = false)
                     _authState.value = AuthState.Authenticated(profile)
                     refreshHomeFeed()
+                    syncPlaylistsWithCloud(silent = true, showMigratedToast = true)
                 }
                 .onFailure { err -> _authError.value = repository.mapAuthErrorMessage(err, isIndo) }
             _authLoading.value = false
@@ -1055,6 +1501,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                     val profile = repository.loadUserProfile(isGuest = false)
                     _authState.value = AuthState.Authenticated(profile)
                     refreshHomeFeed()
+                    syncPlaylistsWithCloud(silent = true, showMigratedToast = true)
                 }
                 .onFailure { err -> _authError.value = repository.mapAuthErrorMessage(err, isIndo) }
             _authLoading.value = false
@@ -1074,6 +1521,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun signOut() {
         viewModelScope.launch {
+            _isTwinRoomMinimized.value = false
             twinClient.leaveOrEndRoom()
             repository.signOut()
             _isSearchOpen.value = false
@@ -1123,7 +1571,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
             repository.recordPlayEvent(track)
             preferencesRepository.incrementListeningMinutes(1)
             val currentAuth = _authState.value
-            val streak = (currentAuth as? AuthState.Authenticated)?.profile?.dailyStreak ?: 7
+            val streak = (currentAuth as? AuthState.Authenticated)?.profile?.dailyStreak ?: 0
             preferencesRepository.recordDailyPlayMission(streak)
             if (currentAuth is AuthState.Authenticated) {
                 _authState.value = AuthState.Authenticated(
@@ -1221,7 +1669,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
 
-                // Smart AI Radio DJ outro scheduler (max once every 3-4 tracks, or repeat >= 3x)
+                // Smart AI Radio DJ outro scheduler (every 2-3 tracks, or repeat >= 3x)
                 if (djLastCountedTrackId != curTrack.id) {
                     djLastCountedTrackId = curTrack.id
                     djTrackCounterSinceLastTransition += 1
@@ -1234,7 +1682,12 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                     !_radioDjBroadcastState.value.isLoading
                 ) {
                     val remainingMs = (durMs - pb.positionMs).coerceAtLeast(0L)
-                    val dueByTrackCadence = djTrackCounterSinceLastTransition >= 3
+                    val targetCadence = if (djBroadcastCounter % 2 == 0) {
+                        RADIO_MIN_SONGS_INTERVAL
+                    } else {
+                        RADIO_MAX_SONGS_INTERVAL
+                    }
+                    val dueByTrackCadence = djTrackCounterSinceLastTransition >= targetCadence
                     val dueByRepeatRoast = consecutiveTrackCount >= 3
                     if ((dueByTrackCadence || dueByRepeatRoast) && remainingMs in 2_500L..12_000L) {
                         djSpokenForTrackId = curTrack.id
@@ -1624,6 +2077,70 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         launchMiniPodcastBroadcast()
     }
 
+    fun testRadioDjVoice() {
+        if (_radioDjBroadcastState.value.isSpeaking || _radioDjBroadcastState.value.isLoading) {
+            stopActiveDjBroadcast()
+            return
+        }
+        djBroadcastJob?.cancel()
+        djBroadcastJob = viewModelScope.launch {
+            val s = settings.value
+            val isIndo = s.language == NoctyLanguage.INDONESIAN
+            _radioDjBroadcastState.value = _radioDjBroadcastState.value.copy(
+                isLoading = true,
+                isMiniPodcast = false,
+                voiceStyle = s.aiRadioDjVoiceStyle,
+                errorMessage = null
+            )
+
+            val asset = radioDjClient.prepareTestVoicePreview(
+                displayName = currentDisplayNameForDj(),
+                currentTrack = playbackState.value.currentTrack,
+                voiceStyle = s.aiRadioDjVoiceStyle,
+                isIndonesian = isIndo
+            )
+
+            if (asset == null) {
+                _radioDjBroadcastState.value = _radioDjBroadcastState.value.copy(
+                    isLoading = false,
+                    isSpeaking = false,
+                    errorMessage = if (isIndo) "Gagal memuat tes suara penyiar" else "Unable to preview host voice"
+                )
+                return@launch
+            }
+
+            _radioDjBroadcastState.value = _radioDjBroadcastState.value.copy(
+                isLoading = false,
+                isSpeaking = true,
+                isMiniPodcast = false,
+                subtitleText = asset.subtitleText,
+                category = asset.category,
+                sourceLabel = asset.sourceLabel,
+                voiceStyle = s.aiRadioDjVoiceStyle,
+                workerCallsUsedToday = asset.workerCallsUsedToday,
+                workerCallsLimitPerDay = NoctyRadioDjClient.DAILY_WORKER_LIMIT,
+                errorMessage = null
+            )
+
+            radioDjMixer.startBroadcast(
+                audioFile = asset.audioFile,
+                isMiniPodcast = false,
+                voiceStyle = s.aiRadioDjVoiceStyle,
+                onSetMusicDuckVolume = { vol -> playerManager.setBroadcastDuckVolume(vol) },
+                onSpeakingStarted = {
+                    _radioDjBroadcastState.value = _radioDjBroadcastState.value.copy(isSpeaking = true)
+                },
+                onFinished = {
+                    _radioDjBroadcastState.value = _radioDjBroadcastState.value.copy(
+                        isSpeaking = false,
+                        isLoading = false,
+                        subtitleText = ""
+                    )
+                }
+            )
+        }
+    }
+
     fun stopActiveDjBroadcast() {
         djBroadcastJob?.cancel()
         djBroadcastJob = null
@@ -1646,11 +2163,9 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         djBroadcastJob = viewModelScope.launch {
             val s = settings.value
             val isIndo = s.language == NoctyLanguage.INDONESIAN
-            val streak = (_authState.value as? AuthState.Authenticated)?.profile?.dailyStreak ?: 7
+            val streak = (_authState.value as? AuthState.Authenticated)?.profile?.dailyStreak ?: 0
             val nextTrack = playerManager.currentUpcomingTrack()
             djBroadcastCounter += 1
-            // Alternate between Cloudflare ElevenLabs shared cache (when quota/cache available) & Edge personal callouts
-            val preferPersonal = consecutiveTrackCount >= 3 || (djBroadcastCounter % 2 == 1)
 
             _radioDjBroadcastState.value = _radioDjBroadcastState.value.copy(
                 isLoading = true,
@@ -1667,7 +2182,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                 dailyStreak = streak,
                 voiceStyle = s.aiRadioDjVoiceStyle,
                 isIndonesian = isIndo,
-                preferPersonalizedCallout = preferPersonal
+                emotionType = smartMoodDetector.state.value.emotionType
             )
 
             if (asset == null) {
@@ -1695,6 +2210,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
             radioDjMixer.startBroadcast(
                 audioFile = asset.audioFile,
                 isMiniPodcast = false,
+                voiceStyle = s.aiRadioDjVoiceStyle,
                 onSetMusicDuckVolume = { vol -> playerManager.setBroadcastDuckVolume(vol) },
                 onSpeakingStarted = {
                     _radioDjBroadcastState.value = _radioDjBroadcastState.value.copy(isSpeaking = true)
@@ -1716,8 +2232,8 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
             val s = settings.value
             val isIndo = s.language == NoctyLanguage.INDONESIAN
             val profile = (_authState.value as? AuthState.Authenticated)?.profile
-            val streak = profile?.dailyStreak ?: 7
-            val totalMins = profile?.listeningMinutes ?: 120
+            val streak = profile?.dailyStreak ?: 0
+            val totalMins = profile?.listeningMinutes ?: 0
             val curTrack = playbackState.value.currentTrack
 
             _radioDjBroadcastState.value = _radioDjBroadcastState.value.copy(
@@ -1764,6 +2280,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
             radioDjMixer.startBroadcast(
                 audioFile = asset.audioFile,
                 isMiniPodcast = true,
+                voiceStyle = s.aiRadioDjVoiceStyle,
                 onSetMusicDuckVolume = { vol -> playerManager.setBroadcastDuckVolume(vol) },
                 onSpeakingStarted = {
                     _radioDjBroadcastState.value = _radioDjBroadcastState.value.copy(isSpeaking = true)
@@ -1936,6 +2453,11 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateSettings(transform: (NoctySettingsState) -> NoctySettingsState) {
+        val wasEnabled = settings.value.aiRadioDjEnabled
+        val next = transform(settings.value)
+        if (wasEnabled && !next.aiRadioDjEnabled) {
+            stopActiveDjBroadcast()
+        }
         viewModelScope.launch { preferencesRepository.updateSettings(transform) }
     }
 
@@ -1977,7 +2499,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openMysteryVinylCapsule() {
-        val streak = (_authState.value as? AuthState.Authenticated)?.profile?.dailyStreak ?: 7
+        val streak = (_authState.value as? AuthState.Authenticated)?.profile?.dailyStreak ?: 0
         viewModelScope.launch {
             val result = preferencesRepository.openVinylCapsule(streak)
             if (result != null) {
@@ -2097,7 +2619,58 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
     fun clearAllCaches() {
         viewModelScope.launch {
             repository.clearAllCaches(getApplication())
+            playbackState.value.currentTrack?.id?.let { playerManager.markTrackOfflineCacheDeleted(it) }
             _cacheSizeMb.value = repository.computeCacheSizeMb(getApplication())
+        }
+    }
+
+    fun toggleOfflineTrackPinned(trackId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val nowPinned = localLibraryRepository.toggleDownloadPinned(trackId)
+            val isIndo = settings.value.language == NoctyLanguage.INDONESIAN
+            _spotifyAuthToast.value = if (nowPinned) {
+                if (isIndo) "Lagu dikunci agar tidak terhapus otomatis." else "Track pinned & protected from auto-evict."
+            } else {
+                if (isIndo) "Kunci offline dilepas." else "Offline pin removed."
+            }
+        }
+    }
+
+    fun deleteOfflineTrack(trackId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val removed = localLibraryRepository.deleteDownloadRecordAndFile(trackId)
+            if (removed) {
+                playerManager.markTrackOfflineCacheDeleted(trackId)
+                _cacheSizeMb.value = repository.computeCacheSizeMb(getApplication())
+                val isIndo = settings.value.language == NoctyLanguage.INDONESIAN
+                _spotifyAuthToast.value = if (isIndo) "Unduhan offline dihapus." else "Offline download removed."
+            }
+        }
+    }
+
+    fun enforceOfflineStorageCap(showToastIfEvicted: Boolean = true) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val curSettings = settings.value
+            val evicted = localLibraryRepository.enforceSmartStorageCapAndAutoEvict(
+                quotaLimitBytes = curSettings.offlineStorageQuota.limitBytes,
+                smartAutoEvictEnabled = curSettings.smartAutoEvictEnabled
+            )
+            if (evicted > 0) {
+                playbackState.value.currentTrack?.id?.let { currentId ->
+                    if (localLibraryRepository.getDownload(currentId) == null) {
+                        playerManager.markTrackOfflineCacheDeleted(currentId)
+                    }
+                }
+                _cacheSizeMb.value = repository.computeCacheSizeMb(getApplication())
+                if (showToastIfEvicted) {
+                    val isIndo = curSettings.language == NoctyLanguage.INDONESIAN
+                    _spotifyAuthToast.value = if (isIndo) {
+                        "Auto-Hapus Pintar membersihkan $evicted lagu lama sesuai kuota."
+                    } else {
+                        "Smart Auto-Evict cleaned $evicted older track(s) to fit quota."
+                    }
+                }
+            }
         }
     }
 
@@ -2245,6 +2818,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         roomName: String,
         isPublic: Boolean = settings.value.defaultTwinRoomPublic
     ) {
+        _isTwinRoomMinimized.value = false
         val cur = playbackState.value
         val profile = (_authState.value as? AuthState.Authenticated)?.profile
         val moodVibe = moodContextState.value.shortLabelId
@@ -2269,6 +2843,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun joinTwinRoom(code: String, nickname: String) {
+        _isTwinRoomMinimized.value = false
         val profile = (_authState.value as? AuthState.Authenticated)?.profile
         twinClient.joinRoom(
             wsUrl = twinServerUrl.value,
@@ -2280,7 +2855,10 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    fun leaveOrEndTwinRoom() = twinClient.leaveOrEndRoom()
+    fun leaveOrEndTwinRoom() {
+        _isTwinRoomMinimized.value = false
+        twinClient.leaveOrEndRoom()
+    }
 
     fun toggleTwinVoiceJoin() = twinClient.toggleJoinVoiceChat()
 
@@ -3105,6 +3683,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
 
+                    val cloudUserId = activeCloudUserIdOrNull()
                     val upsertRes = preferencesRepository.upsertSyncedPlaylist(
                         name = pl.name,
                         incomingTracks = matchResult.matchedTracks,
@@ -3112,9 +3691,14 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                         sourcePlatform = service.code,
                         sourceUrl = pl.sourceUrl,
                         coverUrl = pl.coverUrl ?: matchResult.matchedTracks.firstOrNull()?.coverUrl,
-                        keepSynced = keepSynced
+                        keepSynced = keepSynced,
+                        pendingSync = cloudUserId != null,
+                        ownerUserId = cloudUserId
                     )
                     repository.syncPlaylistToRoom(upsertRes.playlist)
+                    if (cloudUserId != null) {
+                        launch { playlistSyncRepository.pushPlaylistWithTracks(upsertRes.playlist) }
+                    }
                     lastPlaylistId = upsertRes.playlist.id
                     totalAddedNew += upsertRes.addedTracksCount
                     allMatched.addAll(matchResult.matchedTracks)
@@ -3161,6 +3745,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         continue
                     }
+                    val cloudUserId = activeCloudUserIdOrNull()
                     val upsertRes = preferencesRepository.upsertSyncedPlaylist(
                         name = pl.name,
                         incomingTracks = fetchedTracks,
@@ -3168,9 +3753,14 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                         sourcePlatform = service.code,
                         sourceUrl = pl.sourceUrl,
                         coverUrl = pl.coverUrl ?: fetchedTracks.firstOrNull()?.coverUrl,
-                        keepSynced = keepSynced
+                        keepSynced = keepSynced,
+                        pendingSync = cloudUserId != null,
+                        ownerUserId = cloudUserId
                     )
                     repository.syncPlaylistToRoom(upsertRes.playlist)
+                    if (cloudUserId != null) {
+                        launch { playlistSyncRepository.pushPlaylistWithTracks(upsertRes.playlist) }
+                    }
                     lastPlaylistId = upsertRes.playlist.id
                     totalAddedNew += upsertRes.addedTracksCount
                     allMatched.addAll(fetchedTracks)
@@ -3244,6 +3834,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
                 ?: throw IllegalStateException("Hubungkan ulang akun Google / YT Music untuk sync ulang.")
             ytMusicOAuthManager.fetchPlaylistTracks(servicePl, ytToken) { _, _, _, _ -> }.getOrThrow()
         }
+        val cloudUserId = activeCloudUserIdOrNull()
         val res = preferencesRepository.upsertSyncedPlaylist(
             name = playlist.name,
             incomingTracks = syncedTracks,
@@ -3252,9 +3843,14 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
             sourceUrl = playlist.sourceUrl,
             coverUrl = playlist.coverUrl ?: syncedTracks.firstOrNull()?.coverUrl,
             keepSynced = playlist.keepSynced,
-            existingPlaylistId = playlist.id
+            existingPlaylistId = playlist.id,
+            pendingSync = cloudUserId != null,
+            ownerUserId = cloudUserId
         )
         repository.syncPlaylistToRoom(res.playlist)
+        if (cloudUserId != null) {
+            playlistSyncRepository.pushPlaylistWithTracks(res.playlist)
+        }
         if (!silent) {
             _spotifyAuthToast.value = if (res.addedTracksCount > 0) {
                 "Sync ulang '${playlist.name}': +${res.addedTracksCount} lagu baru ditambahkan!"
@@ -3277,11 +3873,22 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         playlistImporter.searchManualMatchCandidates(query)
 
     fun resolveUnmatchedSyncTrack(unmatched: UnmatchedSyncTrack, chosenTrack: Track) {
+        val cloudUserId = activeCloudUserIdOrNull()
         viewModelScope.launch {
             if (unmatched.targetPlaylistId.isNotBlank()) {
-                val updated = preferencesRepository.addTrackToPlaylist(unmatched.targetPlaylistId, chosenTrack)
+                val updated = preferencesRepository.addTrackToPlaylist(
+                    playlistId = unmatched.targetPlaylistId,
+                    track = chosenTrack,
+                    pendingSync = cloudUserId != null,
+                    ownerUserId = cloudUserId
+                )
                 if (updated != null) {
                     repository.syncPlaylistToRoom(updated)
+                    if (cloudUserId != null) {
+                        val pos = updated.tracks.indexOfFirst { it.id == chosenTrack.id }
+                            .takeIf { it >= 0 } ?: (updated.tracks.size - 1).coerceAtLeast(0)
+                        playlistSyncRepository.pushAddTrack(updated, chosenTrack, pos)
+                    }
                 }
             }
             val current = _playlistImportProgress.value
@@ -3305,11 +3912,21 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         rawJson: String,
         onComplete: (Result<UserPlaylist>) -> Unit = {}
     ) {
+        val cloudUserId = activeCloudUserIdOrNull()
         viewModelScope.launch {
             val parsed = PlaylistExportHelper.parseNoctyBackupJson(rawJson)
             parsed.onSuccess { pl ->
-                val saved = preferencesRepository.createPlaylistWithTracks(pl.name, pl.tracks)
+                val saved = preferencesRepository.createPlaylistWithTracks(
+                    name = pl.name,
+                    tracks = pl.tracks,
+                    pendingSync = cloudUserId != null,
+                    ownerUserId = cloudUserId
+                )
                 repository.syncPlaylistToRoom(saved)
+                if (cloudUserId != null) {
+                    playlistSyncRepository.pushPlaylistWithTracks(saved)
+                        .onFailure { showPendingCloudSyncToast() }
+                }
                 _spotifyAuthToast.value = "Backup '${saved.name}' (${saved.tracks.size} lagu) berhasil diimpor!"
                 onComplete(Result.success(saved))
             }.onFailure { err ->
@@ -3321,9 +3938,19 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun saveImportedPlaylistToLibrary(name: String, tracks: List<Track>) {
         if (tracks.isEmpty()) return
+        val cloudUserId = activeCloudUserIdOrNull()
         viewModelScope.launch {
-            val saved = preferencesRepository.createPlaylistWithTracks(name, tracks)
+            val saved = preferencesRepository.createPlaylistWithTracks(
+                name = name,
+                tracks = tracks,
+                pendingSync = cloudUserId != null,
+                ownerUserId = cloudUserId
+            )
             repository.syncPlaylistToRoom(saved)
+            if (cloudUserId != null) {
+                playlistSyncRepository.pushPlaylistWithTracks(saved)
+                    .onFailure { showPendingCloudSyncToast() }
+            }
             _spotifyAuthToast.value = "Playlist '${saved.name}' (${saved.tracks.size} lagu) disimpan ke Koleksi!"
         }
     }
@@ -3479,6 +4106,39 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // Three-Layer Social Hub, Mutual Blend & Notification Center Actions
+    fun searchSocialUsers(rawQuery: String) {
+        socialUserSearchJob?.cancel()
+        socialUserSearchJob = viewModelScope.launch {
+            _socialSearchLoading.value = true
+            if (rawQuery.isNotBlank()) {
+                delay(240L)
+            }
+            val result = repository.searchSocialProfiles(rawQuery)
+            result.onSuccess { remoteUsers ->
+                val localById = socialUsers.value.associateBy { it.id }
+                val merged = remoteUsers.map { remote ->
+                    val local = localById[remote.id]
+                    if (local != null) {
+                        remote.copy(
+                            isFollowing = local.isFollowing,
+                            followsMe = local.followsMe,
+                            noteReactionEmoji = local.noteReactionEmoji,
+                            listeningNote = local.listeningNote.ifBlank { remote.listeningNote },
+                            currentTrack = local.currentTrack ?: remote.currentTrack
+                        )
+                    } else {
+                        remote
+                    }
+                }
+                _remoteSocialSearchResults.value = merged
+                if (merged.isNotEmpty()) {
+                    socialStore.upsertDiscoveredUsers(merged)
+                }
+            }
+            _socialSearchLoading.value = false
+        }
+    }
+
     fun updateMyListeningNote(note: String) {
         viewModelScope.launch {
             socialStore.setMyListeningNote(note)
@@ -3628,12 +4288,19 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun saveSocialBlendToLibrary(blend: BlendPlaylistPreview) {
         if (blend.playlist.tracks.isEmpty()) return
+        val cloudUserId = activeCloudUserIdOrNull()
         viewModelScope.launch {
             val saved = preferencesRepository.createPlaylistWithTracks(
                 name = blend.playlist.name,
-                tracks = blend.playlist.tracks
+                tracks = blend.playlist.tracks,
+                pendingSync = cloudUserId != null,
+                ownerUserId = cloudUserId
             )
             repository.syncPlaylistToRoom(saved)
+            if (cloudUserId != null) {
+                playlistSyncRepository.pushPlaylistWithTracks(saved)
+                    .onFailure { showPendingCloudSyncToast() }
+            }
             _spotifyAuthToast.value = "Playlist '${saved.name}' disimpan ke Koleksi!"
         }
     }
@@ -3667,6 +4334,138 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         playTrack(track)
     }
 
+    fun setShowStreakOnHome(show: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.updateStreakMetadata { it.copy(showStreakOnHome = show) }
+        }
+    }
+
+    fun pairCoupleWithFriend(friend: SocialUserProfile) {
+        val today = LocalDate.now(ZoneId.systemDefault())
+        val todayStr = today.toString()
+        val partnerLit = friend.currentTrack != null || (
+            friend.noteUpdatedAtMs > 0L &&
+                Instant.ofEpochMilli(friend.noteUpdatedAtMs).atZone(ZoneId.systemDefault()).toLocalDate() == today
+            )
+        val myLit = _streakState.value.litToday
+        val startCount = if (myLit && partnerLit) 1 else 0
+        viewModelScope.launch {
+            preferencesRepository.updateCoupleStreak {
+                CoupleStreakState(
+                    partnerUserId = friend.id,
+                    partnerName = friend.displayName,
+                    partnerUsername = friend.username,
+                    partnerAvatarUrl = friend.avatarUrl,
+                    partnerCritterId = friend.critterId,
+                    partnerFriendCode = friend.friendCode,
+                    inviteCode = generateCoupleInviteCode(),
+                    count = startCount,
+                    longest = maxOf(it.longest, startCount),
+                    myLitToday = myLit,
+                    partnerLitToday = partnerLit,
+                    lastActiveDate = if (startCount > 0) todayStr else null,
+                    pairedAtDate = todayStr,
+                    lastPokedAtMs = 0L
+                )
+            }
+            val isIndo = settings.value.language == NoctyLanguage.INDONESIAN
+            _spotifyAuthToast.value = if (isIndo) {
+                "Streak Couple aktif bersama ${friend.displayName}!"
+            } else {
+                "Couple Streak paired with ${friend.displayName}!"
+            }
+        }
+    }
+
+    fun pairCoupleByCode(rawInput: String): Boolean {
+        val clean = rawInput.trim()
+        if (clean.isBlank()) return false
+        val normalized = clean.removePrefix("@").uppercase()
+        val matched = socialUsers.value.firstOrNull { user ->
+            user.friendCode.equals(clean, ignoreCase = true) ||
+                user.username.equals(clean.removePrefix("@"), ignoreCase = true) ||
+                user.id.equals(clean, ignoreCase = true)
+        }
+        if (matched != null) {
+            pairCoupleWithFriend(matched)
+            return true
+        }
+        // Only accept valid friend/couple invite format (NCTY-... or CP-...) if user is not in local social cache yet
+        if (!normalized.startsWith("NCTY-") && !normalized.startsWith("CP-")) {
+            return false
+        }
+        val todayStr = LocalDate.now(ZoneId.systemDefault()).toString()
+        val displayLabel = "Teman ($normalized)"
+        viewModelScope.launch {
+            preferencesRepository.updateCoupleStreak {
+                CoupleStreakState(
+                    partnerUserId = "code_${normalized.lowercase()}",
+                    partnerName = displayLabel,
+                    partnerUsername = normalized.lowercase(),
+                    partnerFriendCode = normalized,
+                    inviteCode = generateCoupleInviteCode(),
+                    count = 0,
+                    longest = it.longest,
+                    myLitToday = _streakState.value.litToday,
+                    partnerLitToday = false,
+                    lastActiveDate = null,
+                    pairedAtDate = todayStr
+                )
+            }
+            val isIndo = settings.value.language == NoctyLanguage.INDONESIAN
+            _spotifyAuthToast.value = if (isIndo) {
+                "Terhubung ke kode Couple $normalized."
+            } else {
+                "Linked to Couple code $normalized."
+            }
+        }
+        return true
+    }
+
+    fun unpairCouple() {
+        viewModelScope.launch {
+            preferencesRepository.updateCoupleStreak {
+                CoupleStreakState(inviteCode = generateCoupleInviteCode())
+            }
+        }
+    }
+
+    fun markCouplePokeSent(partnerName: String) {
+        val nowMs = System.currentTimeMillis()
+        val partnerId = _coupleStreakState.value.partnerUserId
+        viewModelScope.launch {
+            preferencesRepository.updateCoupleStreak {
+                it.copy(lastPokedAtMs = nowMs)
+            }
+            // Also post a friendly nudge in DM thread if mutual chat exists
+            if (!partnerId.isNullOrBlank()) {
+                val threads = dmThreads.value
+                if (threads.any { it.friendId == partnerId }) {
+                    val isIndo = settings.value.language == NoctyLanguage.INDONESIAN
+                    val nudgeText = if (isIndo) {
+                        "🔥 Colek Streak Couple! Putar 1 lagu hari ini yuk biar api kita tetap nyala."
+                    } else {
+                        "🔥 Couple Streak nudge! Play 1 track today to keep our flame lit."
+                    }
+                    sendDmMessage(partnerId, nudgeText)
+                }
+            }
+            val isIndo = settings.value.language == NoctyLanguage.INDONESIAN
+            _spotifyAuthToast.value = if (isIndo) {
+                "Pengingat terkirim ke $partnerName!"
+            } else {
+                "Reminder sent to $partnerName!"
+            }
+        }
+    }
+
+    fun generateCoupleInviteCode(): String {
+        val auth = _authState.value as? AuthState.Authenticated
+        val handle = auth?.profile?.username?.take(4)?.uppercase()?.ifBlank { "NOCT" } ?: "NOCT"
+        val suffix = auth?.profile?.id?.replace("-", "")?.takeLast(4)?.uppercase()?.ifBlank { "2026" } ?: "2026"
+        return "CP-$handle-$suffix"
+    }
+
     override fun onCleared() {
         NoctyOverlayStateBridge.setOnOffsetChangedHandler(null)
         playerManager.setPlaybackChangedCallback(null)
@@ -3674,6 +4473,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         playerManager.setQueueExhaustedCallback(null)
         playerManager.installBackgroundFavoriteHandler()
         searchDebounceJob?.cancel()
+        socialUserSearchJob?.cancel()
         lyricsJob?.cancel()
         importJob?.cancel()
         islandRoastDismissJob?.cancel()
@@ -3683,6 +4483,7 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         radioDjMixer.release()
         smartMoodDetector.release()
         playbackHistorySyncRepository.release()
+        playlistSyncRepository.release()
         ambientEngine.release()
         twinClient.release()
         super.onCleared()

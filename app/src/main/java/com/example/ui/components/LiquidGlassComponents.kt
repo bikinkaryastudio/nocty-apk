@@ -555,14 +555,15 @@ fun NoctyInAppTopHeaderBar(
         }
     }
 
-    val headerBackdropModifier = if (hazeState != null && perfFlags.hazeGlass) {
+    val supportsBlur = rememberSupportsAdaptiveBlur()
+    val headerBackdropModifier = if (supportsBlur && hazeState != null && perfFlags.hazeGlass) {
         Modifier.hazeEffect(
             state = hazeState,
             style = HazeStyle(
                 backgroundColor = Color(0x88101218),
                 tint = HazeTint(Color(0x88101218)),
-                blurRadius = 22.dp,
-                noiseFactor = 0.02f
+                blurRadius = 20.dp,
+                noiseFactor = 0f
             )
         )
     } else {
@@ -570,19 +571,7 @@ fun NoctyInAppTopHeaderBar(
     }
 
     val pillShape = RoundedCornerShape(50.dp)
-    val pillGlassModifier = if (hazeState != null && perfFlags.hazeGlass) {
-        Modifier.hazeEffect(
-            state = hazeState,
-            style = HazeStyle(
-                backgroundColor = Color(0x52FFFFFF),
-                tint = HazeTint(Color(0x281B1E28)),
-                blurRadius = 18.dp,
-                noiseFactor = 0.02f
-            )
-        )
-    } else {
-        Modifier.background(Color.White.copy(alpha = 0.09f))
-    }
+    val pillGlassModifier = Modifier.background(Color.White.copy(alpha = 0.11f))
 
     Column(
         modifier = modifier

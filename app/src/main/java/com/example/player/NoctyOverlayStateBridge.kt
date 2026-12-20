@@ -51,6 +51,15 @@ object NoctyOverlayStateBridge {
     private val _incomingNotification = MutableStateFlow<NoctyIncomingNotification?>(null)
     val incomingNotification: StateFlow<NoctyIncomingNotification?> = _incomingNotification.asStateFlow()
 
+    private val _appInForeground = MutableStateFlow(true)
+    val appInForeground: StateFlow<Boolean> = _appInForeground.asStateFlow()
+
+    fun setAppInForeground(inForeground: Boolean) {
+        if (_appInForeground.value != inForeground) {
+            _appInForeground.value = inForeground
+        }
+    }
+
     // Lock-free real-time audio telemetry read inside Compose Canvas DrawScope at 60-120fps
     @Volatile var liveAudioEnergy: Float = 0f
         private set

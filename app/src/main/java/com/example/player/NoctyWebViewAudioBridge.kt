@@ -3,8 +3,11 @@ package com.example.player
 import android.annotation.SuppressLint
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.util.Log
+import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -13,6 +16,7 @@ import android.webkit.WebViewClient
 import com.example.data.model.AudioQuality
 import com.example.data.remote.NoctyHttp
 import com.example.data.remote.StreamCandidate
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -22,6 +26,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Tier 3 Last-Resort Audio Bridge:
@@ -48,10 +53,29 @@ object NoctyWebViewAudioBridge {
         if (cleanId.isBlank()) return@withContext null
 
         val resultDeferred = CompletableDeferred<StreamCandidate?>()
+        val isDestroyed = AtomicBoolean(false)
         var webView: WebView? = null
 
+        fun destroyWebView(rendererGone: Boolean) {
+            if (!isDestroyed.compareAndSet(false, true)) return
+            val wv = webView ?: return
+            webView = null
+            runCatching {
+                if (!rendererGone) {
+                    wv.stopLoading()
+                    wv.loadUrl("about:blank")
+                    wv.clearHistory()
+                }
+                (wv.parent as? ViewGroup)?.removeView(wv)
+                wv.removeAllViews()
+                wv.destroy()
+            }.onFailure { err ->
+                Log.w(TAG, "Error destroying WebView for videoId=$cleanId: ${err.message}")
+            }
+        }
+
         try {
-            withTimeoutOrNull(BRIDGE_TIMEOUT_MS) {
+            val result = withTimeoutOrNull(BRIDGE_TIMEOUT_MS) {
                 val appContext = context.applicationContext
                 CookieManager.getInstance().setAcceptCookie(true)
 
@@ -71,8 +95,9 @@ object NoctyWebViewAudioBridge {
                         view: WebView?,
                         request: WebResourceRequest?
                     ): WebResourceResponse? {
+                        if (isDestroyed.get() || resultDeferred.isCompleted) return null
                         val url = request?.url?.toString() ?: return null
-                        if (!resultDeferred.isCompleted && isDirectAudioStreamUrl(url)) {
+                        if (isDirectAudioStreamUrl(url)) {
                             val parsed = Uri.parse(url)
                             val mime = parsed.getQueryParameter("mime").orEmpty().lowercase()
                             val itag = parsed.getQueryParameter("itag")?.toIntOrNull() ?: 0
@@ -109,7 +134,7 @@ object NoctyWebViewAudioBridge {
 
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
-                        if (resultDeferred.isCompleted || view == null) return
+                        if (isDestroyed.get() || resultDeferred.isCompleted || view == null) return
                         val js = """
                             (function() {
                               try {
@@ -132,31 +157,64 @@ object NoctyWebViewAudioBridge {
                               return null;
                             })();
                         """.trimIndent()
-                        view.evaluateJavascript(js) { raw ->
-                            if (resultDeferred.isCompleted) return@evaluateJavascript
-                            val parsed = parseAdaptiveFormatsFromJs(raw, cleanId, quality, fallbackDurationMs)
-                            if (parsed != null) {
-                                Log.i(TAG, "Extracted audio format from WebView DOM for videoId=$cleanId")
-                                resultDeferred.complete(parsed)
+                        runCatching {
+                            view.evaluateJavascript(js) { raw ->
+                                if (isDestroyed.get() || resultDeferred.isCompleted) return@evaluateJavascript
+                                val parsed = parseAdaptiveFormatsFromJs(raw, cleanId, quality, fallbackDurationMs)
+                                if (parsed != null) {
+                                    Log.i(TAG, "Extracted audio format from WebView DOM for videoId=$cleanId")
+                                    resultDeferred.complete(parsed)
+                                }
                             }
                         }
+                    }
+
+                    override fun onRenderProcessGone(
+                        view: WebView?,
+                        detail: RenderProcessGoneDetail?
+                    ): Boolean {
+                        val didCrash = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            detail?.didCrash() ?: false
+                        } else {
+                            false
+                        }
+                        val priority = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            detail?.rendererPriorityAtExit() ?: -1
+                        } else {
+                            -1
+                        }
+                        Log.e(
+                            TAG,
+                            "WebView render process gone for videoId=$cleanId (didCrash=$didCrash, priority=$priority)"
+                        )
+                        if (webView == null && view != null) {
+                            webView = view
+                        }
+                        destroyWebView(rendererGone = true)
+                        if (!resultDeferred.isCompleted) {
+                            resultDeferred.complete(null)
+                        }
+                        return true
                     }
                 }
 
                 wv.loadUrl("https://m.youtube.com/watch?v=$cleanId")
                 resultDeferred.await()
             }
+            if (result == null && !resultDeferred.isCompleted) {
+                Log.w(TAG, "WebView audio bridge timed out after ${BRIDGE_TIMEOUT_MS}ms for videoId=$cleanId")
+                resultDeferred.complete(null)
+            }
+            result
+        } catch (ce: CancellationException) {
+            if (!resultDeferred.isCompleted) resultDeferred.cancel(ce)
+            throw ce
         } catch (t: Throwable) {
             Log.w(TAG, "WebView audio bridge failed for videoId=$cleanId: ${t.message}")
+            if (!resultDeferred.isCompleted) resultDeferred.complete(null)
             null
         } finally {
-            runCatching {
-                webView?.stopLoading()
-                webView?.loadUrl("about:blank")
-                webView?.clearHistory()
-                webView?.removeAllViews()
-                webView?.destroy()
-            }
+            destroyWebView(rendererGone = false)
         }
     }
 

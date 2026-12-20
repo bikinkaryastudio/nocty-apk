@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.content.Intent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
@@ -11,6 +12,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,6 +33,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -38,17 +41,23 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.GroupAdd
+import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lyrics
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PhotoLibrary
@@ -61,6 +70,8 @@ import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -83,15 +94,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -101,6 +116,15 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.palette.graphics.Palette
+import coil3.ImageLoader
+import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.allowHardware
+import coil3.toBitmap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.sin
 import com.example.data.model.CritterCatalog
@@ -165,6 +189,7 @@ fun NoctyTwinScreen(
     onToggleVoiceJoin: () -> Unit = {},
     onToggleVoiceMute: () -> Unit = {},
     onSetVoiceSpeaking: (Boolean) -> Unit = {},
+    onMinimizeRoom: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalNoctyStrings.current
@@ -212,6 +237,7 @@ fun NoctyTwinScreen(
                 onToggleVoiceMute = onToggleVoiceMute,
                 onSetVoiceSpeaking = onSetVoiceSpeaking,
                 onPlayTrack = onPlayTrack,
+                onMinimizeRoom = onMinimizeRoom,
                 hasIntegratedTopHeader = hasIntegratedTopHeader
             )
         }
@@ -1018,6 +1044,7 @@ private fun TwinActiveRoomContent(
     onToggleVoiceMute: () -> Unit,
     onSetVoiceSpeaking: (Boolean) -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
+    onMinimizeRoom: (() -> Unit)? = null,
     hasIntegratedTopHeader: Boolean = false
 ) {
     val strings = LocalNoctyStrings.current
@@ -1027,147 +1054,748 @@ private fun TwinActiveRoomContent(
     val scope = rememberCoroutineScope()
     var chatDraft by remember { mutableStateOf("") }
     var showQrInviteSheet by remember { mutableStateOf(false) }
+    var showHeaderMenu by remember { mutableStateOf(false) }
+    var showVoicePanel by remember { mutableStateOf(false) }
+    var codeCopiedFeedback by remember { mutableStateOf(false) }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    val hostParticipant = remember(twinState.participants, myDisplayName) {
+        twinState.participants.firstOrNull { it.isHost }
+            ?: twinState.participants.firstOrNull()
+    }
+    val hostDisplayName = hostParticipant?.name?.ifBlank { myDisplayName } ?: myDisplayName
+    val heroCoverUrl = currentTrack?.coverUrl ?: hostParticipant?.avatarUrl
+    val roomCode = twinState.roomCode.orEmpty()
+    val deepLinkShareUrl = "https://nocty-official.galleryarkan.my.id/twin?code=$roomCode"
+
+    var sampledTop by remember(heroCoverUrl) { mutableStateOf(Color(0xFF2B214A)) }
+    var sampledMid by remember(heroCoverUrl) { mutableStateOf(Color(0xFF141728)) }
+
+    LaunchedEffect(heroCoverUrl) {
+        if (heroCoverUrl.isNullOrBlank()) {
+            sampledTop = Color(0xFF2B214A)
+            sampledMid = Color(0xFF141728)
+            return@LaunchedEffect
+        }
+        val pair = withContext(Dispatchers.IO) {
+            runCatching {
+                val loader = ImageLoader(context)
+                val req = ImageRequest.Builder(context)
+                    .data(heroCoverUrl)
+                    .size(96)
+                    .allowHardware(false)
+                    .build()
+                val res = loader.execute(req)
+                val bitmap = res.image?.toBitmap() ?: return@runCatching null
+                val palette = Palette.from(bitmap).maximumColorCount(12).generate()
+                val c1 = palette.getDarkVibrantColor(palette.getVibrantColor(0xFF2B214A.toInt()))
+                val c2 = palette.getDarkMutedColor(palette.getMutedColor(0xFF141728.toInt()))
+                Color(c1) to Color(c2)
+            }.getOrNull()
+        }
+        if (pair != null) {
+            sampledTop = pair.first
+            sampledMid = pair.second
+        }
+    }
+
+    LaunchedEffect(codeCopiedFeedback) {
+        if (codeCopiedFeedback) {
+            delay(1800)
+            codeCopiedFeedback = false
+        }
+    }
+
+    val animTop by animateColorAsState(sampledTop, tween(520), label = "twinHeroTop")
+    val animMid by animateColorAsState(sampledMid, tween(520), label = "twinHeroMid")
+
+    fun shareTwinLink() {
+        runCatching {
+            val shareText = "Gabung dengerin bareng di NOCTY Twin! \uD83C\uDFA7\n" +
+                "Room: ${twinState.roomName}\n" +
+                "Kode: $roomCode\n" +
+                deepLinkShareUrl
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, shareText)
+            }
+            context.startActivity(Intent.createChooser(intent, twinState.roomName))
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+    ) {
         LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .then(if (hasIntegratedTopHeader) Modifier else Modifier.statusBarsPadding()),
+            modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,
-                top = topOverlayPadding + 68.dp,
+                top = 0.dp,
                 bottom = maxOf(bottomContentPadding + 28.dp, 116.dp)
             ),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            item {
-                LiquidGlassSurface(accentBorderColor = NoctyPalette.AuroraViolet, modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+            // 1. Full Atmospheric Cover Hero Header (ambient cover gradient fading smoothly to #000000)
+            item(key = "twin_atmospheric_hero_cover") {
+                val (hostCritterRes, _) = remember(hostParticipant?.critterId) {
+                    CritterCatalog.resolvePoseDrawable(
+                        critterId = hostParticipant?.critterId ?: "kapibara",
+                        isPlaying = isPlaying,
+                        isBuffering = false,
+                        isNight = true
+                    )
+                }
+                val listenerPreviews = remember(twinState.participants) {
+                    twinState.participants.take(4)
+                }
+                val extraListeners = (twinState.participants.size - listenerPreviews.size).coerceAtLeast(0)
+                val voiceJoinedCount = twinState.participants.count { it.inVoice }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 2.dp)
+                        .clip(RoundedCornerShape(bottomStart = 32.dp, bottomEnd = 32.dp))
+                ) {
+                    if (!heroCoverUrl.isNullOrBlank()) {
+                        AsyncImage(
+                            model = heroCoverUrl,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .matchParentSize()
+                                .alpha(0.30f)
+                                .blur(38.dp)
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    colorStops = arrayOf(
+                                        0.0f to animTop.copy(alpha = 0.84f),
+                                        0.48f to animMid.copy(alpha = 0.86f),
+                                        0.84f to Color(0xF0050609),
+                                        1.0f to Color.Black
+                                    )
+                                )
+                            )
+                    )
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(if (hasIntegratedTopHeader) Modifier else Modifier.statusBarsPadding())
+                            .padding(
+                                top = topOverlayPadding + 8.dp,
+                                start = 6.dp,
+                                end = 6.dp,
+                                bottom = 16.dp
+                            ),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            IosEmojiText(
-                                text = twinState.roomName,
-                                style = MaterialTheme.typography.headlineMedium,
-                                color = colors.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = if (twinState.connectionStatus == TwinConnectionStatus.CONNECTED) {
-                                    strings.twinConnected
-                                } else strings.twinLocalSync,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (twinState.connectionStatus == TwinConnectionStatus.CONNECTED) {
-                                    NoctyPalette.SuccessMint
-                                } else colors.textSecondary
-                            )
-                        }
+                        // Compact Top Bar: Minimize (left) | Copyable Code Pill (center) | QR/Share/Menu (right)
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (onMinimizeRoom != null) {
+                                IconButton(
+                                    onClick = onMinimizeRoom,
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("twin_minimize_button")
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.Black.copy(alpha = 0.36f))
+                                            .border(0.6.dp, Color.White.copy(alpha = 0.18f), CircleShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                                            contentDescription = if (isIndonesian) "Perkecil Room Twin" else "Minimize Twin Room",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                }
+                            } else {
+                                Spacer(modifier = Modifier.size(48.dp))
+                            }
+
+                            Surface(
+                                shape = CircleShape,
+                                color = Color.Black.copy(alpha = 0.36f),
+                                border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.18f)),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        if (roomCode.isNotBlank()) {
+                                            clipboard.setText(AnnotatedString(roomCode))
+                                            codeCopiedFeedback = true
+                                        }
+                                    }
+                                    .testTag("twin_copy_code_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (twinState.connectionStatus == TwinConnectionStatus.CONNECTED) {
+                                                    NoctyPalette.SuccessMint
+                                                } else {
+                                                    NoctyPalette.CyanPrism
+                                                }
+                                            )
+                                    )
+                                    Text(
+                                        text = if (codeCopiedFeedback) {
+                                            if (isIndonesian) "Disalin!" else "Copied!"
+                                        } else {
+                                            roomCode
+                                        },
+                                        style = MaterialTheme.typography.labelLarge.copy(
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = Color.White
+                                    )
+                                    Icon(
+                                        imageVector = if (codeCopiedFeedback) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                        contentDescription = "Copy room code",
+                                        tint = if (codeCopiedFeedback) NoctyPalette.SuccessMint else Color.White.copy(alpha = 0.72f),
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                }
+                            }
+
+                            Box {
+                                IconButton(
+                                    onClick = { showHeaderMenu = true },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("twin_qr_invite_button")
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.Black.copy(alpha = 0.36f))
+                                            .border(0.6.dp, Color.White.copy(alpha = 0.18f), CircleShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.MoreHoriz,
+                                            contentDescription = if (isIndonesian) "Opsi Room" else "Room Options",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                                DropdownMenu(
+                                    expanded = showHeaderMenu,
+                                    onDismissRequest = { showHeaderMenu = false },
+                                    containerColor = Color(0xF5151824)
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text(if (isIndonesian) "QR Undangan" else "QR Invite", color = Color.White) },
+                                        leadingIcon = { Icon(Icons.Rounded.QrCode2, contentDescription = null, tint = NoctyPalette.AuroraViolet) },
+                                        onClick = {
+                                            showHeaderMenu = false
+                                            showQrInviteSheet = true
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(if (isIndonesian) "Bagikan Link Room" else "Share Room Link", color = Color.White) },
+                                        leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null, tint = NoctyPalette.CyanPrism) },
+                                        onClick = {
+                                            showHeaderMenu = false
+                                            shareTwinLink()
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = if (twinState.isHost) strings.twinEndRoom else strings.twinLeaveRoom,
+                                                color = NoctyPalette.ErrorRose,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        },
+                                        leadingIcon = { Icon(Icons.AutoMirrored.Rounded.ExitToApp, contentDescription = null, tint = NoctyPalette.ErrorRose) },
+                                        onClick = {
+                                            showHeaderMenu = false
+                                            onLeaveOrEndRoom()
+                                        },
+                                        modifier = Modifier.testTag("twin_leave_or_end_button")
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        // Centered Circular Artwork / Avatar with Floating Badges around it
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(166.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            // Ambient Halo Glow
+                            Box(
+                                modifier = Modifier
+                                    .size(152.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        Brush.radialGradient(
+                                            listOf(
+                                                Color.White.copy(alpha = 0.22f),
+                                                animTop.copy(alpha = 0.16f),
+                                                Color.Transparent
+                                            )
+                                        )
+                                    )
+                            )
+
+                            // Main Centered Circle (Track cover or Host avatar)
+                            Box(
+                                modifier = Modifier
+                                    .size(116.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF151824))
+                                    .border(2.2.dp, Color.White.copy(alpha = 0.78f), CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (!currentTrack?.coverUrl.isNullOrBlank()) {
+                                    NoctyCoverArt(
+                                        coverUrl = currentTrack?.coverUrl,
+                                        contentDescription = currentTrack?.title ?: twinState.roomName,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else if (!hostParticipant?.avatarUrl.isNullOrBlank()) {
+                                    AsyncImage(
+                                        model = hostParticipant?.avatarUrl,
+                                        contentDescription = hostDisplayName,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Image(
+                                        painter = painterResource(id = hostCritterRes),
+                                        contentDescription = hostDisplayName,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                            }
+
+                            // Floating Badge 1 (Top-Left): LIVE
+                            TwinCoverFloatingBadge(
+                                text = "LIVE",
+                                dotColor = NoctyPalette.SuccessMint,
+                                rotationDeg = -4f,
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .offset(x = (-78).dp, y = 10.dp)
+                            )
+
+                            // Floating Badge 2 (Top-Right): Mood / Vibe
+                            TwinCoverFloatingBadge(
+                                text = twinState.vibeTag.ifBlank { "Vibe Malam" },
+                                dotColor = NoctyPalette.CyanPrism,
+                                rotationDeg = 3.5f,
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .offset(x = 80.dp, y = 18.dp)
+                            )
+
+                            // Floating Badge 3 (Bottom-Right): Interactive AI Snitch Toggle
+                            Surface(
+                                shape = CircleShape,
+                                color = if (snitchModeEnabled) {
+                                    NoctyPalette.AuroraViolet.copy(alpha = 0.34f)
+                                } else {
+                                    Color.Black.copy(alpha = 0.56f)
+                                },
+                                border = BorderStroke(
+                                    0.8.dp,
+                                    if (snitchModeEnabled) NoctyPalette.CyanPrism.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.22f)
+                                ),
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .offset(x = 68.dp, y = (-8).dp)
+                                    .rotate(-2.5f)
+                                    .minimumInteractiveComponentSize()
+                                    .clip(CircleShape)
+                                    .clickable { onToggleSnitchMode(!snitchModeEnabled) }
+                                    .testTag("twin_snitch_mode_switch")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = if (snitchModeEnabled) NoctyPalette.CyanPrism else Color.White.copy(alpha = 0.65f),
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Text(
+                                        text = if (snitchModeEnabled) "AI Snitch ON" else "AI Snitch",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        // Bold Centered Room Title & Stats Line
+                        IosEmojiText(
+                            text = twinState.roomName,
+                            style = MaterialTheme.typography.headlineMedium.copy(
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = (-0.4).sp
+                            ),
+                            color = Color.White,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 320.dp)
+                        )
+
+                        Spacer(modifier = Modifier.height(4.dp))
+
+                        val modeLabel = if (twinState.isPublic) {
+                            if (isIndonesian) "Publik" else "Public"
+                        } else {
+                            if (isIndonesian) "Privat" else "Private"
+                        }
+                        Text(
+                            text = if (isIndonesian) {
+                                "${twinState.participants.size} Pendengar • $modeLabel • $hostDisplayName"
+                            } else {
+                                "${twinState.participants.size} Listeners • $modeLabel • $hostDisplayName"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.74f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center
+                        )
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        // 2 Thin Pills: "Kode Room" & "Bagikan"
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Surface(
                                 shape = CircleShape,
-                                color = colors.pillBackground,
+                                color = Color.White.copy(alpha = 0.10f),
+                                border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.18f)),
                                 modifier = Modifier
+                                    .minimumInteractiveComponentSize()
                                     .clip(CircleShape)
                                     .clickable { showQrInviteSheet = true }
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("twin_qr_invite_button")
                             ) {
-                                Box(
-                                    modifier = Modifier.padding(9.dp),
-                                    contentAlignment = Alignment.Center
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.QrCode2,
-                                        contentDescription = if (isIndonesian) "QR Undangan" else "QR Invite",
+                                        contentDescription = null,
                                         tint = NoctyPalette.AuroraViolet,
-                                        modifier = Modifier.size(18.dp)
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = if (isIndonesian) "Kode Room" else "Room Code",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color.White
                                     )
                                 }
                             }
+
                             Surface(
                                 shape = CircleShape,
-                                color = colors.pillBackground,
+                                color = Color.White.copy(alpha = 0.10f),
+                                border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.18f)),
                                 modifier = Modifier
+                                    .minimumInteractiveComponentSize()
                                     .clip(CircleShape)
-                                    .clickable { twinState.roomCode?.let { clipboard.setText(AnnotatedString(it)) } }
-                                    .testTag("twin_copy_code_button")
+                                    .clickable { shareTwinLink() }
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
-                                    Text(
-                                        twinState.roomCode.orEmpty(),
-                                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
-                                        color = colors.textPrimary
+                                    Icon(
+                                        imageVector = Icons.Rounded.Share,
+                                        contentDescription = null,
+                                        tint = NoctyPalette.CyanPrism,
+                                        modifier = Modifier.size(14.dp)
                                     )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy room code", tint = colors.textSecondary, modifier = Modifier.size(14.dp))
+                                    Text(
+                                        text = if (isIndonesian) "Bagikan" else "Share",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color.White
+                                    )
                                 }
                             }
                         }
-                    }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
-                            items(TwinPresenceStatus.entries) { st ->
-                                Surface(
-                                    shape = CircleShape,
-                                    color = colors.pillBackground,
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .clickable { onUpdatePresence(st) }
-                                ) {
-                                    Text(
-                                        text = if (isIndonesian) st.labelId else st.labelEn,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.textSecondary,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                    )
-                                }
-                            }
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        OutlinedButton(
-                            onClick = onLeaveOrEndRoom,
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        // Glass Capsule containing Listener Avatar Stack (+N)
+                        Surface(
                             shape = CircleShape,
-                            border = BorderStroke(1.dp, NoctyPalette.ErrorRose.copy(alpha = 0.6f))
+                            color = Color.Black.copy(alpha = 0.42f),
+                            border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.16f))
                         ) {
-                            Text(if (twinState.isHost) strings.twinEndRoom else strings.twinLeaveRoom, color = NoctyPalette.ErrorRose)
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                val stackWidth = (28 + (listenerPreviews.size - 1).coerceAtLeast(0) * 16).dp
+                                Box(
+                                    modifier = Modifier
+                                        .width(stackWidth)
+                                        .height(28.dp),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    listenerPreviews.forEachIndexed { idx, p ->
+                                        val (pCritterRes, _) = remember(p.critterId) {
+                                            CritterCatalog.resolvePoseDrawable(
+                                                critterId = p.critterId,
+                                                isPlaying = isPlaying,
+                                                isBuffering = false,
+                                                isNight = true
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .offset(x = (idx * 16).dp)
+                                                .size(28.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0xFF1A1D2B))
+                                                .border(1.4.dp, Color.Black, CircleShape),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (!p.avatarUrl.isNullOrBlank()) {
+                                                AsyncImage(
+                                                    model = p.avatarUrl,
+                                                    contentDescription = p.name,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            } else {
+                                                Image(
+                                                    painter = painterResource(id = pCritterRes),
+                                                    contentDescription = p.name,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                Text(
+                                    text = if (extraListeners > 0) {
+                                        "+$extraListeners ${if (isIndonesian) "lainnya" else "more"}"
+                                    } else if (isIndonesian) {
+                                        "${twinState.participants.size} di room"
+                                    } else {
+                                        "${twinState.participants.size} in room"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White.copy(alpha = 0.85f)
+                                )
+                            }
                         }
-                    }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = if (isIndonesian) "Mode Nocty Snitch (AI Cepu)" else "Nocty Snitch Mode (AI Callouts)",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.textSecondary
-                        )
-                        NoctyGlassSwitch(
-                            checked = snitchModeEnabled,
-                            onCheckedChange = onToggleSnitchMode,
-                            modifier = Modifier.testTag("twin_snitch_mode_switch")
-                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        // 2 Wide Parallel Glass Buttons: "Suara / Audio" & "Sinkronkan"
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = 460.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = if (showVoicePanel || voiceJoinedCount > 0) {
+                                    NoctyPalette.SuccessMint.copy(alpha = 0.18f)
+                                } else {
+                                    Color.White.copy(alpha = 0.12f)
+                                },
+                                border = BorderStroke(
+                                    0.7.dp,
+                                    if (showVoicePanel || voiceJoinedCount > 0) {
+                                        NoctyPalette.SuccessMint.copy(alpha = 0.55f)
+                                    } else {
+                                        Color.White.copy(alpha = 0.22f)
+                                    }
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .clip(CircleShape)
+                                    .clickable { showVoicePanel = !showVoicePanel }
+                                    .testTag("twin_hero_voice_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxSize(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(
+                                        imageVector = if (voiceJoinedCount > 0) Icons.Rounded.Mic else Icons.Rounded.Headphones,
+                                        contentDescription = null,
+                                        tint = if (voiceJoinedCount > 0) NoctyPalette.SuccessMint else Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(7.dp))
+                                    Text(
+                                        text = if (voiceJoinedCount > 0) {
+                                            if (isIndonesian) "Suara ($voiceJoinedCount)" else "Audio ($voiceJoinedCount)"
+                                        } else {
+                                            if (isIndonesian) "Suara / Audio" else "Voice / Audio"
+                                        },
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                shape = CircleShape,
+                                color = Color.White,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .clip(CircleShape)
+                                    .clickable(onClick = onSyncNow)
+                                    .testTag("twin_hero_sync_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxSize(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Sync,
+                                        contentDescription = null,
+                                        tint = Color(0xFF0A0C12),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(7.dp))
+                                    Text(
+                                        text = if (isIndonesian) "Sinkronkan" else "Sync Now",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color(0xFF0A0C12),
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
-        }
+
+            // Expandable Voice & Room Controls Panel (triggered cleanly from Hero "Suara / Audio" button or when active)
+            if (showVoicePanel) {
+                item(key = "twin_voice_and_controls_panel") {
+                    LiquidGlassSurface(accentBorderColor = NoctyPalette.AuroraViolet, modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            TwinVoiceChatPill(
+                                participants = twinState.participants,
+                                myName = myDisplayName,
+                                onToggleJoinVoice = onToggleVoiceJoin,
+                                onToggleMute = onToggleVoiceMute,
+                                onSetSpeaking = onSetVoiceSpeaking,
+                                compactTrailingContent = {
+                                    OutlinedButton(
+                                        onClick = onLeaveOrEndRoom,
+                                        shape = CircleShape,
+                                        border = BorderStroke(1.dp, NoctyPalette.ErrorRose.copy(alpha = 0.6f)),
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                        modifier = Modifier.minimumInteractiveComponentSize()
+                                    ) {
+                                        Text(
+                                            text = if (twinState.isHost) strings.twinEndRoom else strings.twinLeaveRoom,
+                                            color = NoctyPalette.ErrorRose,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                items(TwinPresenceStatus.entries) { st ->
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = colors.pillBackground,
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .clip(CircleShape)
+                                            .clickable { onUpdatePresence(st) }
+                                    ) {
+                                        Text(
+                                            text = if (isIndonesian) st.labelId else st.labelEn,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.textSecondary,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
         // Participant Lounge Header with Circular Glass Avatars & Floating Glossy Reactions
         item {
@@ -1523,24 +2151,11 @@ private fun TwinActiveRoomContent(
             }
         }
     }
-
-        // Floating Expandable Voice Chat Pill pinned cleanly at top of active Twin Room
-        TwinVoiceChatPill(
-            participants = twinState.participants,
-            myName = myDisplayName,
-            onToggleJoinVoice = onToggleVoiceJoin,
-            onToggleMute = onToggleVoiceMute,
-            onSetSpeaking = onSetVoiceSpeaking,
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .then(if (hasIntegratedTopHeader) Modifier else Modifier.statusBarsPadding())
-                .padding(horizontal = 16.dp, vertical = topOverlayPadding + 8.dp)
-        )
     }
 
     val roomCodeForQr = twinState.roomCode
     if (showQrInviteSheet && !roomCodeForQr.isNullOrBlank()) {
-        val deepLinkUrl = "nocty://twin/$roomCodeForQr"
+        val deepLinkUrl = "https://nocty-official.galleryarkan.my.id/twin?code=$roomCodeForQr"
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = { showQrInviteSheet = false },
@@ -1586,6 +2201,8 @@ private fun TwinActiveRoomContent(
                         text = "$roomCodeForQr  •  $deepLinkUrl",
                         style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
                         color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
                     )
                 }
@@ -1608,11 +2225,9 @@ private fun TwinActiveRoomContent(
                     Button(
                         onClick = {
                             runCatching {
-                                val inviteMsg = if (isIndonesian) {
-                                    "Gabung ruang Nocty Twin '${twinState.roomName}' ($roomCodeForQr): $deepLinkUrl"
-                                } else {
-                                    "Join my Nocty Twin room '${twinState.roomName}' ($roomCodeForQr): $deepLinkUrl"
-                                }
+                                val inviteMsg = "Gabung dengerin bareng di NOCTY Twin! \uD83C\uDFA7\n" +
+                                    "Kode: $roomCodeForQr\n" +
+                                    deepLinkUrl
                                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
                                     type = "text/plain"
                                     putExtra(Intent.EXTRA_TEXT, inviteMsg)
@@ -1847,15 +2462,37 @@ private fun TwinSwipeableCardDeck(
                                 }
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(onClick = onSyncNow, shape = CircleShape, modifier = Modifier.weight(1f)) {
-                                    Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(strings.twinSyncNow, maxLines = 1)
+                                OutlinedButton(
+                                    onClick = onSyncNow,
+                                    shape = CircleShape,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                    modifier = Modifier.weight(0.92f)
+                                ) {
+                                    Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = strings.twinSyncNow,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
-                                Button(onClick = onQueueCurrent, shape = CircleShape, modifier = Modifier.weight(1f)) {
-                                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(strings.twinAddCurrentTrack, maxLines = 1)
+                                Button(
+                                    onClick = onQueueCurrent,
+                                    shape = CircleShape,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                    modifier = Modifier.weight(1.08f)
+                                ) {
+                                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = strings.twinAddCurrentTrack,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
                         }
@@ -1981,4 +2618,40 @@ private fun FloatingPulseBubble(
         }
     }
 }
+
+@Composable
+private fun TwinCoverFloatingBadge(
+    text: String,
+    dotColor: Color,
+    rotationDeg: Float,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = CircleShape,
+        color = Color.Black.copy(alpha = 0.50f),
+        border = BorderStroke(0.7.dp, Color.White.copy(alpha = 0.22f)),
+        modifier = modifier.rotate(rotationDeg)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(dotColor)
+            )
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+                maxLines = 1
+            )
+        }
+    }
+}
+
 

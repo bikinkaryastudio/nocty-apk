@@ -20,7 +20,7 @@ data class SocialUserProfile(
     val avatarUrl: String? = null,
     val critterId: String = "kapibara",
     val tierNumber: Int = 4,
-    val streakDays: Int = 5,
+    val streakDays: Int = 0,
     val isPublicAccount: Boolean = true,
     val isFollowing: Boolean = false,
     val followsMe: Boolean = false,

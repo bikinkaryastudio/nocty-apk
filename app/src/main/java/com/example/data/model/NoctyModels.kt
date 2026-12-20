@@ -5,6 +5,7 @@ import com.example.i18n.NoctyLanguage
 import com.example.ui.theme.NoctyThemeMode
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
 
 enum class NoctyTab {
     HOME,
@@ -18,6 +19,7 @@ enum class LibraryFilter {
     ALL,
     PLAYLISTS,
     LIKED,
+    OFFLINE,
     LOCAL_AUDIO
 }
 
@@ -55,6 +57,63 @@ enum class AudioQuality(val code: String, val labelId: String, val labelEn: Stri
     companion object {
         fun fromCode(code: String?): AudioQuality =
             entries.firstOrNull { it.code == code } ?: HIGH
+    }
+}
+
+enum class OfflineDownloadQuality(
+    val code: String,
+    val labelId: String,
+    val labelEn: String,
+    val estimateId: String,
+    val estimateEn: String,
+    val targetKbps: Int
+) {
+    SUPER_SAVER(
+        code = "super_saver",
+        labelId = "Super Hemat (Opus ~48–64 kbps)",
+        labelEn = "Super Saver (Opus ~48–64 kbps)",
+        estimateId = "~1,5 MB/lagu",
+        estimateEn = "~1.5 MB/track",
+        targetKbps = 56
+    ),
+    STANDARD(
+        code = "standard",
+        labelId = "Standar (~96–128 kbps)",
+        labelEn = "Standard (~96–128 kbps)",
+        estimateId = "~3 MB/lagu",
+        estimateEn = "~3 MB/track",
+        targetKbps = 112
+    ),
+    HIGH(
+        code = "high",
+        labelId = "Tinggi (Kualitas Terbaik)",
+        labelEn = "High (Best Quality)",
+        estimateId = "~6–9 MB/lagu",
+        estimateEn = "~6–9 MB/track",
+        targetKbps = 256
+    );
+
+    companion object {
+        fun fromCode(code: String?): OfflineDownloadQuality =
+            entries.firstOrNull { it.code == code } ?: SUPER_SAVER
+    }
+}
+
+enum class OfflineStorageQuota(
+    val code: String,
+    val limitBytes: Long,
+    val labelId: String,
+    val labelEn: String
+) {
+    MB_250("250_mb", 250L * 1024L * 1024L, "250 MB", "250 MB"),
+    MB_500("500_mb", 500L * 1024L * 1024L, "500 MB", "500 MB"),
+    GB_1("1_gb", 1024L * 1024L * 1024L, "1 GB", "1 GB"),
+    GB_2("2_gb", 2048L * 1024L * 1024L, "2 GB", "2 GB"),
+    UNLIMITED("unlimited", -1L, "Tanpa Batas", "Unlimited");
+
+    companion object {
+        fun fromCode(code: String?): OfflineStorageQuota =
+            entries.firstOrNull { it.code == code } ?: MB_500
     }
 }
 
@@ -143,7 +202,12 @@ data class UserPlaylist(
     val sourcePlatform: String? = null,
     val sourceUrl: String? = null,
     val keepSynced: Boolean = false,
-    val lastSyncedAtMs: Long? = null
+    val lastSyncedAtMs: Long? = null,
+    val description: String = "",
+    val isPublic: Boolean = false,
+    val updatedAtMs: Long = createdAtMs,
+    val pendingSync: Boolean = false,
+    val ownerUserId: String? = null
 )
 
 enum class SpaceCardType {
@@ -192,11 +256,11 @@ data class UserProfile(
     val externalLink: String = "",
     val avatarUrl: String? = null,
     val localAvatarUri: String? = null,
-    val followersCount: Int = 342,
-    val followingCount: Int = 6,
-    val listeningMinutes: Int = 342,
-    val twinFriendsCount: Int = 6,
-    val dailyStreak: Int = 7,
+    val followersCount: Int = 0,
+    val followingCount: Int = 0,
+    val listeningMinutes: Int = 0,
+    val twinFriendsCount: Int = 0,
+    val dailyStreak: Int = 0,
     val moodTags: List<String> = listOf("Tengah Malam", "Mellow", "Hi-Fi", "Fokus"),
     val avatarStickers: List<String> = listOf("🙂", "😢", "😅"),
     val isGuest: Boolean = true
@@ -569,7 +633,10 @@ data class NoctySettingsState(
     val streakReminderEnabled: Boolean = true,
     val hasPromptedPostNotifications: Boolean = false,
     val aiRadioDjEnabled: Boolean = true,
-    val aiRadioDjVoiceStyle: RadioDjVoiceStyle = RadioDjVoiceStyle.ROAST_CASUAL
+    val aiRadioDjVoiceStyle: RadioDjVoiceStyle = RadioDjVoiceStyle.COWOK,
+    val offlineDownloadQuality: OfflineDownloadQuality = OfflineDownloadQuality.SUPER_SAVER,
+    val offlineStorageQuota: OfflineStorageQuota = OfflineStorageQuota.MB_500,
+    val smartAutoEvictEnabled: Boolean = true
 ) {
     val activePerformanceEffectsCount: Int
         get() = listOf(
@@ -835,6 +902,7 @@ data class SupabaseProfileDto(
     val id: String,
     val username: String? = null,
     @SerialName("display_name") val displayName: String? = null,
+    @SerialName("friend_code") val friendCode: String? = null,
     val bio: String? = null,
     @SerialName("avatar_url") val avatarUrl: String? = null,
     @SerialName("listening_minutes") val listeningMinutes: Int? = null,
@@ -860,6 +928,33 @@ data class SupabasePlaybackHistoryDto(
     @SerialName("cover_url") val coverUrl: String? = null,
     @SerialName("duration_listened_ms") val durationListenedMs: Long = 0L,
     @SerialName("played_at_ms") val playedAtMs: Long
+)
+
+@Serializable
+data class SupabasePlaylistDto(
+    val id: String,
+    @SerialName("user_id") val userId: String,
+    val name: String,
+    val description: String? = "",
+    @SerialName("cover_url") val coverUrl: String? = null,
+    @SerialName("is_public") val isPublic: Boolean = false,
+    @SerialName("created_at") val createdAt: JsonElement? = null,
+    @SerialName("updated_at") val updatedAt: JsonElement? = null
+)
+
+@Serializable
+data class SupabasePlaylistTrackDto(
+    val id: String,
+    @SerialName("playlist_id") val playlistId: String,
+    @SerialName("track_id") val trackId: String,
+    val title: String,
+    val artist: String,
+    val album: String? = "",
+    @SerialName("artwork_url") val artworkUrl: String? = null,
+    @SerialName("duration_ms") val durationMs: Long = 0L,
+    val source: String? = "nocty",
+    val position: Int = 0,
+    @SerialName("added_at") val addedAt: JsonElement? = null
 )
 
 enum class ManualMoodOverride(
@@ -913,6 +1008,7 @@ data class SmartMoodContextState(
 
 enum class RadioDjVoiceStyle(
     val code: String,
+    val supabaseFolder: String,
     val labelId: String,
     val labelEn: String,
     val descId: String,
@@ -920,28 +1016,32 @@ enum class RadioDjVoiceStyle(
     val edgeVoiceName: String,
     val elevenLabsVoiceId: String
 ) {
-    ROAST_CASUAL(
-        code = "roast_casual",
-        labelId = "Santai & Roast",
-        labelEn = "Casual & Roast",
-        descId = "Penyiar ekspresif, santai, dan suka bercanda ringan",
-        descEn = "Expressive, laid-back host with playful roasts",
+    COWOK(
+        code = "cowok",
+        supabaseFolder = "cowok",
+        labelId = "Cowok",
+        labelEn = "Cowok",
+        descId = "Suara penyiar pria",
+        descEn = "Male radio host voice",
         edgeVoiceName = "id-ID-ArdiNeural",
         elevenLabsVoiceId = "pNInz6obpgDQGcFmaJgB"
     ),
-    LATE_NIGHT_CALM(
-        code = "late_night_calm",
-        labelId = "Tenang Malam",
-        labelEn = "Late Night Calm",
-        descId = "Suara hangat & menenangkan untuk sesi larut malam",
-        descEn = "Warm, soothing host voice for late-night sessions",
+    CEWEK(
+        code = "cewek",
+        supabaseFolder = "cewek",
+        labelId = "Cewek",
+        labelEn = "Cewek",
+        descId = "Suara penyiar wanita",
+        descEn = "Female radio host voice",
         edgeVoiceName = "id-ID-GadisNeural",
         elevenLabsVoiceId = "pNInz6obpgDQGcFmaJgB"
     );
 
     companion object {
-        fun fromCode(code: String?): RadioDjVoiceStyle =
-            entries.firstOrNull { it.code == code } ?: ROAST_CASUAL
+        fun fromCode(code: String?): RadioDjVoiceStyle = when (code?.lowercase()) {
+            "cewek", "late_night_calm" -> CEWEK
+            else -> COWOK
+        }
     }
 }
 
@@ -952,7 +1052,7 @@ data class RadioDjBroadcastState(
     val subtitleText: String = "",
     val category: String = "",
     val sourceLabel: String = "",
-    val voiceStyle: RadioDjVoiceStyle = RadioDjVoiceStyle.ROAST_CASUAL,
+    val voiceStyle: RadioDjVoiceStyle = RadioDjVoiceStyle.COWOK,
     val workerCallsUsedToday: Int = 0,
     val workerCallsLimitPerDay: Int = 3,
     val errorMessage: String? = null

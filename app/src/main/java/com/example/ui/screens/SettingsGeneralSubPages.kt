@@ -43,8 +43,6 @@ import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Public
-import androidx.compose.material.icons.outlined.Radio
-import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Vibration
 import androidx.compose.material.icons.outlined.Videocam
@@ -72,7 +70,6 @@ import com.example.data.model.AudioQuality
 import com.example.data.model.ConnectedMusicService
 import com.example.data.model.NoctySettingsState
 import com.example.data.model.ProfileBackgroundMode
-import com.example.data.model.RadioDjVoiceStyle
 import com.example.data.model.ServiceConnectionState
 import com.example.data.model.TransitionMode
 import com.example.data.model.UserProfile
@@ -85,6 +82,7 @@ import com.example.ui.components.IosInsetGroupedToggleRow
 import com.example.ui.components.IosSectionHeader
 import com.example.ui.components.NoctyGlassChip
 import com.example.ui.components.NoctyGlassSlider
+import com.example.ui.components.NoctyRadioSettingsCard
 import com.example.ui.theme.NoctyPalette
 import com.example.ui.theme.NoctyTheme
 import com.example.ui.theme.NoctyThemeMode
@@ -258,7 +256,9 @@ internal fun TransitionModeSubPage(
     settings: NoctySettingsState,
     onOpenDsp: () -> Unit,
     onOpenStudio: () -> Unit,
-    onUpdateSettings: ((NoctySettingsState) -> NoctySettingsState) -> Unit
+    onUpdateSettings: ((NoctySettingsState) -> NoctySettingsState) -> Unit,
+    isTestingRadioVoice: Boolean = false,
+    onTestRadioDjVoice: (() -> Unit)? = null
 ) {
     val strings = LocalNoctyStrings.current
     val colors = NoctyTheme.colors
@@ -417,69 +417,20 @@ internal fun TransitionModeSubPage(
         }
 
         item {
-            IosSectionHeader(if (isIndo) "NOCTY AI Radio DJ (Penyiar Pribadi)" else "NOCTY AI Radio DJ (Personal Host)")
-            IosInsetGroupedContainer {
-                IosInsetGroupedToggleRow(
-                    icon = Icons.Outlined.Radio,
-                    title = if (isIndo) "Aktifkan AI Radio DJ Otomatis" else "Enable Automatic AI Radio DJ",
-                    checked = settings.aiRadioDjEnabled,
-                    onCheckedChange = { checked ->
-                        onUpdateSettings { it.copy(aiRadioDjEnabled = checked) }
-                    },
-                    showDivider = true,
-                    testTag = "settings_ai_radio_dj_toggle"
-                )
-                RadioDjVoiceStyle.entries.forEachIndexed { idx, style ->
-                    val selected = settings.aiRadioDjVoiceStyle == style
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                onUpdateSettings { it.copy(aiRadioDjVoiceStyle = style) }
-                            }
-                            .testTag("settings_radio_dj_voice_${style.code}")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (selected) Icons.Outlined.Check else Icons.Outlined.RecordVoiceOver,
-                                contentDescription = null,
-                                tint = if (selected) Color(0xFF34C759) else colors.textSecondary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = if (isIndo) style.labelId else style.labelEn,
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontSize = 15.sp,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-                                    ),
-                                    color = colors.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = if (isIndo) style.descId else style.descEn,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.textSecondary
-                                )
-                            }
-                        }
-                        if (idx != RadioDjVoiceStyle.entries.lastIndex) {
-                            HorizontalDivider(
-                                thickness = 0.5.dp,
-                                color = colors.glassBorderMid.copy(alpha = 0.50f),
-                                modifier = Modifier.padding(start = 52.dp)
-                            )
-                        }
-                    }
-                }
-            }
+            IosSectionHeader("NOCTY Radio")
+            NoctyRadioSettingsCard(
+                enabled = settings.aiRadioDjEnabled,
+                voiceStyle = settings.aiRadioDjVoiceStyle,
+                isIndonesian = isIndo,
+                onToggleEnabled = { checked ->
+                    onUpdateSettings { it.copy(aiRadioDjEnabled = checked) }
+                },
+                onSelectVoiceStyle = { style ->
+                    onUpdateSettings { it.copy(aiRadioDjVoiceStyle = style) }
+                },
+                onTestVoice = onTestRadioDjVoice,
+                isTestingVoice = isTestingRadioVoice
+            )
         }
 
         item {

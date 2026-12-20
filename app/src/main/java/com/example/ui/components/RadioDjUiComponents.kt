@@ -4,24 +4,35 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,11 +40,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Radio
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Podcasts
 import androidx.compose.material.icons.rounded.Radio
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -41,6 +55,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,6 +67,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.RadioDjBroadcastState
+import com.example.data.model.RadioDjVoiceStyle
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.NoctyPalette
 import com.example.ui.theme.NoctyTheme
@@ -60,7 +76,315 @@ import kotlin.math.abs
 import kotlin.math.sin
 
 /**
- * Floating Liquid Glass mini capsule shown above player controls while NOCTY AI Radio DJ
+ * Clean iOS Inset Grouped dark liquid-glass settings card for NOCTY Radio:
+ * - Row 1: Icon + "NOCTY Radio" + 1-line auto-mood subtitle + iOS Switch
+ * - Row 2 (AnimatedVisibility when ON): "Suara Penyiar" + compact spring capsule Segmented Control ("Cowok | Cewek")
+ */
+@Composable
+fun NoctyRadioSettingsCard(
+    enabled: Boolean,
+    voiceStyle: RadioDjVoiceStyle,
+    isIndonesian: Boolean,
+    onToggleEnabled: (Boolean) -> Unit,
+    onSelectVoiceStyle: (RadioDjVoiceStyle) -> Unit,
+    onTestVoice: (() -> Unit)? = null,
+    isTestingVoice: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val colors = NoctyTheme.colors
+    val cardShape = RoundedCornerShape(20.dp)
+    val cardBg = if (colors.isDark) Color.White.copy(alpha = 0.06f) else colors.glassSurface
+    val cardBorder = if (colors.isDark) Color.White.copy(alpha = 0.12f) else colors.glassBorderMid
+
+    Surface(
+        shape = cardShape,
+        color = cardBg,
+        border = BorderStroke(0.5.dp, cardBorder),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("settings_nocty_radio_card")
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // Row 1: NOCTY Radio + Auto-mood subtitle + iOS Switch
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 58.dp)
+                    .clickable { onToggleEnabled(!enabled) }
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .testTag("settings_ai_radio_dj_toggle"),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (enabled) Color(0xFF34C759).copy(alpha = 0.16f)
+                            else Color.White.copy(alpha = 0.07f)
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Radio,
+                        contentDescription = null,
+                        tint = if (enabled) Color(0xFF34C759) else colors.textSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "NOCTY Radio",
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (isIndonesian) {
+                            "Penyiar otomatis menyesuaikan mood lagu"
+                        } else {
+                            "Host auto-adapts to your current track mood"
+                        },
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                NoctyGlassSwitch(
+                    checked = enabled,
+                    onCheckedChange = onToggleEnabled
+                )
+            }
+
+            // Row 2: Suara Penyiar + Spring Capsule Segmented Control (Cowok | Cewek)
+            AnimatedVisibility(
+                visible = enabled,
+                enter = fadeIn(tween(220)) + expandVertically(tween(240)),
+                exit = fadeOut(tween(180)) + shrinkVertically(tween(200))
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = if (colors.isDark) Color.White.copy(alpha = 0.10f) else colors.glassBorderMid.copy(alpha = 0.5f),
+                        modifier = Modifier.padding(start = 60.dp, end = 16.dp)
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = if (isIndonesian) "Suara Penyiar" else "Host Voice",
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 12.dp)
+                        )
+
+                        RadioVoiceSegmentedCapsule(
+                            selected = voiceStyle,
+                            onSelect = onSelectVoiceStyle
+                        )
+                    }
+
+                    if (onTestVoice != null) {
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = if (colors.isDark) Color.White.copy(alpha = 0.10f) else colors.glassBorderMid.copy(alpha = 0.5f),
+                            modifier = Modifier.padding(start = 60.dp, end = 16.dp)
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .padding(horizontal = 16.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = if (isIndonesian) {
+                                    "Uji kejernihan & volume penyiar"
+                                } else {
+                                    "Preview host voice & loudness"
+                                },
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                                color = colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 10.dp)
+                            )
+
+                            Surface(
+                                shape = CircleShape,
+                                color = if (colors.isDark) {
+                                    Color.White.copy(alpha = 0.10f)
+                                } else {
+                                    Color.Black.copy(alpha = 0.06f)
+                                },
+                                border = BorderStroke(
+                                    0.5.dp,
+                                    if (colors.isDark) Color.White.copy(alpha = 0.18f) else colors.glassBorderMid
+                                ),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(CircleShape)
+                                    .clickable(onClick = onTestVoice)
+                                    .testTag("settings_radio_dj_test_voice_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    if (isTestingVoice) {
+                                        CircularProgressIndicator(
+                                            strokeWidth = 1.8.dp,
+                                            color = NoctyPalette.CyanPrism,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Rounded.VolumeUp,
+                                            contentDescription = if (isIndonesian) "Tes Suara" else "Test Voice",
+                                            tint = NoctyPalette.CyanPrism,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = if (isTestingVoice) {
+                                            if (isIndonesian) "Hentikan" else "Stop"
+                                        } else {
+                                            if (isIndonesian) "Tes Suara" else "Test Voice"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 12.5.sp
+                                        ),
+                                        color = colors.textPrimary,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RadioVoiceSegmentedCapsule(
+    selected: RadioDjVoiceStyle,
+    onSelect: (RadioDjVoiceStyle) -> Unit
+) {
+    val colors = NoctyTheme.colors
+    val options = RadioDjVoiceStyle.entries
+    val selectedIndex = options.indexOf(selected).coerceAtLeast(0)
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .width(152.dp)
+            .height(34.dp)
+            .clip(CircleShape)
+            .background(
+                if (colors.isDark) Color.White.copy(alpha = 0.07f)
+                else Color.Black.copy(alpha = 0.06f)
+            )
+            .border(
+                width = 0.5.dp,
+                color = if (colors.isDark) Color.White.copy(alpha = 0.14f) else colors.glassBorderMid,
+                shape = CircleShape
+            )
+            .padding(2.dp)
+    ) {
+        val segmentWidth = maxWidth / options.size.coerceAtLeast(1)
+        val indicatorOffset by animateDpAsState(
+            targetValue = segmentWidth * selectedIndex,
+            animationSpec = spring(
+                dampingRatio = 0.78f,
+                stiffness = Spring.StiffnessMedium
+            ),
+            label = "radioVoiceSegmentOffset"
+        )
+
+        // Sliding liquid-glass indicator
+        Box(
+            modifier = Modifier
+                .offset(x = indicatorOffset)
+                .width(segmentWidth)
+                .fillMaxHeight()
+                .clip(CircleShape)
+                .background(
+                    if (colors.isDark) Color.White.copy(alpha = 0.18f)
+                    else Color.White.copy(alpha = 0.92f)
+                )
+                .border(
+                    width = 0.5.dp,
+                    color = if (colors.isDark) Color.White.copy(alpha = 0.25f) else Color.Black.copy(alpha = 0.08f),
+                    shape = CircleShape
+                )
+        )
+
+        Row(modifier = Modifier.fillMaxSize()) {
+            options.forEach { option ->
+                val isSelected = option == selected
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .minimumInteractiveComponentSize()
+                        .clip(CircleShape)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            onSelect(option)
+                        }
+                        .testTag("settings_radio_dj_voice_${option.code}"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = option.labelId,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 12.5.sp,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                        ),
+                        color = if (isSelected) colors.textPrimary else colors.textSecondary,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Floating Liquid Glass mini capsule shown above player controls while NOCTY Radio
  * is preparing or speaking, displaying a live audio waveform and clean subtitle text.
  */
 @Composable
@@ -124,7 +448,7 @@ fun RadioDjLiveSubtitleCapsule(
                             text = if (state.isMiniPodcast) {
                                 if (isIndonesian) "🎙️ Mini Podcast Pribadi" else "🎙️ Personal Mini Podcast"
                             } else {
-                                if (isIndonesian) "📻 Penyiar AI Radio DJ" else "📻 AI Radio DJ Live"
+                                "📻 NOCTY Radio"
                             },
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontWeight = FontWeight.Bold,
@@ -161,6 +485,7 @@ fun RadioDjLiveSubtitleCapsule(
 
                         Box(
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
                                 .size(28.dp)
                                 .clip(CircleShape)
                                 .background(Color.White.copy(alpha = 0.10f))
@@ -255,8 +580,8 @@ private fun DjMiniWaveformBars(
 
 /**
  * Glass pill controls for Now Playing:
- * - AI Radio DJ (ON / OFF) toggle
- * - 🎙️ Mini Podcast trigger button (20-40s personal recap)
+ * - NOCTY Radio (ON / OFF) toggle
+ * - Mini Podcast trigger button (20-40s personal recap)
  */
 @Composable
 fun RadioDjControlsCapsuleRow(
@@ -277,11 +602,23 @@ fun RadioDjControlsCapsuleRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        val isLiveBroadcast = aiRadioDjEnabled && (broadcastState.isSpeaking || broadcastState.isLoading)
+        val dotColor = when {
+            isLiveBroadcast -> Color(0xFF34C759)
+            aiRadioDjEnabled -> colors.textSecondary.copy(alpha = 0.50f)
+            else -> colors.textSecondary.copy(alpha = 0.35f)
+        }
+        val statusLabel = when {
+            isLiveBroadcast -> "NOCTY Radio • Live"
+            aiRadioDjEnabled -> "NOCTY Radio • Standby"
+            else -> "NOCTY Radio • OFF"
+        }
+
         LiquidGlassSurface(
             shape = CircleShape,
-            elevated = aiRadioDjEnabled,
+            elevated = isLiveBroadcast,
             hazeState = hazeState,
-            accentBorderColor = if (aiRadioDjEnabled) Color(0xFF34C759).copy(alpha = 0.60f) else null,
+            accentBorderColor = if (isLiveBroadcast) Color(0xFF34C759).copy(alpha = 0.65f) else null,
             modifier = Modifier
                 .minimumInteractiveComponentSize()
                 .clickable(onClick = onToggleAiRadioDj)
@@ -296,23 +633,21 @@ fun RadioDjControlsCapsuleRow(
                     modifier = Modifier
                         .size(7.dp)
                         .clip(CircleShape)
-                        .background(
-                            if (aiRadioDjEnabled) Color(0xFF34C759) else colors.textSecondary.copy(alpha = 0.45f)
-                        )
+                        .background(dotColor)
                 )
                 Icon(
                     imageVector = Icons.Rounded.Radio,
-                    contentDescription = "AI Radio DJ",
-                    tint = if (aiRadioDjEnabled) colors.textPrimary else colors.textSecondary,
+                    contentDescription = "NOCTY Radio",
+                    tint = if (isLiveBroadcast) Color(0xFF34C759) else colors.textSecondary,
                     modifier = Modifier.size(15.dp)
                 )
                 Text(
-                    text = if (aiRadioDjEnabled) "AI Radio DJ • ON" else "AI Radio DJ • OFF",
+                    text = statusLabel,
                     style = MaterialTheme.typography.labelMedium.copy(
-                        fontWeight = if (aiRadioDjEnabled) FontWeight.SemiBold else FontWeight.Medium,
+                        fontWeight = if (isLiveBroadcast) FontWeight.SemiBold else FontWeight.Medium,
                         fontSize = 12.sp
                     ),
-                    color = if (aiRadioDjEnabled) colors.textPrimary else colors.textSecondary,
+                    color = if (isLiveBroadcast) colors.textPrimary else colors.textSecondary,
                     maxLines = 1,
                     softWrap = false
                 )
@@ -343,17 +678,13 @@ fun RadioDjControlsCapsuleRow(
                 } else {
                     Icon(
                         imageVector = if (podcastActive) Icons.Rounded.Podcasts else Icons.Rounded.Mic,
-                        contentDescription = if (isIndonesian) "Mini Podcast" else "Mini Podcast",
+                        contentDescription = "Mini Podcast",
                         tint = if (podcastActive) NoctyPalette.AuroraViolet else colors.textPrimary,
                         modifier = Modifier.size(15.dp)
                     )
                 }
                 IosEmojiText(
-                    text = if (podcastActive) {
-                        if (isIndonesian) "🎙️ Stop Podcast" else "🎙️ Stop Podcast"
-                    } else {
-                        "🎙️ Mini Podcast"
-                    },
+                    text = if (podcastActive) "🎙️ Stop Podcast" else "🎙️ Mini Podcast",
                     style = MaterialTheme.typography.labelMedium.copy(
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 12.sp
