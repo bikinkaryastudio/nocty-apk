@@ -113,6 +113,13 @@ import com.example.ui.components.formatDurationMs
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.NoctyPalette
 import com.example.ui.theme.NoctyTheme
+import com.kyant.backdrop.backdrops.LayerBackdrop
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import com.kyant.backdrop.drawBackdrop
+import com.kyant.backdrop.effects.blur
+import com.kyant.backdrop.effects.lens
+import com.kyant.backdrop.effects.vibrancy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -575,6 +582,7 @@ private fun SystemDynamicIslandOverlayContent(
     val config by NoctyOverlayStateBridge.islandConfig.collectAsStateWithLifecycle()
     val incoming by NoctyOverlayStateBridge.incomingNotification.collectAsStateWithLifecycle()
     val appInForeground by NoctyOverlayStateBridge.appInForeground.collectAsStateWithLifecycle()
+    val islandBackdrop = rememberLayerBackdrop()
     val haptics = LocalHapticFeedback.current
 
     var expanded by remember { mutableStateOf(false) }
@@ -686,6 +694,7 @@ private fun SystemDynamicIslandOverlayContent(
         contentAlignment = Alignment.TopCenter,
         modifier = Modifier
             .wrapContentSize(Alignment.TopCenter)
+            .layerBackdrop(islandBackdrop)
             .testTag("system_dynamic_island_overlay")
     ) {
         AnimatedContent(
@@ -708,6 +717,7 @@ private fun SystemDynamicIslandOverlayContent(
                     val notif = activeNotif ?: return@AnimatedContent
                     IslandGlassCardSurface(
                         shape = expandedShape,
+                        backdrop = islandBackdrop,
                         rimBorderBrush = rimBorderBrush,
                         coverUrl = mediaState.coverUrl,
                         isGlass = isGlass,
@@ -781,6 +791,7 @@ private fun SystemDynamicIslandOverlayContent(
 
                     IslandGlassCardSurface(
                         shape = expandedShape,
+                        backdrop = islandBackdrop,
                         rimBorderBrush = rimBorderBrush,
                         coverUrl = mediaState.coverUrl,
                         isGlass = isGlass,
@@ -958,6 +969,7 @@ private fun SystemDynamicIslandOverlayContent(
 
                     IslandGlassCardSurface(
                         shape = compactShape,
+                        backdrop = islandBackdrop,
                         rimBorderBrush = rimBorderBrush,
                         coverUrl = mediaState.coverUrl,
                         isGlass = isGlass,
@@ -1026,6 +1038,7 @@ private fun SystemDynamicIslandOverlayContent(
 @Composable
 private fun IslandGlassCardSurface(
     shape: RoundedCornerShape,
+    backdrop: LayerBackdrop,
     rimBorderBrush: Brush,
     coverUrl: String?,
     isGlass: Boolean,
@@ -1046,6 +1059,24 @@ private fun IslandGlassCardSurface(
                 spotColor = Color.Black.copy(alpha = 0.45f)
             )
             .clip(shape)
+            .then(
+                if (isGlass && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    Modifier.drawBackdrop(
+                        backdrop = backdrop,
+                        shape = { shape },
+                        effects = {
+                            vibrancy()
+                            blur(18f.dp.toPx())
+                            lens(12f.dp.toPx(), 20f.dp.toPx(), chromaticAberration = true)
+                        },
+                        onDrawSurface = {
+                            drawRect(baseGlassColor)
+                        }
+                    )
+                } else {
+                    Modifier
+                }
+            )
     ) {
         Box {
             if (!coverUrl.isNullOrBlank() && isGlass) {

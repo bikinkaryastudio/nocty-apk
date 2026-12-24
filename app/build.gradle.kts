@@ -153,6 +153,7 @@ dependencies {
   implementation(libs.androidx.palette)
   // Haze Liquid Glass & Blur
   implementation(libs.haze)
+  implementation(libs.backdrop)
   // Lottie Compose
   implementation(libs.lottie.compose)
   // Media3 ExoPlayer & MediaSession

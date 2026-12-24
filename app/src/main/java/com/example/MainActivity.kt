@@ -99,6 +99,7 @@ import com.example.ui.components.BottomProgressiveBlurOverlay
 import com.example.ui.components.Ios26UnifiedMorphingDock
 import com.example.ui.components.LiquidGlassSurface
 import com.example.ui.components.LocalBackgroundHazeState
+import com.example.ui.components.LocalLiquidGlassBackdrop
 import com.example.ui.components.MoodQuickPickerSheet
 import com.example.ui.components.NoctyInAppTopHeaderBar
 import com.example.ui.components.NoctyUnknownSourcesGuideDialog
@@ -147,6 +148,8 @@ import com.example.ui.theme.NoctyTheme
 import com.example.ui.viewmodel.NoctyViewModel
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import com.kyant.backdrop.backdrops.layerBackdrop
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -459,6 +462,7 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                         showServiceImportSheet = true
                     }
                 }
+                }
             }
         }
     }
@@ -545,6 +549,7 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
         is AuthState.Authenticated -> {
             val bgHazeState = remember { HazeState() }
             val overlayHazeState = remember { HazeState() }
+            val liquidGlassBackdrop = rememberLayerBackdrop()
             val currentTrack = playbackState.currentTrack
             val recentTracks = remember(recentEntries) { recentEntries.map { it.track } }
 
@@ -619,7 +624,11 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                 viewModel.selectTab(NoctyTab.HOME)
             }
 
-            Box(modifier = Modifier.fillMaxSize()) {
+            CompositionLocalProvider(LocalLiquidGlassBackdrop provides liquidGlassBackdrop) {
+            Box(modifier = Modifier
+                .fillMaxSize()
+                .layerBackdrop(liquidGlassBackdrop)
+            ) {
                 AtmosphericMeshGlow(
                     primaryGlow = if (currentTrack != null) playbackState.dominantColor else Color.Transparent,
                     secondaryGlow = if (currentTrack != null) playbackState.secondaryGlowColor else Color.Transparent,

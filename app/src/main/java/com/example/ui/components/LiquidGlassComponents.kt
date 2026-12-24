@@ -133,6 +133,11 @@ import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.hazeEffect
+import com.kyant.backdrop.backdrops.LayerBackdrop
+import com.kyant.backdrop.drawBackdrop
+import com.kyant.backdrop.effects.blur
+import com.kyant.backdrop.effects.lens
+import com.kyant.backdrop.effects.vibrancy
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -141,6 +146,7 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 val LocalBackgroundHazeState = staticCompositionLocalOf<HazeState?> { null }
+val LocalLiquidGlassBackdrop = staticCompositionLocalOf<LayerBackdrop?> { null }
 
 /**
  * Canvas-based Ambient Glow backdrop that dynamically samples dominant/secondary/tertiary
@@ -312,6 +318,8 @@ fun LiquidGlassSurface(
     val intensity = NoctyTheme.glassIntensity
     val perfFlags = NoctyTheme.performanceFlags
     val supportsBlur = rememberSupportsAdaptiveBlur()
+    val liquidBackdrop = LocalLiquidGlassBackdrop.current
+    val supportsRuntimeShader = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
     val fillBase = if (elevated) colors.glassSurfaceElevated else colors.glassSurface
 
     val fallbackBrush = remember(fillBase, colors.isDark) {
@@ -324,7 +332,20 @@ fun LiquidGlassSurface(
         )
     }
 
-    val blurModifier = if (supportsBlur && hazeState != null && perfFlags.hazeGlass) {
+    val blurModifier = if (supportsRuntimeShader && perfFlags.glassRefraction && liquidBackdrop != null) {
+        Modifier.drawBackdrop(
+            backdrop = liquidBackdrop,
+            shape = { shape },
+            effects = {
+                vibrancy()
+                blur((18f * intensity).dp.toPx())
+                lens((10f * intensity).dp.toPx(), (18f * intensity).dp.toPx(), chromaticAberration = true)
+            },
+            onDrawSurface = {
+                drawRect(fillBase)
+            }
+        )
+    } else if (supportsBlur && hazeState != null && perfFlags.hazeGlass) {
         Modifier.hazeEffect(
             state = hazeState,
             style = HazeStyle(
@@ -389,6 +410,8 @@ fun Ios26GlassPanel(
     val intensity = NoctyTheme.glassIntensity
     val perfFlags = NoctyTheme.performanceFlags
     val supportsBlur = rememberSupportsAdaptiveBlur()
+    val liquidBackdrop = LocalLiquidGlassBackdrop.current
+    val supportsRuntimeShader = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
     val blurTint = if (colors.isDark) Color(0x781C1C1E) else Color(0x8CEFF3FA)
     val fallbackBrush = remember(colors.dockSurface, colors.isDark) {
         Brush.verticalGradient(
@@ -398,7 +421,24 @@ fun Ios26GlassPanel(
             )
         )
     }
-    val hazeModifier = if (supportsBlur && hazeState != null && perfFlags.hazeGlass) {
+    val hazeModifier = if (supportsRuntimeShader && perfFlags.glassRefraction && liquidBackdrop != null) {
+        Modifier.drawBackdrop(
+            backdrop = liquidBackdrop,
+            shape = { shape },
+            effects = {
+                vibrancy()
+                blur((blurRadius.value * intensity).toFloat().dp.toPx())
+                lens(
+                    (18f * intensity).dp.toPx(),
+                    (22f * intensity).dp.toPx(),
+                    chromaticAberration = true
+                )
+            },
+            onDrawSurface = {
+                drawRect(blurTint)
+            }
+        )
+    } else if (supportsBlur && hazeState != null && perfFlags.hazeGlass) {
         Modifier.hazeEffect(
             state = hazeState,
             style = HazeStyle(
