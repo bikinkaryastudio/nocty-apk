@@ -313,6 +313,7 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
     val scope = rememberCoroutineScope()
     val pendingShortcutRoute by viewModel.pendingShortcutRoute.collectAsStateWithLifecycle()
     val pendingSettingsCategory by viewModel.pendingSettingsCategory.collectAsStateWithLifecycle()
+    val pendingTwinDeepLink by viewModel.pendingTwinDeepLink.collectAsStateWithLifecycle()
     val spotifyAuthToast by viewModel.spotifyAuthToast.collectAsStateWithLifecycle()
     val requestedDmFriendId by viewModel.requestedDmFriendId.collectAsStateWithLifecycle()
 
@@ -335,6 +336,30 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
         settingsCategoryTick += 1
         showSettings = true
         viewModel.consumePendingSettingsCategory()
+    }
+
+    LaunchedEffect(pendingTwinDeepLink, authState) {
+        val target = pendingTwinDeepLink ?: return@LaunchedEffect
+        val authed = authState as? AuthState.Authenticated ?: return@LaunchedEffect
+        viewModel.closeSearch()
+        viewModel.closeNowPlaying()
+        showSettings = false
+        showStudio = false
+        showRecap = false
+        showEditProfile = false
+        showDmScreen = false
+        showNotificationCenter = false
+        showStreakSheet = false
+        activeRoastDetailSheet = null
+        showMoodPickerSheet = false
+        viewModel.selectTab(NoctyTab.TWIN)
+        viewModel.expandTwinRoom()
+        val roomCode = target.roomCode?.trim()?.uppercase()
+        if (!roomCode.isNullOrBlank()) {
+            val nick = authed.profile.displayName.replace("\n", " ").trim().ifBlank { "Nocty Listener" }
+            viewModel.joinTwinRoom(roomCode, nick)
+        }
+        viewModel.consumePendingTwinDeepLink()
     }
 
     LaunchedEffect(spotifyAuthToast) {

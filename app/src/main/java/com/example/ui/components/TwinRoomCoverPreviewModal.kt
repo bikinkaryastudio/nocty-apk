@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import android.content.Intent
+import android.net.Uri
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -311,9 +312,11 @@ fun TwinRoomCoverPreviewModal(
                                 onClick = {
                                     showMenu = false
                                     runCatching {
+                                        val cleanRoomCode = room.code.trim().uppercase()
                                         val shareText = "Gabung dengerin bareng di NOCTY Twin! \uD83C\uDFA7\n" +
-                                            "Kode: ${room.code}\n" +
-                                            "https://nocty-official.galleryarkan.my.id/twin?code=${room.code}"
+                                            "Room: ${room.name}\n" +
+                                            "Kode Room: $cleanRoomCode\n" +
+                                            "https://nocty-official.galleryarkan.my.id/twin?code=${Uri.encode(cleanRoomCode)}"
                                         val intent = Intent(Intent.ACTION_SEND).apply {
                                             type = "text/plain"
                                             putExtra(Intent.EXTRA_TEXT, shareText)

@@ -527,6 +527,18 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    data class PendingTwinDeepLink(
+        val roomCode: String?,
+        val token: Long = System.nanoTime()
+    )
+
+    private val _pendingTwinDeepLink = MutableStateFlow<PendingTwinDeepLink?>(null)
+    val pendingTwinDeepLink: StateFlow<PendingTwinDeepLink?> = _pendingTwinDeepLink.asStateFlow()
+
+    fun consumePendingTwinDeepLink() {
+        _pendingTwinDeepLink.value = null
+    }
+
     private val _pendingSocialProfileHandle = MutableStateFlow<String?>(null)
     val pendingSocialProfileHandle: StateFlow<String?> = _pendingSocialProfileHandle.asStateFlow()
 
@@ -1011,36 +1023,35 @@ class NoctyViewModel(application: Application) : AndroidViewModel(application) {
     fun handleLaunchIntent(intent: Intent?) {
         repository.handleDeeplink(intent)
         val uri = intent?.data
-        if (uri != null && (uri.scheme == "https" || uri.scheme == "http") &&
+        if (uri != null &&
+            (uri.scheme.equals("https", ignoreCase = true) || uri.scheme.equals("http", ignoreCase = true)) &&
             uri.host.equals("nocty-official.galleryarkan.my.id", ignoreCase = true)
         ) {
             val path = uri.path.orEmpty()
             if (path.startsWith("/twin", ignoreCase = true)) {
                 val code = uri.getQueryParameter("code")?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
-                    ?: uri.pathSegments.drop(1).firstOrNull()?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
-                if (!code.isNullOrBlank()) {
-                    val nick = (_authState.value as? AuthState.Authenticated)?.profile?.displayName ?: "Nocty Listener"
+                    ?: uri.pathSegments.drop(1).firstOrNull()?.trim()?.uppercase()?.takeIf {
+                        it.isNotBlank() && !it.equals("twin", ignoreCase = true)
+                    }
+                _isSearchOpen.value = false
+                _isNowPlayingOpen.value = false
+                _selectedTab.value = NoctyTab.TWIN
+                _isTwinRoomMinimized.value = false
+                _pendingTwinDeepLink.value = PendingTwinDeepLink(roomCode = code)
+            }
+        }
+        if (uri != null && uri.scheme.equals("nocty", ignoreCase = true)) {
+            when (uri.host?.lowercase()) {
+                "twin" -> {
+                    val code = uri.getQueryParameter("code")?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
+                        ?: uri.lastPathSegment?.trim()?.uppercase()?.takeIf {
+                            it.isNotBlank() && !it.equals("twin", ignoreCase = true)
+                        }
                     _isSearchOpen.value = false
                     _isNowPlayingOpen.value = false
                     _selectedTab.value = NoctyTab.TWIN
                     _isTwinRoomMinimized.value = false
-                    joinTwinRoom(code, nick)
-                }
-            }
-        }
-        if (uri != null && uri.scheme == "nocty") {
-            when (uri.host) {
-                "twin" -> {
-                    val code = uri.getQueryParameter("code")?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
-                        ?: uri.lastPathSegment?.trim()?.uppercase()?.takeIf { it.isNotBlank() && !it.equals("twin", ignoreCase = true) }
-                    if (!code.isNullOrBlank()) {
-                        val nick = (_authState.value as? AuthState.Authenticated)?.profile?.displayName ?: "Nocty Listener"
-                        _isSearchOpen.value = false
-                        _isNowPlayingOpen.value = false
-                        _selectedTab.value = NoctyTab.TWIN
-                        _isTwinRoomMinimized.value = false
-                        joinTwinRoom(code, nick)
-                    }
+                    _pendingTwinDeepLink.value = PendingTwinDeepLink(roomCode = code)
                 }
                 "social" -> {
                     _isSearchOpen.value = false

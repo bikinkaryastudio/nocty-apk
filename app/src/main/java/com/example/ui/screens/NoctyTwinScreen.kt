@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.content.Intent
+import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -1064,8 +1065,8 @@ private fun TwinActiveRoomContent(
     }
     val hostDisplayName = hostParticipant?.name?.ifBlank { myDisplayName } ?: myDisplayName
     val heroCoverUrl = currentTrack?.coverUrl ?: hostParticipant?.avatarUrl
-    val roomCode = twinState.roomCode.orEmpty()
-    val deepLinkShareUrl = "https://nocty-official.galleryarkan.my.id/twin?code=$roomCode"
+    val roomCode = twinState.roomCode.orEmpty().trim().uppercase()
+    val deepLinkShareUrl = "https://nocty-official.galleryarkan.my.id/twin?code=${Uri.encode(roomCode)}"
 
     var sampledTop by remember(heroCoverUrl) { mutableStateOf(Color(0xFF2B214A)) }
     var sampledMid by remember(heroCoverUrl) { mutableStateOf(Color(0xFF141728)) }
@@ -1112,7 +1113,7 @@ private fun TwinActiveRoomContent(
         runCatching {
             val shareText = "Gabung dengerin bareng di NOCTY Twin! \uD83C\uDFA7\n" +
                 "Room: ${twinState.roomName}\n" +
-                "Kode: $roomCode\n" +
+                "Kode Room: $roomCode\n" +
                 deepLinkShareUrl
             val intent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
@@ -2153,9 +2154,9 @@ private fun TwinActiveRoomContent(
     }
     }
 
-    val roomCodeForQr = twinState.roomCode
+    val roomCodeForQr = twinState.roomCode?.trim()?.uppercase()
     if (showQrInviteSheet && !roomCodeForQr.isNullOrBlank()) {
-        val deepLinkUrl = "https://nocty-official.galleryarkan.my.id/twin?code=$roomCodeForQr"
+        val deepLinkUrl = "https://nocty-official.galleryarkan.my.id/twin?code=${Uri.encode(roomCodeForQr)}"
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = { showQrInviteSheet = false },
@@ -2226,7 +2227,8 @@ private fun TwinActiveRoomContent(
                         onClick = {
                             runCatching {
                                 val inviteMsg = "Gabung dengerin bareng di NOCTY Twin! \uD83C\uDFA7\n" +
-                                    "Kode: $roomCodeForQr\n" +
+                                    "Room: ${twinState.roomName}\n" +
+                                    "Kode Room: $roomCodeForQr\n" +
                                     deepLinkUrl
                                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
                                     type = "text/plain"
