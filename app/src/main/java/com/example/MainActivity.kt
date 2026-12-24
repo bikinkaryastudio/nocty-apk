@@ -487,7 +487,6 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                         showServiceImportSheet = true
                     }
                 }
-                }
             }
         }
     }
@@ -1869,6 +1868,7 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
                         onCancel = { InAppApkInstaller.dismissPermissionGuide(context) }
                     )
                 }
+            }
             }
         }
     }
