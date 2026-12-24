@@ -74,6 +74,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -573,7 +574,14 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
         is AuthState.Authenticated -> {
             val bgHazeState = remember { HazeState() }
             val overlayHazeState = remember { HazeState() }
-            val liquidGlassBackdrop = rememberLayerBackdrop()
+            val supportsLiquidGlassBackdrop =
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+            val liquidGlassBackdrop = if (supportsLiquidGlassBackdrop) {
+                rememberLayerBackdrop()
+            } else {
+                null
+            }
+            var isBackdropLayoutReady by remember { mutableStateOf(false) }
             val currentTrack = playbackState.currentTrack
             val recentTracks = remember(recentEntries) { recentEntries.map { it.track } }
 
@@ -651,7 +659,18 @@ private fun NoctyRootApp(viewModel: NoctyViewModel) {
             CompositionLocalProvider(LocalLiquidGlassBackdrop provides liquidGlassBackdrop) {
             Box(modifier = Modifier
                 .fillMaxSize()
-                .layerBackdrop(liquidGlassBackdrop)
+                .onGloballyPositioned {
+                    if (!isBackdropLayoutReady) isBackdropLayoutReady = true
+                }
+                .then(
+                    if (supportsLiquidGlassBackdrop && isBackdropLayoutReady && liquidGlassBackdrop != null) {
+                        runCatching {
+                            Modifier.layerBackdrop(liquidGlassBackdrop)
+                        }.getOrElse { Modifier }
+                    } else {
+                        Modifier
+                    }
+                )
             ) {
                 AtmosphericMeshGlow(
                     primaryGlow = if (currentTrack != null) playbackState.dominantColor else Color.Transparent,

@@ -332,19 +332,27 @@ fun LiquidGlassSurface(
         )
     }
 
-    val blurModifier = if (supportsRuntimeShader && perfFlags.glassRefraction && liquidBackdrop != null) {
-        Modifier.drawBackdrop(
-            backdrop = liquidBackdrop,
-            shape = { shape },
-            effects = {
-                vibrancy()
-                blur((18f * intensity).dp.toPx())
-                lens((10f * intensity).dp.toPx(), (18f * intensity).dp.toPx(), chromaticAberration = true)
-            },
-            onDrawSurface = {
-                drawRect(fillBase)
-            }
-        )
+    val liquidBackdropModifier = if (supportsRuntimeShader && perfFlags.glassRefraction && liquidBackdrop != null) {
+        runCatching {
+            Modifier.drawBackdrop(
+                backdrop = liquidBackdrop,
+                shape = { shape },
+                effects = {
+                    vibrancy()
+                    blur((18f * intensity).dp.toPx())
+                    lens((10f * intensity).dp.toPx(), (18f * intensity).dp.toPx(), chromaticAberration = true)
+                },
+                onDrawSurface = {
+                    drawRect(fillBase)
+                }
+            )
+        }.getOrNull()
+    } else {
+        null
+    }
+
+    val blurModifier = if (liquidBackdropModifier != null) {
+        liquidBackdropModifier
     } else if (supportsBlur && hazeState != null && perfFlags.hazeGlass) {
         Modifier.hazeEffect(
             state = hazeState,
@@ -421,23 +429,31 @@ fun Ios26GlassPanel(
             )
         )
     }
-    val hazeModifier = if (supportsRuntimeShader && perfFlags.glassRefraction && liquidBackdrop != null) {
-        Modifier.drawBackdrop(
-            backdrop = liquidBackdrop,
-            shape = { shape },
-            effects = {
-                vibrancy()
-                blur((blurRadius.value * intensity).toFloat().dp.toPx())
-                lens(
-                    (18f * intensity).dp.toPx(),
-                    (22f * intensity).dp.toPx(),
-                    chromaticAberration = true
-                )
-            },
-            onDrawSurface = {
-                drawRect(blurTint)
-            }
-        )
+    val liquidBackdropModifier = if (supportsRuntimeShader && perfFlags.glassRefraction && liquidBackdrop != null) {
+        runCatching {
+            Modifier.drawBackdrop(
+                backdrop = liquidBackdrop,
+                shape = { shape },
+                effects = {
+                    vibrancy()
+                    blur((blurRadius.value * intensity).toFloat().dp.toPx())
+                    lens(
+                        (18f * intensity).dp.toPx(),
+                        (22f * intensity).dp.toPx(),
+                        chromaticAberration = true
+                    )
+                },
+                onDrawSurface = {
+                    drawRect(blurTint)
+                }
+            )
+        }.getOrNull()
+    } else {
+        null
+    }
+
+    val hazeModifier = if (liquidBackdropModifier != null) {
+        liquidBackdropModifier
     } else if (supportsBlur && hazeState != null && perfFlags.hazeGlass) {
         Modifier.hazeEffect(
             state = hazeState,

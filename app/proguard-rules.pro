@@ -6,6 +6,10 @@
 -keepattributes SourceFile,LineNumberTable
 -keepattributes Signature, InnerClasses, EnclosingMethod, RuntimeVisibleAnnotations, RuntimeInvisibleAnnotations, AnnotationDefault, Exceptions
 
+# Kyant0 Android Liquid Glass backdrop and RuntimeShader classes
+-keep class io.github.kyant0.** { *; }
+-dontwarn io.github.kyant0.**
+
 # Keep Parcelables & Native JNI bridges
 -keepclassmembers class * implements android.os.Parcelable {
     public static final ** CREATOR;
